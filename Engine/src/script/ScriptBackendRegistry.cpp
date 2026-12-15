@@ -9,6 +9,10 @@
 #include "backends/CoreClrScriptBackend.h"
 #endif
 
+#ifdef CSE_WITH_WASMTIME
+#include "backends/WasmScriptBackend.h"
+#endif
+
 #include <unordered_map>
 
 namespace MyCoreEngine {
@@ -90,6 +94,11 @@ namespace MyCoreEngine {
 #ifdef CSE_WITH_CORECLR
         ScriptBackendRegistry::Register("CSharp", [] {
             return std::unique_ptr<IScriptBackend>(new CoreClrScriptBackend());
+        });
+#endif
+#ifdef CSE_WITH_WASMTIME
+        ScriptBackendRegistry::Register("Wasm", [] {
+            return std::unique_ptr<IScriptBackend>(new WasmScriptBackend());
         });
 #endif
     }

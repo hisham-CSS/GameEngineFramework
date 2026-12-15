@@ -449,6 +449,57 @@ if (CSE_ENABLE_CORECLR)
     endif()
 endif()
 
+option(CSE_ENABLE_WASMTIME "Build the Wasmtime WASM scripting backend (NetWasm / sandboxed mods)" ON)
+set(CSE_WASMTIME_VERSION "28.0.0" CACHE STRING "Wasmtime C API release version")
+
+if (CSE_ENABLE_WASMTIME)
+    include(FetchContent)
+    set(_cse_wt_url "")
+    if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_cse_wt_url "https://github.com/bytecodealliance/wasmtime/releases/download/v${CSE_WASMTIME_VERSION}/wasmtime-v${CSE_WASMTIME_VERSION}-x86_64-windows-c-api.zip")
+    elseif (UNIX AND NOT APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_cse_wt_url "https://github.com/bytecodealliance/wasmtime/releases/download/v${CSE_WASMTIME_VERSION}/wasmtime-v${CSE_WASMTIME_VERSION}-x86_64-linux-c-api.tar.xz")
+    endif()
+
+    if (_cse_wt_url)
+        FetchContent_Declare(
+            wasmtime_c_api
+            URL "${_cse_wt_url}"
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(wasmtime_c_api)
+        set(_cse_wt_inc "${wasmtime_c_api_SOURCE_DIR}/include")
+        if (WIN32)
+            set(_cse_wt_lib "${wasmtime_c_api_SOURCE_DIR}/lib/wasmtime.dll.lib")
+            set(_cse_wt_dll "${wasmtime_c_api_SOURCE_DIR}/lib/wasmtime.dll")
+        else()
+            set(_cse_wt_lib "${wasmtime_c_api_SOURCE_DIR}/lib/libwasmtime.so")
+            set(_cse_wt_dll "${wasmtime_c_api_SOURCE_DIR}/lib/libwasmtime.so")
+        endif()
+
+        if (EXISTS "${_cse_wt_inc}/wasmtime.h" AND EXISTS "${_cse_wt_lib}")
+            add_library(EngineScriptWasm STATIC src/script/backends/WasmScriptBackend.cpp)
+            target_include_directories(EngineScriptWasm PRIVATE "${_cse_wt_inc}")
+            target_link_libraries(EngineScriptWasm PRIVATE "${_cse_wt_lib}" glm::glm EnTT::EnTT)
+            target_compile_definitions(EngineScriptWasm PRIVATE ENGINE_DLL_EXPORTS CSE_WITH_WASMTIME)
+            set_target_properties(EngineScriptWasm PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            target_link_libraries(Engine PRIVATE EngineScriptWasm)
+            target_compile_definitions(Engine PRIVATE CSE_WITH_WASMTIME)
+            if (WIN32 AND EXISTS "${_cse_wt_dll}")
+                add_custom_command(TARGET Engine POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_cse_wt_dll}" "$<TARGET_FILE_DIR:Engine>"
+                    COMMENT "Deploying wasmtime.dll beside Engine.dll"
+                    VERBATIM)
+                install(FILES "${_cse_wt_dll}" DESTINATION .)
+            endif()
+            message(STATUS "Scripting: Wasmtime WASM backend ENABLED (v${CSE_WASMTIME_VERSION})")
+        else()
+            message(STATUS "Scripting: Wasmtime archive missing headers/lib - backend disabled")
+        endif()
+    endif()
+endif()
+
 # Publicly include the Engine's `include` folder for other projects (like Editor, Launcher)
 target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(Engine PRIVATE ${Stb_INCLUDE_DIR})
