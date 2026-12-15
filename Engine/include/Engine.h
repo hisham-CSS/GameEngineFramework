@@ -4,6 +4,8 @@
 #include "../src/core/Core.h"
 #include "../src/core/Log.h"
 #include "../src/core/Reflection.h"
+#include "../src/core/WorldSubsystem.h"
+#include "../src/core/SceneRuntime.h"
 #include "../src/core/Application.h"
 #include "../src/core/FrameGate.h"
 //#include "../src/core/Main.h"

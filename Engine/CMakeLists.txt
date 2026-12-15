@@ -9,6 +9,9 @@ add_library(Engine SHARED
     src/core/Log.cpp
     src/core/Reflection.h
     src/core/Reflection.cpp
+    src/core/WorldSubsystem.h
+    src/core/SceneRuntime.h
+    src/core/SceneRuntime.cpp
     src/core/Camera.h
     src/core/Model.h
     src/core/Shader.h 
