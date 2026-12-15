@@ -384,6 +384,16 @@ private:
                        const BuildPanelInputs& in, BuildSettingsActions& a);
     void drawReport_(const BuildPanelInputs& in);
     void drawLog_(const BuildPanelInputs& in);
+    void drawHardwareExport_(const MyCoreEngine::BuildSettings& settings,
+                             const BuildPanelInputs& in);
+
+    // Hardware Target Export (Engine v2, ADR-024) session UI state.
+    int  hwProfileIdx_ = 0; // 0=win-x64, 1=linux-steamdeck, 2=web-wasm32
+    bool hwPackAssets_ = true;
+    char hwTemplateDirBuf_[260] = "";
+    char hwScriptWasmBuf_[260] = "";
+    bool hwHaveReport_ = false;
+    MyCoreEngine::HardwarePackageReport hwReport_{};
 
     // The add field. 260 to match every other path buffer in this editor
     // (kAssetPayload, currentScenePath_, ComboProverPanel::pathBuf_).

@@ -21,9 +21,12 @@ namespace MyCoreEngine {
         // "loud" applied the new startupScene, threw on the next line, and
         // returned false -- the caller saw "defaults stand" while the object
         // held one field from the file and one from the defaults.
-        std::string newStartupScene = startupScene;
-        float       newMasterVolume = masterVolume;
-        bool        newFromBuild = startupSceneFromBuild;
+        std::string newStartupScene  = startupScene;
+        float       newMasterVolume  = masterVolume;
+        bool        newFromBuild     = startupSceneFromBuild;
+        std::string newScriptBackend = scriptBackend;
+        std::string newRenderBackend = renderBackend;
+        bool        newEnableRT      = enableRayTracing;
         try {
             nlohmann::json root = nlohmann::json::parse(in);
             newStartupScene = root.value("startupScene", startupScene);
@@ -32,7 +35,10 @@ namespace MyCoreEngine {
             // with every project.json already sitting in somebody's build tree:
             // a file written before this field existed is a preference, and a
             // preference is exactly what those files are.
-            newFromBuild = root.value("startupSceneFromBuild", startupSceneFromBuild);
+            newFromBuild     = root.value("startupSceneFromBuild", startupSceneFromBuild);
+            newScriptBackend = root.value("scriptBackend", scriptBackend);
+            newRenderBackend = root.value("renderBackend", renderBackend);
+            newEnableRT      = root.value("enableRayTracing", enableRayTracing);
         }
         catch (const std::exception& e) {
             // Not necessarily a PARSE failure -- a type error is just as
@@ -42,9 +48,12 @@ namespace MyCoreEngine {
                       << "': " << e.what() << " — using defaults" << std::endl;
             return false;
         }
-        startupScene = std::move(newStartupScene);
-        masterVolume = newMasterVolume;
+        startupScene          = std::move(newStartupScene);
+        masterVolume          = newMasterVolume;
         startupSceneFromBuild = newFromBuild;
+        scriptBackend         = std::move(newScriptBackend);
+        renderBackend         = std::move(newRenderBackend);
+        enableRayTracing      = newEnableRT;
         return true;
     }
 
@@ -59,6 +68,9 @@ namespace MyCoreEngine {
         // true, and that edit turns a bundle's boot scene back into the title's
         // front end the first time a player touches the volume.
         root["startupSceneFromBuild"] = startupSceneFromBuild;
+        root["scriptBackend"]         = scriptBackend;
+        root["renderBackend"]         = renderBackend;
+        root["enableRayTracing"]      = enableRayTracing;
 
         std::ofstream out(path);
         if (!out.is_open()) {

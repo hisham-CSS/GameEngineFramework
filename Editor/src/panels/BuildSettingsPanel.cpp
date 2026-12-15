@@ -845,7 +845,86 @@ BuildSettingsActions BuildSettingsPanel::Draw(BuildSettings& settings,
         drawBuildBar_(settings, in, a);
         drawReport_(in);
         drawLog_(in);
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        drawHardwareExport_(settings, in);
     }
     ImGui::End();
     return a;
+}
+
+void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
+                                             const BuildPanelInputs& in)
+{
+    if (!ImGui::CollapsingHeader("Hardware Target Packaging (Engine v2)")) {
+        return;
+    }
+
+    const MyCoreEngine::HardwareBuildProfile presets[3] = {
+        MyCoreEngine::HardwareBuildProfile::PresetWindowsX64Vulkan(),
+        MyCoreEngine::HardwareBuildProfile::PresetLinuxSteamDeckVulkan(),
+        MyCoreEngine::HardwareBuildProfile::PresetWebWasmWebGPU(),
+    };
+    const char* presetLabels[3] = {
+        presets[0].displayName.c_str(),
+        presets[1].displayName.c_str(),
+        presets[2].displayName.c_str(),
+    };
+
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::Combo("Target Hardware", &hwProfileIdx_, presetLabels, 3);
+
+    MyCoreEngine::HardwareBuildProfile active = presets[hwProfileIdx_];
+    active.packAssetsIntoPak = hwPackAssets_;
+    active.templateDir = hwTemplateDirBuf_;
+
+    ImGui::TextDisabled("Profile ID: %s | Platform: %s",
+                        active.id.c_str(),
+                        MyCoreEngine::TargetPlatformName(active.platform));
+    ImGui::TextDisabled("RHI: %s (Fallback: %s) | RT: %s",
+                        MyCoreEngine::GraphicsAPIName(active.graphicsAPI),
+                        MyCoreEngine::GraphicsAPIName(active.fallbackGraphicsAPI),
+                        MyCoreEngine::RayTracingTierName(active.rayTracing));
+    ImGui::TextDisabled("Scripting: %s | Package: %s",
+                        MyCoreEngine::ScriptingRuntimeModeName(active.scriptingMode),
+                        MyCoreEngine::PackageFormatName(active.packageFormat));
+
+    ImGui::Checkbox("Bundle Exported/ assets into game.pak (CSPK v1)", &hwPackAssets_);
+    ImGui::InputTextWithHint("Export Template Dir", "Optional prebuilt Player template dir",
+                             hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_));
+    ImGui::InputTextWithHint("Compiled .wasm Scripts", "Optional NetWasm/WASM script module",
+                             hwScriptWasmBuf_, sizeof(hwScriptWasmBuf_));
+
+    const std::string outDir =
+        (settings.outputDirectory.empty() ? std::string("Builds") : settings.outputDirectory)
+        + "/" + active.id;
+    ImGui::TextDisabled("Output bundle: %s", outDir.c_str());
+
+    ImGui::BeginDisabled(in.playing || in.building);
+    if (ImGui::Button("Package Hardware Build")) {
+        hwReport_ = MyCoreEngine::PackageHardwareBuild(
+            active, "Exported", outDir, hwScriptWasmBuf_);
+        hwHaveReport_ = true;
+        if (hwReport_.ok) {
+            CSE_LOG_INFO("Build", "Packaged hardware target '" + active.id + "' -> " + hwReport_.outputDir);
+        } else {
+            CSE_LOG_ERROR("Build", "Hardware package '" + active.id + "' failed");
+        }
+    }
+    ImGui::EndDisabled();
+
+    if (hwHaveReport_) {
+        if (hwReport_.ok) {
+            ImGui::TextColored(kGood, "Packaged OK -> %s (%zu pak entries, %d template files)",
+                               hwReport_.outputDir.c_str(),
+                               hwReport_.pakEntries,
+                               hwReport_.templateFilesCopied);
+        } else {
+            ImGui::TextColored(kBad, "Hardware packaging failed:");
+            for (const auto& e : hwReport_.errors) {
+                ImGui::BulletText("%s", e.c_str());
+            }
+        }
+    }
 }

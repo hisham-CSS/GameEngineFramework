@@ -85,3 +85,35 @@ TEST(HardwareProfile, PackagesCookedAssetsAndWasmIntoTemplateBundle) {
     EXPECT_TRUE(vfs.Exists("Scenes/level1.json"));
     EXPECT_TRUE(vfs.Exists("Scripts/game.wasm"));
 }
+
+TEST(HardwareProfile, ProjectSettingsRoundTripEngineV2Fields) {
+    TempDir dir("cse_test_proj_v2");
+    const std::string p = (dir.path / "project.json").string();
+
+    // Backward compatibility: older project.json without Engine v2 keys loads defaults
+    {
+        std::ofstream f(p);
+        f << R"({"startupScene":"Exported/arena.json","masterVolume":0.75})";
+    }
+    ProjectSettings legacy;
+    ASSERT_TRUE(legacy.Load(p));
+    EXPECT_EQ(legacy.startupScene, "Exported/arena.json");
+    EXPECT_FLOAT_EQ(legacy.masterVolume, 0.75f);
+    EXPECT_TRUE(legacy.scriptBackend.empty());
+    EXPECT_EQ(legacy.renderBackend, "OpenGL");
+    EXPECT_TRUE(legacy.enableRayTracing);
+
+    // Round-trip save/load of Engine v2 scripting + RHI + Ray Tracing settings
+    legacy.scriptBackend = "CSharp";
+    legacy.renderBackend = "Vulkan";
+    legacy.enableRayTracing = false;
+    ASSERT_TRUE(legacy.Save(p));
+
+    ProjectSettings reloaded;
+    ASSERT_TRUE(reloaded.Load(p));
+    EXPECT_EQ(reloaded.startupScene, "Exported/arena.json");
+    EXPECT_FLOAT_EQ(reloaded.masterVolume, 0.75f);
+    EXPECT_EQ(reloaded.scriptBackend, "CSharp");
+    EXPECT_EQ(reloaded.renderBackend, "Vulkan");
+    EXPECT_FALSE(reloaded.enableRayTracing);
+}

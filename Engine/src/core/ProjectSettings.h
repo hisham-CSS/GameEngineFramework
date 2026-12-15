@@ -73,6 +73,13 @@ namespace MyCoreEngine {
         // Load reads and Save writes survives that round trip.
         bool startupSceneFromBuild = false;
 
+        // Engine v2 runtime preferences (ADR-024): backward-compatible keys
+        // persisted alongside startupScene / masterVolume so both Editor and
+        // Player boot with the chosen scripting and RHI backend.
+        std::string scriptBackend;             // empty = default ("Lua"), or "CSharp", "Wasm", "Null"
+        std::string renderBackend = "OpenGL";  // "OpenGL", "Vulkan", "WebGPU", "Null"
+        bool        enableRayTracing = true;
+
         static const char* DefaultPath() { return "Exported/project.json"; }
 
         // Missing file is not an error: defaults stand. Malformed JSON logs

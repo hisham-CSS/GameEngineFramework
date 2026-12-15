@@ -366,6 +366,87 @@ void EditorApplication::Run() {
                                           "Per-source volume is on the Audio Source component.");
                     ImGui::EndTabItem();
                 }
+                if (ImGui::BeginTabItem("Engine v2")) {
+                    // ---- Scripting Runtime Selector (Lua / CSharp / Wasm / Null) ----
+                    if (ImGui::CollapsingHeader("Scripting Runtime", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        const auto availScripts = MyCoreEngine::ScriptBackendRegistry::Available();
+                        const std::string curScript = scripts_.BackendName();
+                        ImGui::BeginDisabled(playing_);
+                        if (ImGui::BeginCombo("Backend##script", curScript.c_str())) {
+                            for (const auto& name : availScripts) {
+                                const bool sel = (name == curScript);
+                                if (ImGui::Selectable(name.c_str(), sel)) {
+                                    MyCoreEngine::ScriptSettings ss;
+                                    ss.scriptDirectory = "Exported/Scripts";
+                                    if (scripts_.SetBackend(name, ss)) {
+                                        scripts_.SetScene(&scene, assets_.get());
+                                        activeScriptBackend_ = name;
+                                        saveEngineV2Settings_();
+                                        engineV2Status_ = "Switched scripting backend to " + name;
+                                        CSE_LOG_INFO("Editor", engineV2Status_);
+                                    } else {
+                                        engineV2Status_ = "Failed to initialize script backend: " + name;
+                                        CSE_LOG_ERROR("Editor", engineV2Status_);
+                                    }
+                                }
+                                if (sel) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::EndDisabled();
+                        if (playing_) {
+                            ImGui::TextDisabled("Stop Play mode to switch scripting backend.");
+                        }
+                        if (ImGui::Button("Hot-Reload Scripts")) {
+                            scripts_.Rebuild(scene.registry);
+                            if (playing_) scripts_.Start(scene.registry);
+                            engineV2Status_ = "Reloaded " + std::to_string(scripts_.InstanceCount()) +
+                                              " script(s) on " + scripts_.BackendName();
+                            CSE_LOG_INFO("Editor", engineV2Status_);
+                        }
+                    }
+
+                    // ---- RHI Backend & Hardware Ray Tracing Probe ----
+                    if (ImGui::CollapsingHeader("RHI & Hardware Ray Tracing", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        const auto availRhi = MyCoreEngine::RegisteredRHIBackends();
+                        const std::string curRhi = rhiProbe_ ? std::string(rhiProbe_->Name()) : activeRenderBackend_;
+                        if (ImGui::BeginCombo("RHI Backend", curRhi.c_str())) {
+                            for (const auto& name : availRhi) {
+                                const bool sel = (name == curRhi);
+                                if (ImGui::Selectable(name.c_str(), sel)) {
+                                    activeRenderBackend_ = name;
+                                    initRhiProbe_(name);
+                                    saveEngineV2Settings_();
+                                }
+                                if (sel) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+
+                        if (ImGui::Checkbox("Enable Hardware Ray Tracing (RayQuery)", &enableRayTracing_)) {
+                            saveEngineV2Settings_();
+                        }
+
+                        if (rhiProbe_ && rhiProbe_->IsInitialized()) {
+                            const auto& c = rhiProbe_->Capabilities();
+                            ImGui::Text("GPU: %s (%u MB VRAM)", c.deviceName.c_str(), c.vramBudgetMB);
+                            ImGui::Text("RayQuery: %s | RT Pipeline: %s | Compute: %s",
+                                        c.supportsRayQuery ? "YES" : "No",
+                                        c.supportsRayTracingPipeline ? "YES" : "No",
+                                        c.supportsCompute ? "YES" : "No");
+                        } else {
+                            ImGui::TextDisabled("No active RHI probe initialized.");
+                        }
+                        ImGui::TextDisabled("Slang Shader Compiler: %s",
+                                            MyCoreEngine::ShaderCompiler::IsAvailable() ? "Enabled (SPIR-V / HLSL / GLSL)" : "Unavailable");
+                    }
+
+                    if (!engineV2Status_.empty()) {
+                        ImGui::Separator();
+                        ImGui::TextWrapped("%s", engineV2Status_.c_str());
+                    }
+                    ImGui::EndTabItem();
+                }
                 ImGui::EndTabBar();
             }
         }
@@ -587,7 +668,7 @@ void EditorApplication::Run() {
             profiler_.PushSample(fs);
         }
         if (panels_.profiler) {
-            profiler_.Draw(nullptr, nullptr, &panels_.profiler);
+            profiler_.Draw(rhiProbe_.get(), nullptr, &panels_.profiler);
         }
         if (panels_.materialEditor) {
             materialEditor_.Draw(scene.registry, selected_, &panels_.materialEditor);
@@ -736,6 +817,12 @@ void EditorApplication::Run() {
         MyCoreEngine::ProjectSettings settings;
         settings.Load(); // Exported/project.json
         masterVolume_ = settings.masterVolume; // mirror it (AudioWorld has no getter)
+        activeScriptBackend_ = settings.scriptBackend;
+        activeRenderBackend_ = settings.renderBackend.empty() ? "Vulkan" : settings.renderBackend;
+        enableRayTracing_ = settings.enableRayTracing;
+
+        MyCoreEngine::RegisterBuiltinRHIBackends();
+        initRhiProbe_(activeRenderBackend_);
         const std::string startup = settings.startupScene.empty()
             ? std::string("Exported/scene.json") : settings.startupScene;
 
@@ -776,7 +863,9 @@ void EditorApplication::Run() {
     {
         MyCoreEngine::ScriptSettings ss;
         ss.scriptDirectory = "Exported/Scripts";
-        MyCoreEngine::InstallScripting(*this, scene, scripts_, &physics_, nullptr, {}, ss);
+        MyCoreEngine::InstallScripting(*this, scene, scripts_, &physics_, nullptr,
+                                       activeScriptBackend_, ss);
+        scripts_.SetScene(&scene, assets_.get());
 
         // In-game UI on the GAME renderer only. The Scene view is the authoring
         // camera, so game UI would just be in the way there; the Game view is
@@ -2792,6 +2881,38 @@ void EditorApplication::saveMasterVolume_()
     s.Load(); // preserve startupScene (and any future fields) before rewriting
     s.masterVolume = masterVolume_;
     s.Save();  // best-effort; a failed write just means it won't persist
+}
+
+void EditorApplication::saveEngineV2Settings_()
+{
+    MyCoreEngine::ProjectSettings s;
+    s.Load();
+    s.scriptBackend = activeScriptBackend_;
+    s.renderBackend = activeRenderBackend_;
+    s.enableRayTracing = enableRayTracing_;
+    s.Save();
+}
+
+void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
+{
+    if (rhiProbe_) {
+        rhiProbe_->Shutdown();
+        rhiProbe_.reset();
+    }
+    auto tryBackend = [&](const std::string& name) -> bool {
+        auto b = MyCoreEngine::CreateRHIBackend(name);
+        if (b && b->Initialize()) {
+            rhiProbe_ = std::move(b);
+            engineV2Status_ = "RHI active: " + std::string(rhiProbe_->Name()) +
+                              " (" + rhiProbe_->Capabilities().deviceName + ")";
+            return true;
+        }
+        return false;
+    };
+    if (!preferredBackend.empty() && tryBackend(preferredBackend)) return;
+    if (preferredBackend != "Vulkan" && tryBackend("Vulkan")) return;
+    if (preferredBackend != "OpenGL" && tryBackend("OpenGL")) return;
+    tryBackend("Null");
 }
 
 void EditorApplication::spawnModelEntity_(MyCoreEngine::Scene& scene,

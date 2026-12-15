@@ -28,7 +28,11 @@ public:
     // Kill a hung cooker child, and ask a running build to stop. Both are child
     // processes this editor holds a handle to; leaving either running past
     // shutdown leaves an orphan compiler writing into the tree.
-    ~EditorApplication() { cancelValidate_(); cancelBuild_(); }
+    ~EditorApplication() {
+        cancelValidate_();
+        cancelBuild_();
+        if (rhiProbe_) rhiProbe_->Shutdown();
+    }
 
     void Initialize();
 
@@ -104,6 +108,8 @@ private:
     // Write masterVolume_ back to project.json, preserving the other fields
     // (load-modify-save, like setStartupScene_).
     void saveMasterVolume_();
+    void saveEngineV2Settings_();
+    void initRhiProbe_(const std::string& preferredBackend);
     // Shadow rebuilds must hit BOTH renderers — the Game view keeps its own
     // CSM state and would otherwise hold stale baked shadows.
     void forceAllCSMUpdate_() {
@@ -496,4 +502,12 @@ private:
     std::string pendingLayoutLoad_;
 
     std::unique_ptr<MyCoreEngine::AssetManager> assets_;
+
+    // Engine v2 runtime controls (ADR-024): live RHI capability probe (shown in
+    // Profiler & Settings -> Engine v2) and persisted scripting / RHI preferences.
+    std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
+    std::string activeScriptBackend_;
+    std::string activeRenderBackend_ = "Vulkan";
+    bool        enableRayTracing_ = true;
+    std::string engineV2Status_;
 };
