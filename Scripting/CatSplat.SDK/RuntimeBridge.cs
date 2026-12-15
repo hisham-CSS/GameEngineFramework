@@ -56,12 +56,15 @@ public static unsafe class RuntimeBridge
         try
         {
             string fullPath = Path.GetFullPath(path);
-            Assembly asm = AssemblyLoadContext.Default.LoadFromAssemblyPath(fullPath);
+            AssemblyLoadContext alc = AssemblyLoadContext.GetLoadContext(typeof(RuntimeBridge).Assembly)
+                                      ?? AssemblyLoadContext.Default;
+            Assembly asm = alc.LoadFromAssemblyPath(fullPath);
             RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
             return 1;
         }
-        catch
+        catch (Exception ex)
         {
+            Console.Error.WriteLine($"[CatSplat.SDK] NativeLoadAssembly failed: {ex}");
             return 0;
         }
     }
@@ -86,27 +89,54 @@ public static unsafe class RuntimeBridge
     }
 
     [UnmanagedCallersOnly]
-    public static int NativeCallStart(ulong scriptId)
+    public static int NativeCallStart(ulong scriptId, ulong entityId)
     {
-        if (!_instances.TryGetValue(scriptId, out var inst)) return 0;
-        inst.OnStart();
-        return 1;
+        if (!_instances.TryGetValue(scriptId, out var inst) || _world == null) return 0;
+        try
+        {
+            if (inst.Self.Id != entityId) inst.Self = _world.Wrap(entityId);
+            inst.OnStart();
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            inst.Self?.Log($"Unhandled C# exception in OnStart: {ex.Message}", "error");
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly]
-    public static int NativeCallUpdate(ulong scriptId, float dt)
+    public static int NativeCallUpdate(ulong scriptId, ulong entityId, float dt)
     {
-        if (!_instances.TryGetValue(scriptId, out var inst)) return 0;
-        inst.OnUpdate(dt);
-        return 1;
+        if (!_instances.TryGetValue(scriptId, out var inst) || _world == null) return 0;
+        try
+        {
+            if (inst.Self.Id != entityId) inst.Self = _world.Wrap(entityId);
+            inst.OnUpdate(dt);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            inst.Self?.Log($"Unhandled C# exception in OnUpdate: {ex.Message}", "error");
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly]
-    public static int NativeCallFixedUpdate(ulong scriptId, float fixedDt)
+    public static int NativeCallFixedUpdate(ulong scriptId, ulong entityId, float fixedDt)
     {
-        if (!_instances.TryGetValue(scriptId, out var inst)) return 0;
-        inst.OnFixedUpdate(fixedDt);
-        return 1;
+        if (!_instances.TryGetValue(scriptId, out var inst) || _world == null) return 0;
+        try
+        {
+            if (inst.Self.Id != entityId) inst.Self = _world.Wrap(entityId);
+            inst.OnFixedUpdate(fixedDt);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            inst.Self?.Log($"Unhandled C# exception in OnFixedUpdate: {ex.Message}", "error");
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly]

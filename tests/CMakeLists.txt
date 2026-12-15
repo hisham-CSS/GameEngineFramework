@@ -535,6 +535,8 @@ engine_test(test_rhi_vulkan)
 engine_test(test_render_graph)
 engine_test(test_slang_compiler)
 engine_test(test_script_host_v2)
+engine_test(test_csharp_coreclr)
+target_compile_definitions(test_csharp_coreclr PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_hardware_profile)
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the

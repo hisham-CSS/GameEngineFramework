@@ -1,0 +1,108 @@
+#include <gtest/gtest.h>
+#include <Engine.h>
+
+#include <filesystem>
+
+using namespace MyCoreEngine;
+
+namespace {
+
+    std::filesystem::path findSampleScriptsDll() {
+#ifdef CSE_REPO_ROOT
+        const std::filesystem::path root(CSE_REPO_ROOT);
+#else
+        const std::filesystem::path root = std::filesystem::current_path();
+#endif
+        const std::filesystem::path rel =
+            root / "Scripting" / "CatSplat.SampleScripts" / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+        if (std::filesystem::exists(rel)) return rel;
+        const std::filesystem::path dbg =
+            root / "Scripting" / "CatSplat.SampleScripts" / "bin" / "Debug" / "net10.0" / "CatSplat.SampleScripts.dll";
+        if (std::filesystem::exists(dbg)) return dbg;
+        return {};
+    }
+
+    std::string firstError(const ScriptWorld& world) {
+        for (const auto& st : world.Statuses()) {
+            if (st.failed || !st.error.empty()) return st.error;
+        }
+        return {};
+    }
+
+} // namespace
+
+TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
+    RegisterBuiltinScriptBackends();
+
+    if (!ScriptBackendRegistry::IsRegistered("CSharp")) {
+        GTEST_SKIP() << "CoreCLR C# backend not compiled in this build";
+    }
+
+    const std::filesystem::path dllPath = findSampleScriptsDll();
+    if (dllPath.empty()) {
+        GTEST_SKIP() << "CatSplat.SampleScripts.dll not built yet (run dotnet build Scripting/CatSplat.SampleScripts)";
+    }
+
+    Scene scene;
+    auto& reg = scene.registry;
+    const entt::entity spinner = reg.create();
+    reg.emplace<Name>(spinner, "CSharpSpinner");
+    reg.emplace<Transform>(spinner);
+    reg.emplace<ScriptComponent>(spinner, ScriptComponent{ "spinner.csscript", true });
+
+    ScriptWorld world;
+    ASSERT_TRUE(world.SetBackend("CSharp"));
+    EXPECT_EQ(world.BackendName(), "CSharp");
+    world.SetScene(&scene);
+
+    world.SetSourceResolver([&](const std::string& /*path*/, std::string& outSource) {
+        outSource = "assembly=" + dllPath.string() + "\ntype=SampleGame.SpinnerBehaviour\n";
+        return true;
+    });
+
+    world.Build(reg);
+    ASSERT_EQ(world.InstanceCount(), 1u);
+    ASSERT_EQ(world.FailedCount(), 0u) << firstError(world);
+
+    // OnStart runs in real .NET 10 CoreCLR via HostFXR + Roslyn [ModuleInitializer]:
+    // SpinnerBehaviour adds LightComponent and sets intensity = 55.0f.
+    world.Start(reg);
+    ASSERT_EQ(world.FailedCount(), 0u) << firstError(world);
+
+    ASSERT_TRUE(reg.all_of<LightComponent>(spinner));
+    EXPECT_NEAR(reg.get<LightComponent>(spinner).intensity, 55.0f, 1e-3f);
+
+    // OnUpdate(1.0f) spins Transform.rotation.y by +90 deg/sec.
+    world.Update(reg, 1.0f);
+    ASSERT_EQ(world.FailedCount(), 0u) << firstError(world);
+    EXPECT_NEAR(reg.get<Transform>(spinner).rotation.y, 90.0f, 1e-3f);
+
+    // Second frame advances by another +45 deg.
+    world.Update(reg, 0.5f);
+    EXPECT_NEAR(reg.get<Transform>(spinner).rotation.y, 135.0f, 1e-3f);
+
+    // Teardown & second Play session re-binds cleanly without re-initializing CoreCLR.
+    world.Clear();
+
+    Scene scene2;
+    auto& reg2 = scene2.registry;
+    const entt::entity spinner2 = reg2.create();
+    reg2.emplace<Name>(spinner2, "CSharpSpinner2");
+    reg2.emplace<Transform>(spinner2);
+    reg2.emplace<ScriptComponent>(spinner2, ScriptComponent{ "spinner2.csscript", true });
+
+    ScriptWorld world2;
+    ASSERT_TRUE(world2.SetBackend("CSharp"));
+    world2.SetScene(&scene2);
+    world2.SetSourceResolver([&](const std::string&, std::string& outSource) {
+        outSource = dllPath.string() + "::SpinnerBehaviour";
+        return true;
+    });
+    world2.Build(reg2);
+    ASSERT_EQ(world2.FailedCount(), 0u) << firstError(world2);
+    world2.Start(reg2);
+    world2.Update(reg2, 2.0f);
+    ASSERT_EQ(world2.FailedCount(), 0u) << firstError(world2);
+    EXPECT_NEAR(reg2.get<Transform>(spinner2).rotation.y, 180.0f, 1e-3f);
+    world2.Clear();
+}

@@ -1,0 +1,532 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+
+#include "CoreClrScriptBackend.h"
+#include "../ScriptCAbi.h"
+
+#include <hostfxr.h>
+#include <coreclr_delegates.h>
+
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace MyCoreEngine {
+
+    namespace {
+
+        using NativeInitializeFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(intptr_t vtablePtr);
+        using NativeLoadAssemblyFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(const char* assemblyPathUtf8);
+        using NativeGetFactoryCountFn = int      (CORECLR_DELEGATE_CALLTYPE*)();
+        using NativeCreateInstanceFn  = uint64_t (CORECLR_DELEGATE_CALLTYPE*)(const char* typeNameUtf8, uint64_t entityId);
+        using NativeCallStartFn       = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId);
+        using NativeCallUpdateFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float dt);
+        using NativeCallFixedUpdateFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float fixedDt);
+        using NativeDestroyInstanceFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId);
+        using NativeDestroyAllFn      = void     (CORECLR_DELEGATE_CALLTYPE*)();
+
+#ifdef _WIN32
+        std::wstring toPlatformString(const std::filesystem::path& p) {
+            return p.wstring();
+        }
+        void* loadLibrary(const char_t* path) {
+            return static_cast<void*>(::LoadLibraryW(path));
+        }
+        void* getExport(void* lib, const char* name) {
+            return reinterpret_cast<void*>(::GetProcAddress(static_cast<HMODULE>(lib), name));
+        }
+#else
+        std::string toPlatformString(const std::filesystem::path& p) {
+            return p.string();
+        }
+        void* loadLibrary(const char_t* path) {
+            return ::dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+        }
+        void* getExport(void* lib, const char* name) {
+            return ::dlsym(lib, name);
+        }
+#endif
+
+        // Compare dotted version strings ("10.0.13" > "9.0.21" > "8.0.32").
+        std::vector<int> parseVersionParts(const std::string& s) {
+            std::vector<int> parts;
+            std::istringstream iss(s);
+            std::string tok;
+            while (std::getline(iss, tok, '.')) {
+                try { parts.push_back(std::stoi(tok)); } catch (...) { parts.push_back(0); }
+            }
+            return parts;
+        }
+
+        std::filesystem::path findHostfxrLibrary() {
+            namespace fs = std::filesystem;
+            std::vector<fs::path> dotnetRoots;
+            if (const char* envRoot = std::getenv("DOTNET_ROOT"); envRoot && *envRoot) {
+                dotnetRoots.emplace_back(envRoot);
+            }
+#ifdef _WIN32
+            if (const char* pf = std::getenv("ProgramFiles"); pf && *pf) {
+                dotnetRoots.emplace_back(fs::path(pf) / "dotnet");
+            }
+            dotnetRoots.emplace_back("C:/Program Files/dotnet");
+            const char* kLibName = "hostfxr.dll";
+#elif defined(__APPLE__)
+            dotnetRoots.emplace_back("/usr/local/share/dotnet");
+            const char* kLibName = "libhostfxr.dylib";
+#else
+            dotnetRoots.emplace_back("/usr/share/dotnet");
+            dotnetRoots.emplace_back("/usr/local/share/dotnet");
+            const char* kLibName = "libhostfxr.so";
+#endif
+            fs::path bestPath;
+            std::vector<int> bestVer;
+            for (const auto& root : dotnetRoots) {
+                const fs::path fxrDir = root / "host" / "fxr";
+                std::error_code ec;
+                if (!fs::exists(fxrDir, ec) || !fs::is_directory(fxrDir, ec)) continue;
+                for (const auto& entry : fs::directory_iterator(fxrDir, ec)) {
+                    if (!entry.is_directory(ec)) continue;
+                    const fs::path candidate = entry.path() / kLibName;
+                    if (!fs::exists(candidate, ec)) continue;
+                    const auto ver = parseVersionParts(entry.path().filename().string());
+                    if (bestPath.empty() || ver > bestVer) {
+                        bestVer = ver;
+                        bestPath = candidate;
+                    }
+                }
+                if (!bestPath.empty()) return bestPath;
+            }
+            return {};
+        }
+
+        // CoreCLR can only be initialized once per OS process; keep the host
+        // handles and RuntimeBridge entrypoints alive in a process singleton.
+        struct CoreClrProcessHost {
+            std::mutex mutex;
+            bool initialized = false;
+            std::string initError;
+
+            void* hostfxrLib = nullptr;
+            hostfxr_initialize_for_runtime_config_fn initForConfigFn = nullptr;
+            hostfxr_get_runtime_delegate_fn          getDelegateFn   = nullptr;
+            hostfxr_close_fn                         closeFn         = nullptr;
+            load_assembly_and_get_function_pointer_fn loadAsmAndGetFn = nullptr;
+
+            NativeInitializeFn      nativeInitialize      = nullptr;
+            NativeLoadAssemblyFn    nativeLoadAssembly    = nullptr;
+            NativeGetFactoryCountFn nativeGetFactoryCount = nullptr;
+            NativeCreateInstanceFn  nativeCreateInstance  = nullptr;
+            NativeCallStartFn       nativeCallStart       = nullptr;
+            NativeCallUpdateFn      nativeCallUpdate      = nullptr;
+            NativeCallFixedUpdateFn nativeCallFixedUpdate = nullptr;
+            NativeDestroyInstanceFn nativeDestroyInstance = nullptr;
+            NativeDestroyAllFn      nativeDestroyAll      = nullptr;
+
+            std::unordered_set<std::string> loadedAssemblies;
+            const void* activeBackend = nullptr;
+
+            bool bindVtable(const void* owner, const CseScriptHostVTable& vt) {
+                if (!initialized || !nativeInitialize) return false;
+                if (activeBackend == owner) return true;
+                if (nativeInitialize(reinterpret_cast<intptr_t>(&vt)) == 0) return false;
+                activeBackend = owner;
+                return true;
+            }
+
+            bool ensureStarted(const std::filesystem::path& gameAssemblyPath, std::string& errOut) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (initialized) return true;
+
+                // 1. Locate installed hostfxr shared library (DOTNET_ROOT or standard .NET install).
+                const std::filesystem::path hostfxrFile = findHostfxrLibrary();
+                if (hostfxrFile.empty()) {
+                    errOut = "CoreCLR: .NET runtime (hostfxr) not found on this machine";
+                    initError = errOut;
+                    return false;
+                }
+
+                const auto hostfxrStr = toPlatformString(hostfxrFile);
+                hostfxrLib = loadLibrary(hostfxrStr.c_str());
+                if (!hostfxrLib) {
+                    errOut = "CoreCLR: failed to load hostfxr library: " + hostfxrFile.string();
+                    initError = errOut;
+                    return false;
+                }
+
+                initForConfigFn = reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
+                    getExport(hostfxrLib, "hostfxr_initialize_for_runtime_config"));
+                getDelegateFn = reinterpret_cast<hostfxr_get_runtime_delegate_fn>(
+                    getExport(hostfxrLib, "hostfxr_get_runtime_delegate"));
+                closeFn = reinterpret_cast<hostfxr_close_fn>(
+                    getExport(hostfxrLib, "hostfxr_close"));
+
+                if (!initForConfigFn || !getDelegateFn || !closeFn) {
+                    errOut = "CoreCLR: hostfxr missing required exports";
+                    initError = errOut;
+                    return false;
+                }
+
+                // 2. Locate runtimeconfig.json and CatSplat.SDK.dll beside the assembly.
+                const std::filesystem::path absAsm = std::filesystem::absolute(gameAssemblyPath);
+                const std::filesystem::path dir = absAsm.parent_path();
+
+                std::filesystem::path runtimeConfig = absAsm;
+                runtimeConfig.replace_extension(".runtimeconfig.json");
+                if (!std::filesystem::exists(runtimeConfig)) {
+                    runtimeConfig = dir / "CatSplat.SDK.runtimeconfig.json";
+                }
+                if (!std::filesystem::exists(runtimeConfig)) {
+                    errOut = "CoreCLR: runtimeconfig.json not found beside " + absAsm.string();
+                    initError = errOut;
+                    return false;
+                }
+
+                std::filesystem::path sdkDll = dir / "CatSplat.SDK.dll";
+                if (!std::filesystem::exists(sdkDll)) {
+                    errOut = "CoreCLR: CatSplat.SDK.dll not found beside " + absAsm.string();
+                    initError = errOut;
+                    return false;
+                }
+
+                // 3. Initialize CoreCLR runtime from runtimeconfig.json.
+                hostfxr_handle ctx = nullptr;
+                const auto rcStr = toPlatformString(runtimeConfig);
+                const int rc = initForConfigFn(rcStr.c_str(), nullptr, &ctx);
+                if (rc != 0 && rc != 1) { // 0 = Success, 1 = Success_HostAlreadyInitialized
+                    errOut = "CoreCLR: hostfxr_initialize_for_runtime_config failed (rc=" + std::to_string(rc) + ")";
+                    initError = errOut;
+                    if (ctx) closeFn(ctx);
+                    return false;
+                }
+
+                void* loadAsmDelegate = nullptr;
+                const int drc = getDelegateFn(ctx, hdt_load_assembly_and_get_function_pointer, &loadAsmDelegate);
+                closeFn(ctx);
+                if (drc != 0 || !loadAsmDelegate) {
+                    errOut = "CoreCLR: hostfxr_get_runtime_delegate failed (rc=" + std::to_string(drc) + ")";
+                    initError = errOut;
+                    return false;
+                }
+                loadAsmAndGetFn = reinterpret_cast<load_assembly_and_get_function_pointer_fn>(loadAsmDelegate);
+
+                // 4. Resolve CatSplat.SDK.RuntimeBridge [UnmanagedCallersOnly] exports.
+                const auto sdkStr = toPlatformString(sdkDll);
+#ifdef _WIN32
+                const wchar_t* kBridgeType = L"CatSplat.SDK.RuntimeBridge, CatSplat.SDK";
+                auto resolve = [&](const wchar_t* methodName, void** outFn) -> bool {
+                    return loadAsmAndGetFn(sdkStr.c_str(), kBridgeType, methodName,
+                                           UNMANAGEDCALLERSONLY_METHOD, nullptr, outFn) == 0
+                           && *outFn != nullptr;
+                };
+                const bool ok =
+                    resolve(L"NativeInitialize",      reinterpret_cast<void**>(&nativeInitialize)) &&
+                    resolve(L"NativeLoadAssembly",    reinterpret_cast<void**>(&nativeLoadAssembly)) &&
+                    resolve(L"NativeGetFactoryCount", reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
+                    resolve(L"NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
+                    resolve(L"NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
+                    resolve(L"NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
+                    resolve(L"NativeCallFixedUpdate", reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve(L"NativeDestroyInstance", reinterpret_cast<void**>(&nativeDestroyInstance)) &&
+                    resolve(L"NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
+#else
+                const char* kBridgeType = "CatSplat.SDK.RuntimeBridge, CatSplat.SDK";
+                auto resolve = [&](const char* methodName, void** outFn) -> bool {
+                    return loadAsmAndGetFn(sdkStr.c_str(), kBridgeType, methodName,
+                                           UNMANAGEDCALLERSONLY_METHOD, nullptr, outFn) == 0
+                           && *outFn != nullptr;
+                };
+                const bool ok =
+                    resolve("NativeInitialize",      reinterpret_cast<void**>(&nativeInitialize)) &&
+                    resolve("NativeLoadAssembly",    reinterpret_cast<void**>(&nativeLoadAssembly)) &&
+                    resolve("NativeGetFactoryCount", reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
+                    resolve("NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
+                    resolve("NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
+                    resolve("NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
+                    resolve("NativeCallFixedUpdate", reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve("NativeDestroyInstance", reinterpret_cast<void**>(&nativeDestroyInstance)) &&
+                    resolve("NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
+#endif
+                if (!ok) {
+                    errOut = "CoreCLR: failed to resolve RuntimeBridge exports from " + sdkDll.string();
+                    initError = errOut;
+                    return false;
+                }
+
+                initialized = true;
+                return true;
+            }
+
+            bool ensureAssemblyLoaded(const std::filesystem::path& asmPath, std::string& errOut) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!initialized || !nativeLoadAssembly) {
+                    errOut = "CoreCLR runtime not initialized";
+                    return false;
+                }
+                const std::string canonical = std::filesystem::absolute(asmPath).string();
+                if (loadedAssemblies.count(canonical)) return true;
+                if (!std::filesystem::exists(canonical)) {
+                    errOut = "CoreCLR: assembly not found: " + canonical;
+                    return false;
+                }
+                if (nativeLoadAssembly(canonical.c_str()) == 0) {
+                    errOut = "CoreCLR: failed to load managed assembly: " + canonical;
+                    return false;
+                }
+                loadedAssemblies.insert(canonical);
+                return true;
+            }
+        };
+
+        CoreClrProcessHost& processHost() {
+            static CoreClrProcessHost host;
+            return host;
+        }
+
+        std::string trim(const std::string& s) {
+            size_t b = 0;
+            while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+            size_t e = s.size();
+            while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+            return s.substr(b, e - b);
+        }
+
+        // Parse "<assembly>::<type>" or key=value lines ("assembly=...\ntype=...").
+        void parseScriptSpec(const std::string& debugName,
+                             const std::string& source,
+                             std::string& outAssembly,
+                             std::string& outType) {
+            std::istringstream iss(source);
+            std::string line;
+            while (std::getline(iss, line)) {
+                const std::string t = trim(line);
+                if (t.empty() || t[0] == '#' || (t.size() >= 2 && t[0] == '/' && t[1] == '/')) continue;
+                if (t.rfind("assembly=", 0) == 0) {
+                    outAssembly = trim(t.substr(9));
+                } else if (t.rfind("type=", 0) == 0) {
+                    outType = trim(t.substr(5));
+                } else {
+                    const size_t sep = t.find("::");
+                    if (sep != std::string::npos) {
+                        outAssembly = trim(t.substr(0, sep));
+                        outType = trim(t.substr(sep + 2));
+                    } else if (outType.empty()) {
+                        outType = t;
+                    }
+                }
+            }
+            if (outAssembly.empty()) {
+                const size_t sep = debugName.find("::");
+                if (sep != std::string::npos) {
+                    outAssembly = trim(debugName.substr(0, sep));
+                    if (outType.empty()) outType = trim(debugName.substr(sep + 2));
+                }
+            }
+        }
+
+    } // namespace
+
+    struct CoreClrScriptBackend::Impl {
+        IScriptHost* host = nullptr;
+        CseScriptHostVTable vtable{};
+        bool vtableBound = false;
+        uint64_t nextLocalId = 1;
+        // Maps engine ScriptId -> managed RuntimeBridge instance id.
+        std::unordered_map<uint64_t, uint64_t> instances;
+    };
+
+    CoreClrScriptBackend::CoreClrScriptBackend() : impl_(std::make_unique<Impl>()) {}
+    CoreClrScriptBackend::~CoreClrScriptBackend() { shutdown(); }
+
+    bool CoreClrScriptBackend::initialize(const ScriptSettings& /*settings*/, IScriptHost* host) {
+        if (!host) return false;
+        impl_->host = host;
+        impl_->vtable = MakeScriptHostCAbi(host);
+        impl_->vtableBound = false;
+        auto& ph = processHost();
+        if (ph.initialized) {
+            ph.activeBackend = nullptr; // force rebind for this fresh session
+            impl_->vtableBound = ph.bindVtable(this, impl_->vtable);
+        }
+        return true;
+    }
+
+    void CoreClrScriptBackend::shutdown() {
+        destroyAllScripts();
+        auto& ph = processHost();
+        if (ph.activeBackend == this) ph.activeBackend = nullptr;
+        impl_->host = nullptr;
+        impl_->vtableBound = false;
+    }
+
+    ScriptId CoreClrScriptBackend::loadScript(const std::string& debugName,
+                                              const std::string& source,
+                                              ScriptError& err) {
+        err = {};
+        if (!impl_->host) {
+            err.message = "CoreClrScriptBackend not initialized";
+            return ScriptId{};
+        }
+
+        std::string assemblyPath;
+        std::string typeName;
+        parseScriptSpec(debugName, source, assemblyPath, typeName);
+
+        if (typeName.empty()) {
+            err.message = "CoreCLR script descriptor missing 'type=<Namespace.Class>'";
+            return ScriptId{};
+        }
+        if (assemblyPath.empty()) {
+            err.message = "CoreCLR script descriptor missing 'assembly=<path/to/Scripts.dll>'";
+            return ScriptId{};
+        }
+
+        auto& ph = processHost();
+        std::string hostErr;
+        if (!ph.ensureStarted(assemblyPath, hostErr)) {
+            err.message = hostErr;
+            return ScriptId{};
+        }
+
+        if (!ph.bindVtable(this, impl_->vtable)) {
+            err.message = "CoreCLR RuntimeBridge.NativeInitialize rejected C ABI vtable";
+            return ScriptId{};
+        }
+        impl_->vtableBound = true;
+
+        if (!ph.ensureAssemblyLoaded(assemblyPath, hostErr)) {
+            err.message = hostErr;
+            return ScriptId{};
+        }
+
+        const uint64_t managedId = ph.nativeCreateInstance(typeName.c_str(), CSE_INVALID_ENTITY);
+        if (managedId == 0) {
+            err.message = "CoreCLR: script type '" + typeName +
+                          "' not registered (missing [ScriptComponent] or CatSplat.Generators analyzer?)";
+            return ScriptId{};
+        }
+
+        const uint64_t key = impl_->nextLocalId++;
+        const ScriptId id = static_cast<ScriptId>(key);
+        impl_->instances[key] = managedId;
+        return id;
+    }
+
+    void CoreClrScriptBackend::destroyScript(ScriptId id) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) return;
+        auto& ph = processHost();
+        if (ph.initialized && ph.nativeDestroyInstance) {
+            ph.nativeDestroyInstance(it->second);
+        }
+        impl_->instances.erase(it);
+    }
+
+    void CoreClrScriptBackend::destroyAllScripts() {
+        auto& ph = processHost();
+        if (ph.initialized && ph.nativeDestroyInstance) {
+            for (const auto& [localId, managedId] : impl_->instances) {
+                ph.nativeDestroyInstance(managedId);
+            }
+        }
+        impl_->instances.clear();
+    }
+
+    size_t CoreClrScriptBackend::scriptCount() const {
+        return impl_->instances.size();
+    }
+
+    bool CoreClrScriptBackend::hasCallback(ScriptId id, ScriptCallback cb) const {
+        if (impl_->instances.find(static_cast<uint64_t>(id)) == impl_->instances.end()) return false;
+        switch (cb) {
+            case ScriptCallback::Start:
+            case ScriptCallback::Update:
+            case ScriptCallback::FixedUpdate:
+            case ScriptCallback::Destroy:
+                return true;
+            case ScriptCallback::Collision:
+                return false;
+        }
+        return false;
+    }
+
+    bool CoreClrScriptBackend::callStart(ScriptId id, ScriptEntity self, ScriptError& err) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) {
+            err.message = "CoreCLR: unknown ScriptId in callStart";
+            return false;
+        }
+        auto& ph = processHost();
+        ph.bindVtable(this, impl_->vtable);
+        if (ph.nativeCallStart(it->second, static_cast<uint64_t>(self)) == 0) {
+            err.message = "CoreCLR: OnStart failed";
+            return false;
+        }
+        return true;
+    }
+
+    bool CoreClrScriptBackend::callUpdate(ScriptId id, ScriptEntity self, float dt, ScriptError& err) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) {
+            err.message = "CoreCLR: unknown ScriptId in callUpdate";
+            return false;
+        }
+        auto& ph = processHost();
+        ph.bindVtable(this, impl_->vtable);
+        if (ph.nativeCallUpdate(it->second, static_cast<uint64_t>(self), dt) == 0) {
+            err.message = "CoreCLR: OnUpdate failed";
+            return false;
+        }
+        return true;
+    }
+
+    bool CoreClrScriptBackend::callFixedUpdate(ScriptId id, ScriptEntity self, float fixedDt, ScriptError& err) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) {
+            err.message = "CoreCLR: unknown ScriptId in callFixedUpdate";
+            return false;
+        }
+        auto& ph = processHost();
+        ph.bindVtable(this, impl_->vtable);
+        if (ph.nativeCallFixedUpdate(it->second, static_cast<uint64_t>(self), fixedDt) == 0) {
+            err.message = "CoreCLR: OnFixedUpdate failed";
+            return false;
+        }
+        return true;
+    }
+
+    bool CoreClrScriptBackend::callDestroy(ScriptId id, ScriptEntity /*self*/, ScriptError& err) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) return true;
+        auto& ph = processHost();
+        ph.bindVtable(this, impl_->vtable);
+        ph.nativeDestroyInstance(it->second);
+        impl_->instances.erase(it);
+        (void)err;
+        return true;
+    }
+
+    bool CoreClrScriptBackend::callCollision(ScriptId /*id*/, ScriptEntity /*self*/,
+                                             const ScriptCollision& /*hit*/, ScriptError& /*err*/) {
+        return true;
+    }
+
+    int CoreClrScriptBackend::registeredFactoryCount() const {
+        auto& ph = processHost();
+        if (!ph.initialized || !ph.nativeGetFactoryCount) return 0;
+        return ph.nativeGetFactoryCount();
+    }
+
+} // namespace MyCoreEngine

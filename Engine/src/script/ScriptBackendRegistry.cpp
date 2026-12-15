@@ -5,6 +5,10 @@
 #include "backends/LuaScriptBackend.h"
 #endif
 
+#ifdef CSE_WITH_CORECLR
+#include "backends/CoreClrScriptBackend.h"
+#endif
+
 #include <unordered_map>
 
 namespace MyCoreEngine {
@@ -81,6 +85,11 @@ namespace MyCoreEngine {
 #ifdef CSE_WITH_LUA
         ScriptBackendRegistry::Register("Lua", [] {
             return std::unique_ptr<IScriptBackend>(new LuaScriptBackend());
+        });
+#endif
+#ifdef CSE_WITH_CORECLR
+        ScriptBackendRegistry::Register("CSharp", [] {
+            return std::unique_ptr<IScriptBackend>(new CoreClrScriptBackend());
         });
 #endif
     }
