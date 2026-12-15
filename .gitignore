@@ -39,3 +39,7 @@ Builds/
 # they read, and a hand-edited .blend kept on purpose would be an LFS decision.
 *.blend
 *.blend1
+
+# .NET C# SDK / scripting build outputs
+Scripting/**/bin/
+Scripting/**/obj/
