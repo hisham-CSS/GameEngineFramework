@@ -532,6 +532,8 @@ engine_test(test_prefab)
 engine_test(test_cooked_assets)
 engine_test(test_rhi)
 engine_test(test_render_graph)
+engine_test(test_script_host_v2)
+engine_test(test_hardware_profile)
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the
 # model load + 4 scenarios room to breathe.

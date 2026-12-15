@@ -75,6 +75,33 @@ namespace MyCoreEngine {
 
         // ---- time ----
         virtual float timeSeconds() const = 0;
+
+        // ---- v2 ECS, hierarchy, prefabs & reflected component access --------
+        // Default-implemented so older mock hosts stay source-compatible while
+        // EngineHost provides the full Unity-like capability surface to Lua,
+        // CoreCLR C#, and NetWasm/Wasmtime backends through one C ABI.
+        virtual ScriptEntity createEntity(const char* /*name*/) { return kInvalidScriptEntity; }
+        virtual bool         destroyEntity(ScriptEntity /*e*/) { return false; }
+        virtual ScriptEntity instantiatePrefab(const char* /*prefabPath*/,
+                                               const glm::vec3& /*worldPos*/) {
+            return kInvalidScriptEntity;
+        }
+
+        virtual bool         setParent(ScriptEntity /*child*/, ScriptEntity /*parent*/) { return false; }
+        virtual ScriptEntity getParent(ScriptEntity /*child*/) const { return kInvalidScriptEntity; }
+
+        virtual bool hasComponent(ScriptEntity /*e*/, const char* /*compName*/) const { return false; }
+        virtual bool addComponent(ScriptEntity /*e*/, const char* /*compName*/) { return false; }
+        virtual bool removeComponent(ScriptEntity /*e*/, const char* /*compName*/) { return false; }
+
+        virtual bool getFloatProperty(ScriptEntity /*e*/, const char* /*comp*/,
+                                      const char* /*field*/, float& /*out*/) const { return false; }
+        virtual bool setFloatProperty(ScriptEntity /*e*/, const char* /*comp*/,
+                                      const char* /*field*/, float /*val*/) { return false; }
+        virtual bool getBoolProperty(ScriptEntity /*e*/, const char* /*comp*/,
+                                     const char* /*field*/, bool& /*out*/) const { return false; }
+        virtual bool setBoolProperty(ScriptEntity /*e*/, const char* /*comp*/,
+                                     const char* /*field*/, bool /*val*/) { return false; }
     };
 
 } // namespace MyCoreEngine

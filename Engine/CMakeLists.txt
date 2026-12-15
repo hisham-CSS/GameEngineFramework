@@ -62,6 +62,8 @@ add_library(Engine SHARED
     # engine names what it needs and the editor supplies it.
     src/core/BuildPipeline.h
     src/core/BuildPipeline.cpp
+    src/core/HardwareProfile.h
+    src/core/HardwareProfile.cpp
     src/core/FixedTimestep.h
     # What one frame owes the gameplay hooks, and how a live session changes it
     # (DETERMINISM.md T3, N5). Pure, so tests hold it without a window.
@@ -201,6 +203,8 @@ add_library(Engine SHARED
     src/script/ScriptTypes.h
     src/script/ScriptComponent.h
     src/script/IScriptHost.h
+    src/script/ScriptCAbi.h
+    src/script/ScriptCAbi.cpp
     src/script/IScriptBackend.h
     src/script/ScriptBackendRegistry.h
     src/script/ScriptBackendRegistry.cpp

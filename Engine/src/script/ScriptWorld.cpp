@@ -5,6 +5,9 @@
 #include "../core/InputMap.h"
 #include "../core/Log.h"
 #include "../core/PathSandbox.h"
+#include "../core/Prefab.h"
+#include "../core/Reflection.h"
+#include "../core/Scene.h"
 #include "../physics/PhysicsWorld.h"
 #include "ScriptBackendRegistry.h"
 
@@ -39,6 +42,8 @@ namespace MyCoreEngine {
     class ScriptWorld::EngineHost final : public IScriptHost {
     public:
         entt::registry* reg = nullptr;
+        Scene*          scene = nullptr;
+        AssetManager*   assets = nullptr;
         PhysicsWorld*   physics = nullptr;
         // Non-const: consumePressed() clears the latch it reports, which is
         // what makes a press fire exactly once from the fixed tick.
@@ -196,6 +201,113 @@ namespace MyCoreEngine {
         }
 
         float timeSeconds() const override { return time; }
+
+        // ---- v2 ECS, hierarchy, prefabs & reflected properties -------------
+        ScriptEntity createEntity(const char* name) override {
+            if (!reg) return kInvalidScriptEntity;
+            const entt::entity e = reg->create();
+            reg->emplace<Transform>(e);
+            reg->emplace<Name>(e, Name{ (name && name[0] != '\0') ? std::string(name) : std::string("Entity") });
+            return toScript(e);
+        }
+
+        bool destroyEntity(ScriptEntity e) override {
+            if (!reg) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            reg->destroy(h);
+            return true;
+        }
+
+        ScriptEntity instantiatePrefab(const char* prefabPath, const glm::vec3& worldPos) override {
+            if (!scene || !prefabPath || prefabPath[0] == '\0') return kInvalidScriptEntity;
+            const entt::entity root = PrefabSystem::Instantiate(*scene, assets, prefabPath, &worldPos);
+            return toScript(root);
+        }
+
+        bool setParent(ScriptEntity child, ScriptEntity parent) override {
+            if (!reg) return false;
+            const entt::entity c = fromScript(child);
+            if (c == entt::null || !reg->valid(c)) return false;
+            const entt::entity p = fromScript(parent);
+            if (p == entt::null) {
+                reg->remove<Parent>(c);
+                return true;
+            }
+            if (!reg->valid(p) || IsSameOrDescendantOf(*reg, p, c)) return false;
+            reg->emplace_or_replace<Parent>(c, Parent{ p });
+            return true;
+        }
+
+        ScriptEntity getParent(ScriptEntity child) const override {
+            if (!reg) return kInvalidScriptEntity;
+            const entt::entity c = fromScript(child);
+            if (c == entt::null || !reg->valid(c)) return kInvalidScriptEntity;
+            const auto* p = reg->try_get<Parent>(c);
+            return p ? toScript(p->value) : kInvalidScriptEntity;
+        }
+
+        bool hasComponent(ScriptEntity e, const char* compName) const override {
+            if (!reg || !compName) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            const auto* cm = ComponentRegistry::Instance().Find(compName);
+            return cm && cm->has && cm->has(*reg, h);
+        }
+
+        bool addComponent(ScriptEntity e, const char* compName) override {
+            if (!reg || !compName) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            const auto* cm = ComponentRegistry::Instance().Find(compName);
+            if (!cm || !cm->emplaceDefault) return false;
+            cm->emplaceDefault(*reg, h);
+            return true;
+        }
+
+        bool removeComponent(ScriptEntity e, const char* compName) override {
+            if (!reg || !compName) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            const auto* cm = ComponentRegistry::Instance().Find(compName);
+            if (!cm || !cm->removable || !cm->remove) return false;
+            cm->remove(*reg, h);
+            return true;
+        }
+
+        bool getFloatProperty(ScriptEntity e, const char* comp, const char* field, float& out) const override {
+            if (!reg || !comp || !field) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            PropertyValue pv;
+            if (!ComponentRegistry::Instance().GetFieldValue(*reg, h, comp, field, pv)) return false;
+            if (const auto* f = std::get_if<float>(&pv)) { out = *f; return true; }
+            return false;
+        }
+
+        bool setFloatProperty(ScriptEntity e, const char* comp, const char* field, float val) override {
+            if (!reg || !comp || !field) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            return ComponentRegistry::Instance().SetFieldValue(*reg, h, comp, field, val);
+        }
+
+        bool getBoolProperty(ScriptEntity e, const char* comp, const char* field, bool& out) const override {
+            if (!reg || !comp || !field) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            PropertyValue pv;
+            if (!ComponentRegistry::Instance().GetFieldValue(*reg, h, comp, field, pv)) return false;
+            if (const auto* b = std::get_if<bool>(&pv)) { out = *b; return true; }
+            return false;
+        }
+
+        bool setBoolProperty(ScriptEntity e, const char* comp, const char* field, bool val) override {
+            if (!reg || !comp || !field) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            return ComponentRegistry::Instance().SetFieldValue(*reg, h, comp, field, val);
+        }
     };
 
     // ---------------------------------------------------------------------
@@ -214,6 +326,8 @@ namespace MyCoreEngine {
         // live registry, because the host calls Clear() explicitly first.
         if (host_) {
             host_->reg = nullptr;
+            host_->scene = nullptr;
+            host_->assets = nullptr;
             host_->physics = nullptr;
             host_->input = nullptr;
         }
@@ -246,6 +360,17 @@ namespace MyCoreEngine {
 
     void ScriptWorld::SetPhysics(PhysicsWorld* p) { host_->physics = p; }
     void ScriptWorld::SetInput(InputMap* i) { host_->input = i; }
+    void ScriptWorld::SetScene(Scene* s, AssetManager* a) {
+        if (host_) {
+            host_->scene = s;
+            host_->assets = a;
+            if (s) host_->reg = &s->registry;
+        }
+    }
+    void ScriptWorld::BindRegistry(entt::registry* r) {
+        if (host_) host_->reg = r;
+    }
+    IScriptHost* ScriptWorld::Host() { return host_.get(); }
     void ScriptWorld::SetSourceResolver(SourceResolver r) { resolver_ = std::move(r); }
 
     bool ScriptWorld::defaultResolve_(const std::string& path, std::string& out) const {

@@ -33,6 +33,9 @@ namespace MyCoreEngine {
 
     class PhysicsWorld;
     class InputMap;
+    class Scene;
+    class AssetManager;
+    class IScriptHost;
 
     class ENGINE_API ScriptWorld {
     public:
@@ -57,6 +60,11 @@ namespace MyCoreEngine {
         // Non-const: reading a press CONSUMES its latch (see
         // InputMap::consumePressed) so a fixed-tick script sees it once.
         void SetInput(InputMap* input);
+        // Optional scene + asset manager bindings enabling scripts to
+        // instantiate prefabs and query/mutate entities through IScriptHost v2.
+        void SetScene(Scene* scene, AssetManager* assets = nullptr);
+        void BindRegistry(entt::registry* reg);
+        IScriptHost* Host();
 
         // How a ScriptComponent::path becomes source text. Defaults to reading
         // <scriptDirectory>/<path> from disk. Injectable so headless tests can

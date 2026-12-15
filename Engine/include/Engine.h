@@ -35,6 +35,7 @@
 // process seam a HOST fills -- the engine spawns nothing itself.
 #include "../src/core/BuildSettings.h"
 #include "../src/core/BuildPipeline.h"
+#include "../src/core/HardwareProfile.h"
 #include "../src/core/FixedTimestep.h"
 // Modes a host can enter, tick, draw and leave. The engine owns the seam; the
 // modes come from a title.
@@ -73,6 +74,7 @@
 #include "../src/script/ScriptTypes.h"
 #include "../src/script/ScriptComponent.h"
 #include "../src/script/IScriptHost.h"
+#include "../src/script/ScriptCAbi.h"
 #include "../src/script/IScriptBackend.h"
 #include "../src/script/ScriptBackendRegistry.h"
 #include "../src/script/ScriptWorld.h"
