@@ -12,6 +12,8 @@ add_library(Engine SHARED
     src/core/WorldSubsystem.h
     src/core/SceneRuntime.h
     src/core/SceneRuntime.cpp
+    src/core/Prefab.h
+    src/core/Prefab.cpp
     src/core/Camera.h
     src/core/Model.h
     src/core/Shader.h 
