@@ -2,6 +2,9 @@
 
 #include "NullRHIBackend.h"
 #include "opengl/OpenGLRHIBackend.h"
+#ifdef CSE_WITH_NVRHI
+#include "nvrhi/NvrhiVulkanBackend.h"
+#endif
 
 #include <mutex>
 #include <unordered_map>
@@ -100,6 +103,9 @@ namespace MyCoreEngine {
         }
         RegisterRHIBackend("Null", []() { return std::make_unique<NullRHIBackend>(); });
         RegisterRHIBackend("OpenGL", []() { return std::make_unique<OpenGLRHIBackend>(); });
+#ifdef CSE_WITH_NVRHI
+        RegisterRHIBackend("Vulkan", []() { return std::make_unique<NvrhiVulkanBackend>(); });
+#endif
     }
 
 } // namespace MyCoreEngine

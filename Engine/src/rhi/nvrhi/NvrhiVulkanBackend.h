@@ -1,0 +1,56 @@
+#pragma once
+// NVIDIA NVRHI Vulkan 1.3 + Hardware Ray Tracing backend behind IRHIBackend.
+//
+// Zero Vulkan or NVRHI headers appear here — all SDK types live inside the
+// isolated static library EngineRHINvrhi (.cpp pimpl).
+
+#include "../IRHIBackend.h"
+
+#include <memory>
+
+namespace MyCoreEngine {
+
+    class NvrhiVulkanBackend final : public IRHIBackend {
+    public:
+        NvrhiVulkanBackend();
+        ~NvrhiVulkanBackend() override;
+
+        const char* Name() const override { return "Vulkan"; }
+        GraphicsAPI API() const override { return GraphicsAPI::Vulkan; }
+
+        bool Initialize() override;
+        void Shutdown() override;
+        bool IsInitialized() const override;
+
+        const RHICapabilities& Capabilities() const override;
+
+        RHIBufferHandle CreateBuffer(const RHIBufferDesc& desc) override;
+        void            DestroyBuffer(RHIBufferHandle handle) override;
+        bool            UpdateBuffer(RHIBufferHandle handle,
+                                     std::size_t offsetBytes,
+                                     const void* data,
+                                     std::size_t sizeBytes) override;
+
+        RHITextureHandle CreateTexture(const RHITextureDesc& desc) override;
+        void             DestroyTexture(RHITextureHandle handle) override;
+
+        RHIShaderHandle CreateShader(const RHIShaderDesc& desc) override;
+        void            DestroyShader(RHIShaderHandle handle) override;
+
+        RHIRenderTargetHandle CreateRenderTarget(const RHIRenderTargetDesc& desc) override;
+        void                  DestroyRenderTarget(RHIRenderTargetHandle handle) override;
+        RHITextureHandle      GetRenderTargetColorTexture(RHIRenderTargetHandle rt) const override;
+        RHITextureHandle      GetRenderTargetDepthTexture(RHIRenderTargetHandle rt) const override;
+
+        RHIAccelStructHandle CreateAccelerationStructure(const RHIAccelStructDesc& desc) override;
+        void                 DestroyAccelerationStructure(RHIAccelStructHandle handle) override;
+
+        void        EndFrame() override;
+        std::size_t LiveResourceCount() const override;
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl_;
+    };
+
+} // namespace MyCoreEngine
