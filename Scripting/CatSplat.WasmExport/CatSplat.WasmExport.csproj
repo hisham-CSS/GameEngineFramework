@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Cat Splat Engine v2 — NetWasm / NativeAOT-LLVM C# Shipping Script Template.
+    In Editor dev-loop, scripts run on CoreCLR (HostFXR) via CatSplat.SampleScripts.
+    For sandboxed / Steam Deck / Web shipping bundles, publish this project to .wasm
+    (via dotnet publish -r wasi-wasm / NativeAOT-LLVM) and load it in WasmScriptBackend.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\CatSplat.SDK\CatSplat.SDK.csproj" />
+    <ProjectReference Include="..\CatSplat.Generators\CatSplat.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

@@ -2,6 +2,7 @@
 
 #include "NullRHIBackend.h"
 #include "opengl/OpenGLRHIBackend.h"
+#include "webgpu/WebGPURHIBackend.h"
 #ifdef CSE_WITH_NVRHI
 #include "nvrhi/NvrhiVulkanBackend.h"
 #endif
@@ -103,6 +104,7 @@ namespace MyCoreEngine {
         }
         RegisterRHIBackend("Null", []() { return std::make_unique<NullRHIBackend>(); });
         RegisterRHIBackend("OpenGL", []() { return std::make_unique<OpenGLRHIBackend>(); });
+        RegisterRHIBackend("WebGPU", []() { return std::make_unique<WebGPURHIBackend>(); });
 #ifdef CSE_WITH_NVRHI
         RegisterRHIBackend("Vulkan", []() { return std::make_unique<NvrhiVulkanBackend>(); });
 #endif

@@ -302,7 +302,9 @@ public:
         {
             ScriptSettings ss;
             ss.scriptDirectory = "Exported/Scripts";
-            InstallScripting(*this, scene, scripts_, &physics_, &input(), {}, ss);
+            InstallScripting(*this, scene, scripts_, &physics_, &input(),
+                             settings.scriptBackend, ss);
+            scripts_.SetScene(&scene, &assets);
         }
         scripts_.Build(scene.registry);
         scripts_.Start(scene.registry);

@@ -109,6 +109,8 @@ add_library(Engine SHARED
     src/rhi/ShaderCompiler.cpp
     src/rhi/opengl/OpenGLRHIBackend.h
     src/rhi/opengl/OpenGLRHIBackend.cpp
+    src/rhi/webgpu/WebGPURHIBackend.h
+    src/rhi/webgpu/WebGPURHIBackend.cpp
     src/render/passes/ForwardOpaquePass.h 
     src/render/passes/ShadowCSMPass.h 
     src/render/passes/TonemapPass.h 
