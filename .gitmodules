@@ -1,3 +1,6 @@
 [submodule "ThirdParty/GekkoNet"]
 	path = ThirdParty/GekkoNet
 	url = https://github.com/HeatXD/GekkoNet.git
+[submodule "ThirdParty/nvrhi"]
+	path = ThirdParty/nvrhi
+	url = https://github.com/NVIDIAGameWorks/nvrhi.git

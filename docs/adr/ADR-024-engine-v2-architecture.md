@@ -1,6 +1,6 @@
 # ADR-024 — Engine v2: Multi-Renderer RHI (NVRHI + WebGPU), Slang Shaders, Hybrid C# (CoreCLR + NetWasm/Wasmtime), and Hardware Export Templates
 
-**Status.** Proposed 2026-12-15 · Architecture agreed in `/grill-me`; Phase 1, Phase 2.1, Phase 4.1, and Phase 6.1 foundations landed on `engine-v2/architecture`; third-party dependency additions below await human approval before touching `vcpkg.json` or `ThirdParty/`.
+**Status.** Accepted 2026-12-15 · Architecture agreed in `/grill-me` and approved for dependency integration; Phase 1, Phase 2.1, Phase 4.1, and Phase 6.1 foundations landed on `engine-v2/architecture`; Phase 2.2+ integration underway.
 
 ## 1. Context
 

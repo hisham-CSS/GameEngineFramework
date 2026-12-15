@@ -22,9 +22,18 @@
       "features": [
         "docking-experimental",
         "glfw-binding",
-        "opengl3-binding"
+        "opengl3-binding",
+        "vulkan-binding"
       ]
     },
+    "vulkan-headers",
+    "vulkan-loader",
+    "vulkan-memory-allocator",
+    {
+      "name": "directx-headers",
+      "platform": "windows"
+    },
+    "shader-slang",
     "sol2",
     {
       "name": "lua",
