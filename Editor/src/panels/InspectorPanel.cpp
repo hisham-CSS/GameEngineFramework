@@ -1030,6 +1030,133 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
             }
         }
 
+        // ---- Reflected dynamic components (auto-generated from ComponentRegistry) ----
+        for (const auto& cm : MyCoreEngine::ComponentRegistry::Instance().All()) {
+            if (cm.builtinHandled || !cm.has || !cm.has(reg, selected)) continue;
+            bool keep = true;
+            bool* pKeep = cm.removable ? &keep : nullptr;
+            std::string headerId = cm.displayName + "##refl_" + cm.name;
+            if (ImGui::CollapsingHeader(headerId.c_str(), pKeep, ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (cm.isTag) {
+                    ImGui::TextDisabled("(Tag component)");
+                } else if (void* compPtr = cm.get ? cm.get(reg, selected) : nullptr) {
+                    for (const auto& fm : cm.fields) {
+                        if (!fm.getter || !fm.setter) continue;
+                        ImGui::PushID(fm.name.c_str());
+                        MyCoreEngine::PropertyValue val = fm.getter(compPtr);
+                        const std::string editLabel = "Edit " + cm.displayName + "." + fm.displayName;
+                        if (fm.readOnly) ImGui::BeginDisabled(true);
+                        using FT = MyCoreEngine::FieldType;
+                        switch (fm.type) {
+                        case FT::Bool: {
+                            bool b = std::get<bool>(val);
+                            if (ImGui::Checkbox(fm.displayName.c_str(), &b)) {
+                                undo.record(reg, selected, editLabel, [&] {
+                                    if (void* p = cm.get(reg, selected)) fm.setter(p, b);
+                                });
+                            }
+                            break;
+                        }
+                        case FT::Int: {
+                            int iv = std::get<int>(val);
+                            if (ImGui::DragInt(fm.displayName.c_str(), &iv)) {
+                                fm.setter(compPtr, iv);
+                            }
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Float: {
+                            float fv = std::get<float>(val);
+                            const bool clamped = (fm.maxVal > fm.minVal);
+                            if (clamped) {
+                                if (ImGui::DragFloat(fm.displayName.c_str(), &fv, fm.step, fm.minVal, fm.maxVal))
+                                    fm.setter(compPtr, fv);
+                            } else {
+                                if (ImGui::DragFloat(fm.displayName.c_str(), &fv, fm.step))
+                                    fm.setter(compPtr, fv);
+                            }
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Vec2: {
+                            glm::vec2 v = std::get<glm::vec2>(val);
+                            if (ImGui::DragFloat2(fm.displayName.c_str(), &v.x, fm.step))
+                                fm.setter(compPtr, v);
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Vec3: {
+                            glm::vec3 v = std::get<glm::vec3>(val);
+                            if (ImGui::DragFloat3(fm.displayName.c_str(), &v.x, fm.step))
+                                fm.setter(compPtr, v);
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Vec4: {
+                            glm::vec4 v = std::get<glm::vec4>(val);
+                            if (ImGui::DragFloat4(fm.displayName.c_str(), &v.x, fm.step))
+                                fm.setter(compPtr, v);
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Color3: {
+                            glm::vec3 v = std::get<glm::vec3>(val);
+                            if (ImGui::ColorEdit3(fm.displayName.c_str(), &v.x))
+                                fm.setter(compPtr, v);
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Color4: {
+                            glm::vec4 v = std::get<glm::vec4>(val);
+                            if (ImGui::ColorEdit4(fm.displayName.c_str(), &v.x))
+                                fm.setter(compPtr, v);
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::String:
+                        case FT::AssetPath: {
+                            std::string s = std::get<std::string>(val);
+                            char buf[260];
+                            std::snprintf(buf, sizeof(buf), "%s", s.c_str());
+                            if (ImGui::InputText(fm.displayName.c_str(), buf, sizeof(buf))) {
+                                fm.setter(compPtr, std::string(buf));
+                            }
+                            trackItem(editLabel.c_str());
+                            break;
+                        }
+                        case FT::Enum: {
+                            int cur = std::get<int>(val);
+                            const char* preview = "(unknown)";
+                            for (const auto& opt : fm.enumOptions) {
+                                if (opt.second == cur) { preview = opt.first.c_str(); break; }
+                            }
+                            if (ImGui::BeginCombo(fm.displayName.c_str(), preview)) {
+                                for (const auto& opt : fm.enumOptions) {
+                                    const bool sel = (opt.second == cur);
+                                    if (ImGui::Selectable(opt.first.c_str(), sel)) {
+                                        undo.record(reg, selected, editLabel, [&] {
+                                            if (void* p = cm.get(reg, selected)) fm.setter(p, opt.second);
+                                        });
+                                    }
+                                    if (sel) ImGui::SetItemDefaultFocus();
+                                }
+                                ImGui::EndCombo();
+                            }
+                            break;
+                        }
+                        }
+                        if (fm.readOnly) ImGui::EndDisabled();
+                        ImGui::PopID();
+                    }
+                }
+            }
+            if (cm.removable && !keep && cm.remove) {
+                undo.record(reg, selected, "Remove " + cm.displayName, [&] {
+                    cm.remove(reg, selected);
+                });
+            }
+        }
+
         // ---- Add Component ------------------------------------------------
         ImGui::Spacing();
         ImGui::Separator();
@@ -1160,6 +1287,17 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                         reg.emplace<PlaneCollider>(selected);
                         if (!reg.any_of<Transform>(selected)) reg.emplace<Transform>(selected);
                     });
+                }
+            }
+            for (const auto& cm : MyCoreEngine::ComponentRegistry::Instance().All()) {
+                if (cm.builtinHandled || !cm.has || !cm.emplaceDefault) continue;
+                if (!cm.has(reg, selected)) {
+                    ++missing;
+                    if (ImGui::MenuItem(cm.displayName.c_str())) {
+                        undo.record(reg, selected, "Add " + cm.displayName, [&] {
+                            cm.emplaceDefault(reg, selected);
+                        });
+                    }
                 }
             }
             if (missing == 0) ImGui::TextDisabled("(all components added)");

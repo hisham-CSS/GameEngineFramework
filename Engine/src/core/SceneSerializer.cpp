@@ -1,4 +1,5 @@
 #include "SceneSerializer.h"
+#include "Reflection.h"
 #include "Scene.h"
 #include "Components.h"
 #include "AssetManager.h"
@@ -26,6 +27,56 @@ namespace {
     glm::vec3 vec3FromJson(const json& j, const glm::vec3& fallback = glm::vec3(0.f)) {
         if (!j.is_array() || j.size() != 3) return fallback;
         return { j[0].get<float>(), j[1].get<float>(), j[2].get<float>() };
+    }
+
+    json propValueToJson(const MyCoreEngine::PropertyValue& v) {
+        if (const auto* b = std::get_if<bool>(&v))        return *b;
+        if (const auto* i = std::get_if<int>(&v))         return *i;
+        if (const auto* f = std::get_if<float>(&v))       return *f;
+        if (const auto* g = std::get_if<glm::vec2>(&v))   return json::array({ g->x, g->y });
+        if (const auto* g = std::get_if<glm::vec3>(&v))   return json::array({ g->x, g->y, g->z });
+        if (const auto* g = std::get_if<glm::vec4>(&v))   return json::array({ g->x, g->y, g->z, g->w });
+        if (const auto* s = std::get_if<std::string>(&v)) return *s;
+        return nullptr;
+    }
+
+    bool jsonToPropValue(const json& j, MyCoreEngine::FieldType type, MyCoreEngine::PropertyValue& out) {
+        using F = MyCoreEngine::FieldType;
+        switch (type) {
+        case F::Bool:
+            if (!j.is_boolean()) return false;
+            out = j.get<bool>();
+            return true;
+        case F::Int:
+        case F::Enum:
+            if (!j.is_number_integer()) return false;
+            out = j.get<int>();
+            return true;
+        case F::Float:
+            if (!j.is_number()) return false;
+            out = j.get<float>();
+            return true;
+        case F::Vec2:
+            if (!j.is_array() || j.size() != 2) return false;
+            out = glm::vec2(j[0].get<float>(), j[1].get<float>());
+            return true;
+        case F::Vec3:
+        case F::Color3:
+            if (!j.is_array() || j.size() != 3) return false;
+            out = glm::vec3(j[0].get<float>(), j[1].get<float>(), j[2].get<float>());
+            return true;
+        case F::Vec4:
+        case F::Color4:
+            if (!j.is_array() || j.size() != 4) return false;
+            out = glm::vec4(j[0].get<float>(), j[1].get<float>(), j[2].get<float>(), j[3].get<float>());
+            return true;
+        case F::String:
+        case F::AssetPath:
+            if (!j.is_string()) return false;
+            out = j.get<std::string>();
+            return true;
+        }
+        return false;
     }
 
 } // namespace
@@ -289,6 +340,23 @@ namespace MyCoreEngine {
                     });
                 }
                 if (!jov.empty()) je["materialOverrides"] = std::move(jov);
+            }
+
+            // Generic reflected components (any component registered via
+            // ComponentRegistry that does not have a legacy v1 JSON path).
+            {
+                const auto dyn = ComponentRegistry::Instance().CaptureEntity(reg, e, /*onlyDynamic=*/true);
+                if (!dyn.empty()) {
+                    json jref = json::object();
+                    for (const auto& [compName, fieldMap] : dyn) {
+                        json jf = json::object();
+                        for (const auto& [fieldName, val] : fieldMap) {
+                            jf[fieldName] = propValueToJson(val);
+                        }
+                        jref[compName] = std::move(jf);
+                    }
+                    je["reflected"] = std::move(jref);
+                }
             }
 
             entities.push_back(std::move(je));
@@ -854,6 +922,28 @@ namespace MyCoreEngine {
                 }
                 if (!ov.byIndex.empty()) {
                     entity.addComponent<MaterialOverrides>(std::move(ov));
+                }
+            }
+
+            if (je.contains("reflected") && je["reflected"].is_object()) {
+                const auto& cr = ComponentRegistry::Instance();
+                ReflectedComponentMap dynMap;
+                for (auto it = je["reflected"].begin(); it != je["reflected"].end(); ++it) {
+                    const ComponentMeta* cm = cr.Find(it.key());
+                    if (!cm || cm->builtinHandled || !it.value().is_object()) continue;
+                    ReflectedFieldMap fmap;
+                    for (auto fit = it.value().begin(); fit != it.value().end(); ++fit) {
+                        const FieldMeta* fm = cm->FindField(fit.key());
+                        if (!fm || !fm->serializable) continue;
+                        PropertyValue pv;
+                        if (jsonToPropValue(fit.value(), fm->type, pv)) {
+                            fmap.emplace(fit.key(), std::move(pv));
+                        }
+                    }
+                    dynMap.emplace(cm->name, std::move(fmap));
+                }
+                if (!dynMap.empty()) {
+                    cr.ApplyOverrides(reg, entity, dynMap);
                 }
             }
         }

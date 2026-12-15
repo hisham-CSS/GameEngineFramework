@@ -58,6 +58,11 @@ struct EntitySnapshot {
     // Scene-attached UI. Same closed-list rule again: omitted, and undoing any
     // unrelated edit would silently strip an entity's UI document.
     bool hasUIDocument = false;     UIDocumentComponent uiDocument{};
+
+    // Dynamic components registered via ComponentRegistry (Prefabs, plugins,
+    // C# components, future subsystems) — captured automatically so undo/redo
+    // and Play-Stop restore never silently strip newly registered components.
+    MyCoreEngine::ReflectedComponentMap extraReflected{};
 };
 
 class UndoHistory {

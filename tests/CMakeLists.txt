@@ -526,6 +526,7 @@ target_sources(test_ui_component PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src/UndoHist
 target_include_directories(test_ui_component PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src)
 
 engine_test(test_log)
+engine_test(test_reflection)
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the
 # model load + 4 scenarios room to breathe.

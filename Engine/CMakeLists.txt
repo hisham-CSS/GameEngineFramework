@@ -7,6 +7,8 @@ add_library(Engine SHARED
     src/core/Core.h 
     src/core/Log.h
     src/core/Log.cpp
+    src/core/Reflection.h
+    src/core/Reflection.cpp
     src/core/Camera.h
     src/core/Model.h
     src/core/Shader.h 

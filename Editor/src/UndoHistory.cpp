@@ -114,6 +114,7 @@ namespace {
                 if (ha && !materialEq(*ha, *hb)) return false;
             }
         }
+        if (!MyCoreEngine::ComponentRegistry::MapsEqual(a.extraReflected, b.extraReflected)) return false;
         return true; // AABB is derived from the model; never compared
     }
 
@@ -154,6 +155,7 @@ EntitySnapshot UndoHistory::capture(entt::registry& reg, entt::entity e) {
     if (auto* c = reg.try_get<AudioSourceComponent>(e)) { s.hasAudioSource = true; s.audioSource = *c; }
     s.hasAudioListener = reg.any_of<AudioListenerComponent>(e);
     if (auto* c = reg.try_get<UIDocumentComponent>(e)) { s.hasUIDocument = true; s.uiDocument = *c; }
+    s.extraReflected = MyCoreEngine::ComponentRegistry::Instance().CaptureEntity(reg, e, /*onlyDynamic=*/true);
     return s;
 }
 
@@ -245,6 +247,8 @@ void UndoHistory::apply(entt::registry& reg, MyCoreEngine::AssetManager* assets,
     else {
         reg.remove<Parent>(e);
     }
+
+    MyCoreEngine::ComponentRegistry::Instance().ApplyEntity(reg, e, s.extraReflected, /*onlyDynamic=*/true);
 }
 
 void UndoHistory::fixupParents_(entt::registry& reg, const Entry& en, bool beforeSide) {
