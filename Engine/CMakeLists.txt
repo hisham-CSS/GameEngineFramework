@@ -105,6 +105,8 @@ add_library(Engine SHARED
     src/rhi/RHIBackendRegistry.cpp
     src/rhi/RenderGraph.h
     src/rhi/RenderGraph.cpp
+    src/rhi/ShaderCompiler.h
+    src/rhi/ShaderCompiler.cpp
     src/rhi/opengl/OpenGLRHIBackend.h
     src/rhi/opengl/OpenGLRHIBackend.cpp
     src/render/passes/ForwardOpaquePass.h 
@@ -301,6 +303,30 @@ if (CSE_ENABLE_PHYSX)
     else()
         message(STATUS "Physics: PhysX not found - backend disabled")
     endif()
+endif()
+
+option(CSE_ENABLE_SLANG "Build the Slang multi-target shader compiler" ON)
+
+if (CSE_ENABLE_SLANG)
+    find_path(CSE_SLANG_INCLUDE_DIR slang.h
+        HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
+    find_library(CSE_SLANG_LIBRARY NAMES slang
+        HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/lib"
+              "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/lib/lib")
+    if (CSE_SLANG_INCLUDE_DIR AND CSE_SLANG_LIBRARY)
+        add_library(EngineShaderSlang STATIC src/rhi/SlangShaderCompiler.cpp)
+        target_include_directories(EngineShaderSlang PRIVATE "${CSE_SLANG_INCLUDE_DIR}")
+        target_link_libraries(EngineShaderSlang PRIVATE "${CSE_SLANG_LIBRARY}")
+        target_compile_definitions(EngineShaderSlang PRIVATE ENGINE_DLL_EXPORTS CSE_WITH_SLANG)
+        set_target_properties(EngineShaderSlang PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_link_libraries(Engine PRIVATE EngineShaderSlang)
+        message(STATUS "Shaders: Slang compiler ENABLED (${CSE_SLANG_LIBRARY})")
+    else()
+        target_sources(Engine PRIVATE src/rhi/SlangShaderCompiler.cpp)
+        message(STATUS "Shaders: Slang not found - compiler disabled")
+    endif()
+else()
+    target_sources(Engine PRIVATE src/rhi/SlangShaderCompiler.cpp)
 endif()
 
 # --- scripting backends (OPTIONAL, same shape as physics) ---------------

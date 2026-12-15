@@ -90,7 +90,8 @@ namespace MyCoreEngine {
         GLSL = 0,
         SPIRV,
         DXIL,
-        WGSL
+        WGSL,
+        HLSL
     };
 
     // Resource usage states tracked by RenderGraph to emit exact barriers on
