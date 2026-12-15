@@ -9,6 +9,7 @@
 // in place and emits actions for everything that outlives a frame -- saving,
 // preflight, starting and cancelling the build. See its header for the split.
 #include "panels/BuildSettingsPanel.h"
+#include "panels/ConsolePanel.h"
 // The seam for panels this editor did NOT compile. The Combo Prover used to be
 // included here and is now supplied by the fighting game through this registry
 // -- see EditorPanel.h for why the editor must not know that game exists.
@@ -162,6 +163,7 @@ private:
     InspectorPanel      inspector_;
     AssetBrowserPanel   assetBrowser_;
     BuildSettingsPanel  buildPanel_;
+    ConsolePanel        console_;
     // Panels supplied by whatever title this editor was built with, if any.
     // Populated once in Initialize() and empty in a title-free build. Declared
     // beside the built-in panels rather than off in some extension section,
@@ -474,7 +476,7 @@ private:
     // and a registry entry has its own opinion about what its default is.
     struct PanelVis {
         bool scene = true, game = true, hierarchy = true, inspector = true,
-             assets = true, information = true, edit = true, settings = true;
+             assets = true, console = true, information = true, edit = true, settings = true;
         // OFF by default, unlike every other built-in. Build Settings is a
         // task-specific tool you open when you are shipping, the same judgement
         // the panel registry lets a title panel make for itself

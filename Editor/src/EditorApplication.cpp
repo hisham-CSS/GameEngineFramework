@@ -569,6 +569,14 @@ void EditorApplication::Run() {
         //undo/redo history (P2-7)
         if (panels_.edit) DrawEditHistory(scene);
 
+        if (panels_.console) {
+            auto ca = console_.Draw(scene.registry, &panels_.console);
+            if (ca.hasSelectEntity && scene.registry.valid(ca.selectEntity)) {
+                selected_ = ca.selectEntity;
+                inspectorShowsAsset_ = false;
+            }
+        }
+
         // Ctrl+Z / Ctrl+Y (+ Ctrl+Shift+Z). Not while typing in a text
         // field (ImGui's own text-edit undo owns Ctrl+Z there), not while
         // a drag is in flight (rewinding history mid-manipulation corrupts
@@ -2148,6 +2156,7 @@ void EditorApplication::DrawMainMenuBar(MyCoreEngine::Scene& scene)
                 ImGui::MenuItem("Hierarchy",   nullptr, &panels_.hierarchy);
                 ImGui::MenuItem("Inspector",   nullptr, &panels_.inspector);
                 ImGui::MenuItem("Assets",      nullptr, &panels_.assets);
+                ImGui::MenuItem("Console",     nullptr, &panels_.console);
                 ImGui::MenuItem("Information", nullptr, &panels_.information);
                 ImGui::MenuItem("Edit History",nullptr, &panels_.edit);
                 ImGui::MenuItem("Settings",    nullptr, &panels_.settings);

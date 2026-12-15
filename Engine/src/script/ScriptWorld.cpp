@@ -3,6 +3,7 @@
 
 #include "../core/Components.h"
 #include "../core/InputMap.h"
+#include "../core/Log.h"
 #include "../core/PathSandbox.h"
 #include "../physics/PhysicsWorld.h"
 #include "ScriptBackendRegistry.h"
@@ -48,10 +49,23 @@ namespace MyCoreEngine {
 
         void log(ScriptEntity self, const char* level, const char* message) override {
             const char* who = getName(self);
-            std::string line = std::string("[script:") + (level ? level : "info") + "] "
-                             + (who ? who : "<entity>") + ": " + (message ? message : "");
+            std::string body = std::string(who ? who : "<entity>") + ": " + (message ? message : "");
+            std::string line = std::string("[script:") + (level ? level : "info") + "] " + body;
             if (messages) messages->push_back(line);
-            std::printf("%s\n", line.c_str());
+            LogLevel lvl = LogLevel::Info;
+            if (level) {
+                const std::string ls(level);
+                if (ls == "warn" || ls == "warning") lvl = LogLevel::Warn;
+                else if (ls == "error")              lvl = LogLevel::Error;
+                else if (ls == "fatal")              lvl = LogLevel::Fatal;
+                else if (ls == "debug")              lvl = LogLevel::Debug;
+                else if (ls == "trace")              lvl = LogLevel::Trace;
+            }
+            const entt::entity ent = fromScript(self);
+            const uint32_t entId = (ent == entt::null)
+                ? LogEntry::kNoEntity
+                : static_cast<uint32_t>(entt::to_integral(ent));
+            LogSystem::Instance().Log(lvl, "Script", body, entId);
         }
 
         // Every accessor tolerates a stale handle: scripts keep entity ids

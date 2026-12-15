@@ -31,6 +31,8 @@ add_executable(Editor
     # no game -- the same bar every other file in this directory has to clear.
     src/panels/BuildSettingsPanel.h
     src/panels/BuildSettingsPanel.cpp
+    src/panels/ConsolePanel.h
+    src/panels/ConsolePanel.cpp
     src/panels/SceneHierarchyPanel.h "src/panels/SceneHierarchyPanel.cpp" "src/panels/InspectorPanel.h" "src/panels/InspectorPanel.cpp" "src/EditorMain.cpp")
 
 

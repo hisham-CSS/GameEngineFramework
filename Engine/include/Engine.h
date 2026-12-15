@@ -2,6 +2,7 @@
 
 //FOR USE BY ENGINE APPLICATIONS
 #include "../src/core/Core.h"
+#include "../src/core/Log.h"
 #include "../src/core/Application.h"
 #include "../src/core/FrameGate.h"
 //#include "../src/core/Main.h"
