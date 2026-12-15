@@ -24,7 +24,10 @@ namespace MyCoreEngine {
             json j;
             in >> j;
             if (j.is_object()) {
-                s.maxDimension = std::max(0, j.value("maxDimension", 0));
+                s.maxDimension  = std::max(0, j.value("maxDimension", 0));
+                s.guid          = j.value("guid", std::string());
+                s.textureFormat = j.value("textureFormat", std::string("Auto"));
+                s.sRGB          = j.value("sRGB", true);
             }
         }
         catch (const json::exception&) {
@@ -37,6 +40,11 @@ namespace MyCoreEngine {
     {
         json j;
         j["maxDimension"] = s.maxDimension;
+        if (!s.guid.empty()) j["guid"] = s.guid;
+        if (s.textureFormat != "Auto" && !s.textureFormat.empty()) {
+            j["textureFormat"] = s.textureFormat;
+        }
+        if (!s.sRGB) j["sRGB"] = s.sRGB;
         std::ofstream out(ImportSettingsPathFor(assetPath));
         if (!out) return false;
         out << j.dump(2) << "\n";

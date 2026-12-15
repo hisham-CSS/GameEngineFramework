@@ -22,10 +22,18 @@ namespace MyCoreEngine {
     //
     // Sidecars are metadata: AssetIndex hides them from the browser tree.
     struct ImportSettings {
-        int maxDimension = 0; // 0 = unlimited
+        int         maxDimension = 0; // 0 = unlimited
+        // Persistent 128-bit GUID string (empty until assigned by AssetDatabase).
+        std::string guid;
+        // Texture cook profile override ("Auto", "BC7", "BC5", "ASTC", "RGBA8").
+        std::string textureFormat = "Auto";
+        bool        sRGB = true;
 
         bool operator==(const ImportSettings& o) const {
-            return maxDimension == o.maxDimension;
+            return maxDimension == o.maxDimension &&
+                   guid == o.guid &&
+                   textureFormat == o.textureFormat &&
+                   sRGB == o.sRGB;
         }
     };
 

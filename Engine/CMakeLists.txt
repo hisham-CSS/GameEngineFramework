@@ -88,6 +88,13 @@ add_library(Engine SHARED
     src/assets/AssetValidator.cpp
     src/assets/ImportSettings.h
     src/assets/ImportSettings.cpp
+    src/assets/AssetGuid.h
+    src/assets/AssetDatabase.h
+    src/assets/AssetDatabase.cpp
+    src/assets/VFS.h
+    src/assets/VFS.cpp
+    src/assets/CookedAssets.h
+    src/assets/CookedAssets.cpp
     src/render/IRenderPass.h 
     src/render/passes/ForwardOpaquePass.h 
     src/render/passes/ShadowCSMPass.h 

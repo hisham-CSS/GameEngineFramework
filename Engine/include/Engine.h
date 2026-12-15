@@ -49,6 +49,10 @@
 #include "../src/assets/AssetIndex.h"
 #include "../src/assets/AssetValidator.h"
 #include "../src/assets/ImportSettings.h"
+#include "../src/assets/AssetGuid.h"
+#include "../src/assets/AssetDatabase.h"
+#include "../src/assets/VFS.h"
+#include "../src/assets/CookedAssets.h"
 #include "../src/render/CSMSplits.h"
 // physics: backend-agnostic core. The concrete backends (Jolt/PhysX) are
 // deliberately NOT exported — callers select one by name through the
