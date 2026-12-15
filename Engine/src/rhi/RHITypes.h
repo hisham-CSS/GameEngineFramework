@@ -162,6 +162,28 @@ namespace MyCoreEngine {
         std::string     debugName;
     };
 
+    // Row-major 3x4 affine instance transform for TLAS builds.
+    struct RHIRayTracingInstance {
+        RHIAccelStructHandle blas{};
+        float                transform3x4[12] = {
+            1.f, 0.f, 0.f, 0.f,
+            0.f, 1.f, 0.f, 0.f,
+            0.f, 0.f, 1.f, 0.f
+        };
+        uint32_t             instanceID = 0;
+        uint8_t              instanceMask = 0xFF;
+    };
+
+    struct RHIRayQueryDispatchDesc {
+        RHIShaderHandle      computeShader{};
+        RHITextureHandle     outputTexture{};  // binding 0 (Texture_UAV)
+        RHIAccelStructHandle tlas{};           // binding 1 (RayTracingAccelStruct)
+        RHIBufferHandle      uniformBuffer{};  // binding 2 (ConstantBuffer, optional)
+        uint32_t             groupsX = 1;
+        uint32_t             groupsY = 1;
+        uint32_t             groupsZ = 1;
+    };
+
     struct ENGINE_API RHICapabilities {
         GraphicsAPI api = GraphicsAPI::Null;
         std::string deviceName = "Null Device";

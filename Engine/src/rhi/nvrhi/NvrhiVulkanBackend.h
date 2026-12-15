@@ -45,7 +45,22 @@ namespace MyCoreEngine {
         RHIAccelStructHandle CreateAccelerationStructure(const RHIAccelStructDesc& desc) override;
         void                 DestroyAccelerationStructure(RHIAccelStructHandle handle) override;
 
+        bool BuildBottomLevelAS(RHIAccelStructHandle blas,
+                                RHIBufferHandle vertexBuffer,
+                                uint32_t vertexCount,
+                                uint32_t vertexStrideBytes,
+                                RHIBufferHandle indexBuffer = {},
+                                uint32_t indexCount = 0) override;
+        bool BuildTopLevelAS(RHIAccelStructHandle tlas,
+                             const std::vector<RHIRayTracingInstance>& instances) override;
+        bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) override;
+        bool ReadbackTextureRGBA8(RHITextureHandle tex,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  std::vector<uint8_t>& outRGBA) override;
+
         void        EndFrame() override;
+        float       LastGpuFrameMs() const override;
         std::size_t LiveResourceCount() const override;
 
     private:

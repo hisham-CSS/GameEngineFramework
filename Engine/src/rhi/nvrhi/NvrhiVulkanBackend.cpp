@@ -15,6 +15,7 @@
 #include <nvrhi/vulkan.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -69,6 +70,32 @@ namespace MyCoreEngine {
             }
             return nvrhi::ShaderType::Vertex;
         }
+
+        // Read the actual OpEntryPoint name from a SPIR-V binary (e.g. Slang's
+        // direct SPIR-V emitter normalizes single entry points to "main").
+        std::string extractSpirvEntryPoint(const std::vector<uint8_t>& bytes,
+                                           const std::string& fallback) {
+            if (bytes.size() < 20 || (bytes.size() % 4) != 0) return fallback;
+            const auto* words = reinterpret_cast<const uint32_t*>(bytes.data());
+            const size_t wordCount = bytes.size() / 4;
+            if (words[0] != 0x07230203u) return fallback;
+            size_t i = 5; // skip 5-word SPIR-V header
+            while (i < wordCount) {
+                const uint32_t insn = words[i];
+                const uint16_t op   = static_cast<uint16_t>(insn & 0xFFFFu);
+                const uint16_t len  = static_cast<uint16_t>(insn >> 16);
+                if (len == 0 || i + len > wordCount) break;
+                if (op == 15u && len >= 4) { // OpEntryPoint: [hdr, execModel, id, name...]
+                    const char* namePtr = reinterpret_cast<const char*>(&words[i + 3]);
+                    const size_t maxBytes = (len - 3) * 4;
+                    size_t n = 0;
+                    while (n < maxBytes && namePtr[n] != '\0') ++n;
+                    if (n > 0) return std::string(namePtr, n);
+                }
+                i += len;
+            }
+            return fallback;
+        }
     } // namespace
 
     struct NvrhiVulkanBackend::Impl {
@@ -89,6 +116,7 @@ namespace MyCoreEngine {
 
         nvrhi::vulkan::DeviceHandle  nvrhiDevice;
         nvrhi::CommandListHandle     uploadCmd;
+        float                        lastGpuFrameMs = 0.0f;
 
         uint64_t nextId = 1;
         std::unordered_map<uint64_t, nvrhi::BufferHandle>         buffers;
@@ -424,7 +452,8 @@ namespace MyCoreEngine {
             ? ((desc.format == TextureFormat::DEPTH24 || desc.format == TextureFormat::DEPTH32F)
                    ? nvrhi::ResourceStates::DepthWrite
                    : nvrhi::ResourceStates::RenderTarget)
-            : nvrhi::ResourceStates::ShaderResource;
+            : (desc.storage ? nvrhi::ResourceStates::UnorderedAccess
+                            : nvrhi::ResourceStates::ShaderResource);
         td.keepInitialState = true;
         if (desc.dimension == TextureDimension::TexCube) {
             td.dimension = nvrhi::TextureDimension::TextureCube;
@@ -453,7 +482,8 @@ namespace MyCoreEngine {
         }
         nvrhi::ShaderDesc sd;
         sd.shaderType = toNvrhiStage(desc.stage);
-        sd.entryName = desc.entryPoint.empty() ? "main" : desc.entryPoint;
+        sd.entryName = extractSpirvEntryPoint(desc.bytecode,
+                                              desc.entryPoint.empty() ? "main" : desc.entryPoint);
         sd.debugName = desc.debugName;
 
         nvrhi::ShaderHandle sh = impl_->nvrhiDevice->createShader(
@@ -565,10 +595,205 @@ namespace MyCoreEngine {
         impl_->accelStructs.erase(handle.id);
     }
 
+    bool NvrhiVulkanBackend::BuildBottomLevelAS(RHIAccelStructHandle blas,
+                                                RHIBufferHandle vertexBuffer,
+                                                uint32_t vertexCount,
+                                                uint32_t vertexStrideBytes,
+                                                RHIBufferHandle indexBuffer,
+                                                uint32_t indexCount) {
+        if (!impl_->initialized || !impl_->uploadCmd) return false;
+        auto asIt = impl_->accelStructs.find(blas.id);
+        auto vbIt = impl_->buffers.find(vertexBuffer.id);
+        if (asIt == impl_->accelStructs.end() || vbIt == impl_->buffers.end() || vertexCount < 3) {
+            return false;
+        }
+
+        nvrhi::rt::GeometryDesc geom;
+        geom.geometryType = nvrhi::rt::GeometryType::Triangles;
+        geom.flags = nvrhi::rt::GeometryFlags::Opaque;
+        geom.geometryData.triangles.vertexBuffer = vbIt->second;
+        geom.geometryData.triangles.vertexFormat = nvrhi::Format::RGB32_FLOAT;
+        geom.geometryData.triangles.vertexCount = vertexCount;
+        geom.geometryData.triangles.vertexStride = vertexStrideBytes;
+
+        if (indexBuffer.IsValid() && indexCount > 0) {
+            auto ibIt = impl_->buffers.find(indexBuffer.id);
+            if (ibIt == impl_->buffers.end()) return false;
+            geom.geometryData.triangles.indexBuffer = ibIt->second;
+            geom.geometryData.triangles.indexFormat = nvrhi::Format::R32_UINT;
+            geom.geometryData.triangles.indexCount = indexCount;
+        }
+
+        impl_->uploadCmd->open();
+        impl_->uploadCmd->buildBottomLevelAccelStruct(asIt->second, &geom, 1);
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        impl_->nvrhiDevice->waitForIdle();
+        return true;
+    }
+
+    bool NvrhiVulkanBackend::BuildTopLevelAS(RHIAccelStructHandle tlas,
+                                             const std::vector<RHIRayTracingInstance>& instances) {
+        if (!impl_->initialized || !impl_->uploadCmd) return false;
+        auto asIt = impl_->accelStructs.find(tlas.id);
+        if (asIt == impl_->accelStructs.end()) return false;
+
+        std::vector<nvrhi::rt::InstanceDesc> nvrhiInstances;
+        nvrhiInstances.reserve(instances.size());
+        for (const auto& inst : instances) {
+            auto blasIt = impl_->accelStructs.find(inst.blas.id);
+            if (blasIt == impl_->accelStructs.end()) return false;
+            nvrhi::rt::InstanceDesc nd;
+            std::memcpy(nd.transform, inst.transform3x4, sizeof(float) * 12);
+            nd.instanceID = inst.instanceID;
+            nd.instanceMask = inst.instanceMask;
+            nd.flags = nvrhi::rt::InstanceFlags::None;
+            nd.bottomLevelAS = blasIt->second;
+            nvrhiInstances.push_back(nd);
+        }
+
+        impl_->uploadCmd->open();
+        impl_->uploadCmd->buildTopLevelAccelStruct(asIt->second,
+                                                   nvrhiInstances.data(),
+                                                   nvrhiInstances.size());
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        impl_->nvrhiDevice->waitForIdle();
+        return true;
+    }
+
+    bool NvrhiVulkanBackend::DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) {
+        if (!impl_->initialized || !impl_->uploadCmd || !impl_->caps.supportsRayQuery) return false;
+
+        auto shIt = impl_->shaders.find(desc.computeShader.id);
+        auto txIt = impl_->textures.find(desc.outputTexture.id);
+        auto asIt = impl_->accelStructs.find(desc.tlas.id);
+        if (shIt == impl_->shaders.end() || txIt == impl_->textures.end() || asIt == impl_->accelStructs.end()) {
+            return false;
+        }
+
+        nvrhi::IBuffer* ubo = nullptr;
+        if (desc.uniformBuffer.IsValid()) {
+            auto ubIt = impl_->buffers.find(desc.uniformBuffer.id);
+            if (ubIt == impl_->buffers.end()) return false;
+            ubo = ubIt->second;
+        }
+
+        nvrhi::VulkanBindingOffsets zeroOffsets{};
+        zeroOffsets.shaderResource = 0;
+        zeroOffsets.sampler = 0;
+        zeroOffsets.constantBuffer = 0;
+        zeroOffsets.unorderedAccess = 0;
+
+        nvrhi::BindingLayoutDesc layoutDesc;
+        layoutDesc.visibility = nvrhi::ShaderType::Compute;
+        layoutDesc.bindingOffsets = zeroOffsets;
+        layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        layoutDesc.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(1));
+        if (ubo) {
+            layoutDesc.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
+        }
+
+        nvrhi::BindingLayoutHandle layout = impl_->nvrhiDevice->createBindingLayout(layoutDesc);
+        if (!layout) {
+            CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createBindingLayout failed");
+            return false;
+        }
+
+        nvrhi::ComputePipelineDesc psoDesc;
+        psoDesc.CS = shIt->second;
+        psoDesc.addBindingLayout(layout);
+        nvrhi::ComputePipelineHandle pso = impl_->nvrhiDevice->createComputePipeline(psoDesc);
+        if (!pso) {
+            CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createComputePipeline failed (entry=" +
+                                 shIt->second->getDesc().entryName + ")");
+            return false;
+        }
+
+        nvrhi::BindingSetDesc setDesc;
+        setDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(0, txIt->second));
+        setDesc.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(1, asIt->second));
+        if (ubo) {
+            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
+        }
+        nvrhi::BindingSetHandle bindingSet = impl_->nvrhiDevice->createBindingSet(setDesc, layout);
+        if (!bindingSet) {
+            CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createBindingSet failed");
+            return false;
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        impl_->uploadCmd->open();
+        nvrhi::ComputeState state;
+        state.pipeline = pso;
+        state.addBindingSet(bindingSet);
+        impl_->uploadCmd->setComputeState(state);
+        impl_->uploadCmd->dispatch(std::max(1u, desc.groupsX),
+                                   std::max(1u, desc.groupsY),
+                                   std::max(1u, desc.groupsZ));
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        impl_->nvrhiDevice->waitForIdle();
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->lastGpuFrameMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
+        impl_->nvrhiDevice->runGarbageCollection();
+        return true;
+    }
+
+    bool NvrhiVulkanBackend::ReadbackTextureRGBA8(RHITextureHandle tex,
+                                                  uint32_t width,
+                                                  uint32_t height,
+                                                  std::vector<uint8_t>& outRGBA) {
+        if (!impl_->initialized || !impl_->uploadCmd || width == 0 || height == 0) return false;
+        auto txIt = impl_->textures.find(tex.id);
+        if (txIt == impl_->textures.end()) return false;
+
+        nvrhi::TextureDesc sd;
+        sd.width = width;
+        sd.height = height;
+        sd.format = nvrhi::Format::RGBA8_UNORM;
+        sd.debugName = "ReadbackStagingRGBA8";
+        nvrhi::StagingTextureHandle staging =
+            impl_->nvrhiDevice->createStagingTexture(sd, nvrhi::CpuAccessMode::Read);
+        if (!staging) return false;
+
+        nvrhi::TextureSlice slice;
+        slice.x = 0; slice.y = 0; slice.z = 0;
+        slice.width = width;
+        slice.height = height;
+        slice.depth = 1;
+
+        impl_->uploadCmd->open();
+        impl_->uploadCmd->copyTexture(staging, slice, txIt->second, slice);
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        impl_->nvrhiDevice->waitForIdle();
+
+        size_t rowPitch = 0;
+        const void* mapped = impl_->nvrhiDevice->mapStagingTexture(
+            staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch);
+        if (!mapped) return false;
+
+        outRGBA.resize(static_cast<size_t>(width) * height * 4u);
+        const auto* src = static_cast<const uint8_t*>(mapped);
+        for (uint32_t y = 0; y < height; ++y) {
+            std::memcpy(outRGBA.data() + static_cast<size_t>(y) * width * 4u,
+                        src + static_cast<size_t>(y) * rowPitch,
+                        static_cast<size_t>(width) * 4u);
+        }
+        impl_->nvrhiDevice->unmapStagingTexture(staging);
+        impl_->nvrhiDevice->runGarbageCollection();
+        return true;
+    }
+
     void NvrhiVulkanBackend::EndFrame() {
         if (impl_->nvrhiDevice) {
             impl_->nvrhiDevice->runGarbageCollection();
         }
+    }
+
+    float NvrhiVulkanBackend::LastGpuFrameMs() const {
+        return impl_->lastGpuFrameMs;
     }
 
     std::size_t NvrhiVulkanBackend::LiveResourceCount() const {

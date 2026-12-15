@@ -51,6 +51,28 @@ namespace MyCoreEngine {
         }
         virtual void DestroyAccelerationStructure(RHIAccelStructHandle) {}
 
+        virtual bool BuildBottomLevelAS(RHIAccelStructHandle /*blas*/,
+                                        RHIBufferHandle /*vertexBuffer*/,
+                                        uint32_t /*vertexCount*/,
+                                        uint32_t /*vertexStrideBytes*/,
+                                        RHIBufferHandle /*indexBuffer*/ = {},
+                                        uint32_t /*indexCount*/ = 0) {
+            return false;
+        }
+        virtual bool BuildTopLevelAS(RHIAccelStructHandle /*tlas*/,
+                                     const std::vector<RHIRayTracingInstance>& /*instances*/) {
+            return false;
+        }
+        virtual bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& /*desc*/) {
+            return false;
+        }
+        virtual bool ReadbackTextureRGBA8(RHITextureHandle /*tex*/,
+                                          uint32_t /*width*/,
+                                          uint32_t /*height*/,
+                                          std::vector<uint8_t>& /*outRGBA*/) {
+            return false;
+        }
+
         // ---- Frame & Diagnostics ----
         virtual void   BeginFrame() {}
         virtual void   EndFrame() {}
