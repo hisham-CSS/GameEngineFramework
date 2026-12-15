@@ -577,6 +577,22 @@ void EditorApplication::Run() {
             }
         }
 
+        {
+            ProfilerPanel::FrameSample fs;
+            fs.totalMs = dt * 1000.0f;
+            fs.sceneRenderMs = frameSceneRenderMs();
+            fs.uiMs = frameUiMs();
+            fs.swapMs = frameSwapMs();
+            fs.stats = scene.GetRenderStats();
+            profiler_.PushSample(fs);
+        }
+        if (panels_.profiler) {
+            profiler_.Draw(nullptr, nullptr, &panels_.profiler);
+        }
+        if (panels_.materialEditor) {
+            materialEditor_.Draw(scene.registry, selected_, &panels_.materialEditor);
+        }
+
         // Ctrl+Z / Ctrl+Y (+ Ctrl+Shift+Z). Not while typing in a text
         // field (ImGui's own text-edit undo owns Ctrl+Z there), not while
         // a drag is in flight (rewinding history mid-manipulation corrupts
@@ -2157,6 +2173,8 @@ void EditorApplication::DrawMainMenuBar(MyCoreEngine::Scene& scene)
                 ImGui::MenuItem("Inspector",   nullptr, &panels_.inspector);
                 ImGui::MenuItem("Assets",      nullptr, &panels_.assets);
                 ImGui::MenuItem("Console",     nullptr, &panels_.console);
+                ImGui::MenuItem("Profiler",    nullptr, &panels_.profiler);
+                ImGui::MenuItem("Material Editor", nullptr, &panels_.materialEditor);
                 ImGui::MenuItem("Information", nullptr, &panels_.information);
                 ImGui::MenuItem("Edit History",nullptr, &panels_.edit);
                 ImGui::MenuItem("Settings",    nullptr, &panels_.settings);

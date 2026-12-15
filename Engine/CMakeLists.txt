@@ -96,6 +96,15 @@ add_library(Engine SHARED
     src/assets/CookedAssets.h
     src/assets/CookedAssets.cpp
     src/render/IRenderPass.h 
+    src/rhi/RHITypes.h
+    src/rhi/IRHIBackend.h
+    src/rhi/NullRHIBackend.h
+    src/rhi/RHIBackendRegistry.h
+    src/rhi/RHIBackendRegistry.cpp
+    src/rhi/RenderGraph.h
+    src/rhi/RenderGraph.cpp
+    src/rhi/opengl/OpenGLRHIBackend.h
+    src/rhi/opengl/OpenGLRHIBackend.cpp
     src/render/passes/ForwardOpaquePass.h 
     src/render/passes/ShadowCSMPass.h 
     src/render/passes/TonemapPass.h 

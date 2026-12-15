@@ -1,0 +1,177 @@
+#pragma once
+// Backend-agnostic Render Hardware Interface (RHI) vocabulary types.
+//
+// Zero OpenGL, Vulkan, DX12, WebGPU, or NVRHI headers appear here. Every GPU
+// resource crosses the engine boundary as a strongly typed opaque handle so
+// backends remain strictly isolated (mirroring IPhysicsBackend / IAudioBackend).
+
+#include "../core/Core.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace MyCoreEngine {
+
+    enum class GraphicsAPI : uint8_t {
+        Null   = 0,
+        OpenGL = 1,
+        Vulkan = 2,
+        DX12   = 3,
+        WebGPU = 4
+    };
+
+    ENGINE_API const char* GraphicsAPIName(GraphicsAPI api);
+
+    template <typename Tag>
+    struct RHIHandle {
+        uint64_t id = 0;
+        constexpr bool IsValid() const { return id != 0; }
+        constexpr bool operator==(const RHIHandle& o) const { return id == o.id; }
+        constexpr bool operator!=(const RHIHandle& o) const { return id != o.id; }
+    };
+
+    struct RHIBufferTag {};
+    struct RHITextureTag {};
+    struct RHISamplerTag {};
+    struct RHIShaderTag {};
+    struct RHIPipelineTag {};
+    struct RHIRenderTargetTag {};
+    struct RHIAccelStructTag {};
+
+    using RHIBufferHandle       = RHIHandle<RHIBufferTag>;
+    using RHITextureHandle      = RHIHandle<RHITextureTag>;
+    using RHISamplerHandle      = RHIHandle<RHISamplerTag>;
+    using RHIShaderHandle       = RHIHandle<RHIShaderTag>;
+    using RHIPipelineHandle     = RHIHandle<RHIPipelineTag>;
+    using RHIRenderTargetHandle = RHIHandle<RHIRenderTargetTag>;
+    using RHIAccelStructHandle  = RHIHandle<RHIAccelStructTag>;
+
+    enum class BufferUsage : uint32_t {
+        Vertex   = 1u << 0,
+        Index    = 1u << 1,
+        Uniform  = 1u << 2,
+        Storage  = 1u << 3,
+        Indirect = 1u << 4,
+        AccelInput = 1u << 5
+    };
+
+    enum class TextureFormat : uint8_t {
+        RGBA8_UNORM = 0,
+        RGBA8_SRGB,
+        RGBA16F,
+        RGBA32F,
+        R8_UNORM,
+        DEPTH24,
+        DEPTH32F,
+        BC7_UNORM,
+        BC7_SRGB,
+        BC5_UNORM
+    };
+
+    enum class TextureDimension : uint8_t {
+        Tex2D = 0,
+        TexCube,
+        Tex2DArray
+    };
+
+    enum class ShaderStage : uint8_t {
+        Vertex = 0,
+        Fragment,
+        Compute,
+        RayGen,
+        ClosestHit,
+        Miss,
+        AnyHit
+    };
+
+    enum class ShaderBytecodeFormat : uint8_t {
+        GLSL = 0,
+        SPIRV,
+        DXIL,
+        WGSL
+    };
+
+    // Resource usage states tracked by RenderGraph to emit exact barriers on
+    // Vulkan/DX12/NVRHI and no-op cleanly on OpenGL/Null.
+    enum class ResourceState : uint8_t {
+        Undefined = 0,
+        RenderTarget,
+        DepthWrite,
+        DepthRead,
+        ShaderRead,
+        UnorderedAccess,
+        CopySrc,
+        CopyDst,
+        Present,
+        AccelStructBuild,
+        AccelStructRead
+    };
+
+    ENGINE_API const char* ResourceStateName(ResourceState state);
+
+    enum class AccelStructType : uint8_t {
+        BottomLevel = 0,
+        TopLevel    = 1
+    };
+
+    struct RHIBufferDesc {
+        std::size_t sizeBytes = 0;
+        uint32_t    usageFlags = static_cast<uint32_t>(BufferUsage::Vertex);
+        bool        dynamic = false;
+        const void* initialData = nullptr;
+        std::string debugName;
+    };
+
+    struct RHITextureDesc {
+        uint32_t         width = 1;
+        uint32_t         height = 1;
+        uint32_t         mipLevels = 1;
+        uint32_t         arrayLayers = 1;
+        TextureFormat    format = TextureFormat::RGBA8_UNORM;
+        TextureDimension dimension = TextureDimension::Tex2D;
+        bool             renderTarget = false;
+        bool             storage = false;
+        const void*      initialData = nullptr;
+        std::string      debugName;
+    };
+
+    struct RHIShaderDesc {
+        ShaderStage          stage = ShaderStage::Vertex;
+        ShaderBytecodeFormat format = ShaderBytecodeFormat::GLSL;
+        std::string          entryPoint = "main";
+        std::vector<uint8_t> bytecode;
+        std::string          debugName;
+    };
+
+    struct RHIRenderTargetDesc {
+        uint32_t      width = 1;
+        uint32_t      height = 1;
+        TextureFormat colorFormat = TextureFormat::RGBA16F;
+        bool          withDepth = true;
+        TextureFormat depthFormat = TextureFormat::DEPTH24;
+        std::string   debugName;
+    };
+
+    struct RHIAccelStructDesc {
+        AccelStructType type = AccelStructType::BottomLevel;
+        bool            allowUpdate = false; // true for skinned BLAS refit / TLAS
+        uint32_t        maxPrimitivesOrInstances = 0;
+        std::string     debugName;
+    };
+
+    struct ENGINE_API RHICapabilities {
+        GraphicsAPI api = GraphicsAPI::Null;
+        std::string deviceName = "Null Device";
+        uint32_t    maxTextureSize = 4096;
+        uint32_t    vramBudgetMB = 0;
+        bool        supportsCompute = false;
+        bool        supportsBindless = false;
+        bool        supportsRayQuery = false;
+        bool        supportsRayTracingPipeline = false;
+        bool        supportsMeshShaders = false;
+        bool        supportsTimestamps = false;
+    };
+
+} // namespace MyCoreEngine

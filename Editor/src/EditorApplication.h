@@ -10,6 +10,8 @@
 // preflight, starting and cancelling the build. See its header for the split.
 #include "panels/BuildSettingsPanel.h"
 #include "panels/ConsolePanel.h"
+#include "panels/ProfilerPanel.h"
+#include "panels/MaterialEditorPanel.h"
 // The seam for panels this editor did NOT compile. The Combo Prover used to be
 // included here and is now supplied by the fighting game through this registry
 // -- see EditorPanel.h for why the editor must not know that game exists.
@@ -164,6 +166,8 @@ private:
     AssetBrowserPanel   assetBrowser_;
     BuildSettingsPanel  buildPanel_;
     ConsolePanel        console_;
+    ProfilerPanel       profiler_;
+    MaterialEditorPanel materialEditor_;
     // Panels supplied by whatever title this editor was built with, if any.
     // Populated once in Initialize() and empty in a title-free build. Declared
     // beside the built-in panels rather than off in some extension section,
@@ -483,6 +487,8 @@ private:
         // (IEditorPanel::VisibleByDefault). "Show All Panels" resets the whole
         // struct, so it correctly leaves this one hidden.
         bool build = false;
+        bool profiler = false;
+        bool materialEditor = false;
     } panels_;
 
     // layout .ini to load before the next frame (empty = none). Deferred

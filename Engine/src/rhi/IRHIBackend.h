@@ -1,0 +1,65 @@
+#pragma once
+// The Render Hardware Interface (RHI) seam: OpenGL, NVRHI (Vulkan 1.3 + DX12 +
+// Hardware Ray Tracing), WebGPU, and Null all implement this contract.
+
+#include "../core/Core.h"
+#include "RHITypes.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace MyCoreEngine {
+
+    class ENGINE_API IRHIBackend {
+    public:
+        virtual ~IRHIBackend() = default;
+
+        virtual const char* Name() const = 0;
+        virtual GraphicsAPI API() const = 0;
+
+        virtual bool Initialize() = 0;
+        virtual void Shutdown() = 0;
+        virtual bool IsInitialized() const = 0;
+
+        virtual const RHICapabilities& Capabilities() const = 0;
+
+        // ---- Buffers ----
+        virtual RHIBufferHandle CreateBuffer(const RHIBufferDesc& desc) = 0;
+        virtual void            DestroyBuffer(RHIBufferHandle handle) = 0;
+        virtual bool            UpdateBuffer(RHIBufferHandle handle,
+                                             std::size_t offsetBytes,
+                                             const void* data,
+                                             std::size_t sizeBytes) = 0;
+
+        // ---- Textures ----
+        virtual RHITextureHandle CreateTexture(const RHITextureDesc& desc) = 0;
+        virtual void             DestroyTexture(RHITextureHandle handle) = 0;
+
+        // ---- Shaders ----
+        virtual RHIShaderHandle CreateShader(const RHIShaderDesc& desc) = 0;
+        virtual void            DestroyShader(RHIShaderHandle handle) = 0;
+
+        // ---- Render Targets ----
+        virtual RHIRenderTargetHandle CreateRenderTarget(const RHIRenderTargetDesc& desc) = 0;
+        virtual void                  DestroyRenderTarget(RHIRenderTargetHandle handle) = 0;
+        virtual RHITextureHandle      GetRenderTargetColorTexture(RHIRenderTargetHandle rt) const = 0;
+        virtual RHITextureHandle      GetRenderTargetDepthTexture(RHIRenderTargetHandle rt) const = 0;
+
+        // ---- Hardware Ray Tracing (optional capability) ----
+        virtual RHIAccelStructHandle CreateAccelerationStructure(const RHIAccelStructDesc&) {
+            return {};
+        }
+        virtual void DestroyAccelerationStructure(RHIAccelStructHandle) {}
+
+        // ---- Frame & Diagnostics ----
+        virtual void   BeginFrame() {}
+        virtual void   EndFrame() {}
+        virtual float  LastGpuFrameMs() const { return 0.0f; }
+        virtual std::size_t LiveResourceCount() const = 0;
+
+        // Optional escape hatch for interop (e.g. ImGui texture display) while
+        // keeping backend types out of headers. Returns 0 when unavailable.
+        virtual uint64_t NativeTextureHandle(RHITextureHandle) const { return 0; }
+    };
+
+} // namespace MyCoreEngine

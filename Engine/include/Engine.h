@@ -54,6 +54,10 @@
 #include "../src/assets/VFS.h"
 #include "../src/assets/CookedAssets.h"
 #include "../src/render/CSMSplits.h"
+#include "../src/rhi/RHITypes.h"
+#include "../src/rhi/IRHIBackend.h"
+#include "../src/rhi/RHIBackendRegistry.h"
+#include "../src/rhi/RenderGraph.h"
 // physics: backend-agnostic core. The concrete backends (Jolt/PhysX) are
 // deliberately NOT exported — callers select one by name through the
 // registry, so no consumer ever includes an SDK header.
