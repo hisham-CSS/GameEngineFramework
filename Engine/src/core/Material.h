@@ -62,7 +62,12 @@ namespace MyCoreEngine {
         unsigned roughnessTex = 0; // linear, R or RGB
         unsigned aoTex = 0; // linear
         unsigned emissiveTex = 0; // sRGB (usually)
-        std::string albedoPath;   // resolved source file path for multi-RHI (Vulkan/WebGPU) texture upload
+        std::string albedoPath;    // resolved source file paths for multi-RHI (Vulkan/WebGPU) texture upload
+        std::string normalPath;
+        std::string metallicPath;
+        std::string roughnessPath;
+        std::string aoPath;
+        std::string emissivePath;
 
         // Quick presence helpers
         bool hasAlbedo()    const { return albedoTex != 0; }

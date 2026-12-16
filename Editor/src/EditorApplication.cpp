@@ -849,6 +849,7 @@ void EditorApplication::Run() {
             // flow: the old scene's shadows would stay baked into cascades the
             // new content never touches.
             forceAllCSMUpdate_();
+            vkRtRenderer_.ResetTemporalHistory();
             // Rebuild script reflection instances in Edit mode so [SerializeField]
             // values appear immediately in the Inspector without entering Play mode.
             if (!playing_) {
@@ -1405,9 +1406,30 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized()) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.f),
-                           "%.2f ms (%u inst)",
+                           "%.2f ms%s (%u inst)",
                            vkRtRenderer_.LastGpuMs(),
+                           (rtInteropSupported_ && rtInteropTex_ != 0) ? " [Zero-Copy]" : "",
                            vkRtRenderer_.LastInstanceCount());
+        ImGui::SameLine(0.f, 8.f);
+        if (ImGui::SmallButton("RT Opts")) {
+            ImGui::OpenPopup("##rt_opts_popup");
+        }
+        if (ImGui::BeginPopup("##rt_opts_popup")) {
+            ImGui::TextDisabled("Vulkan 1.3 RE9 RT Pipeline");
+            ImGui::Separator();
+            ImGui::Checkbox("Temporal Denoiser", &rtEnableTemporal_);
+            ImGui::Checkbox("Spatial Edge Filter", &rtEnableSpatial_);
+            ImGui::Checkbox("Ray-Traced AO (RTAO)", &rtEnableRtao_);
+            ImGui::Checkbox("Soft Area Sun Shadows", &rtEnableSoftShadows_);
+            ImGui::Checkbox("2nd-Bounce Reflections", &enableRayTracing_);
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::SliderFloat("Exposure", &rtExposure_, 0.25f, 3.0f, "%.2f");
+            ImGui::Separator();
+            ImGui::TextDisabled("GPU Interop: %s | HDRI IBL: %s",
+                                (rtInteropSupported_ && rtInteropTex_ != 0) ? "Zero-Copy VRAM" : "CPU Readback",
+                                vkRtRenderer_.HasHdrEnvironment() ? "Active" : "Procedural");
+            ImGui::EndPopup();
+        }
     }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -1420,18 +1442,36 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     bool drewVulkanRt = false;
     if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized() &&
         imageSize.x >= 16.f && imageSize.y >= 16.f) {
-        const uint32_t rtW = std::min<uint32_t>(960u, static_cast<uint32_t>(imageSize.x));
-        const uint32_t rtH = std::min<uint32_t>(540u, static_cast<uint32_t>(imageSize.y));
+        // Zero-copy VRAM interop scales smoothly up to full 1080p; CPU readback caps at 960x540
+        const uint32_t maxW = (!rtInteropProbed_ || rtInteropSupported_) ? 1920u : 960u;
+        const uint32_t maxH = (!rtInteropProbed_ || rtInteropSupported_) ? 1080u : 540u;
+        const uint32_t rtW = std::min<uint32_t>(maxW, static_cast<uint32_t>(imageSize.x));
+        const uint32_t rtH = std::min<uint32_t>(maxH, static_cast<uint32_t>(imageSize.y));
         RTCameraParams rtCam;
         const Camera& camRef = camera();
-        rtCam.position = camRef.Position;
-        rtCam.forward  = camRef.Front;
-        rtCam.right    = camRef.Right;
-        rtCam.up       = camRef.Up;
-        rtCam.fovDeg   = camRef.Zoom;
-        rtCam.enableReflections = enableRayTracing_;
+        rtCam.position              = camRef.Position;
+        rtCam.forward               = camRef.Front;
+        rtCam.right                 = camRef.Right;
+        rtCam.up                    = camRef.Up;
+        rtCam.fovDeg                = camRef.Zoom;
+        rtCam.enableReflections     = enableRayTracing_;
+        rtCam.enableRtao            = rtEnableRtao_;
+        rtCam.enableSoftShadows     = rtEnableSoftShadows_;
+        rtCam.enableTemporalDenoise = rtEnableTemporal_;
+        rtCam.enableSpatialDenoise  = rtEnableSpatial_;
+        rtCam.exposure              = rtExposure_;
 
-        if (vkRtRenderer_.RenderScene(scene, rtCam, rtW, rtH, (float)glfwGetTime(), rtPixels_) &&
+        if (!rtInteropProbed_ || rtInteropSupported_) {
+            if (vkRtRenderer_.RenderSceneToGpu(scene, rtCam, rtW, rtH, (float)glfwGetTime()) &&
+                ensureRtInteropTexture_() && rtInteropTex_ != 0) {
+                // Zero-readback GPU-to-GPU shared VRAM texture display!
+                ImGui::Image((ImTextureID)(intptr_t)rtInteropTex_,
+                             imageSize, ImVec2(0, 0), ImVec2(1, 1));
+                drewVulkanRt = true;
+            }
+        }
+        if (!drewVulkanRt &&
+            vkRtRenderer_.RenderScene(scene, rtCam, rtW, rtH, (float)glfwGetTime(), rtPixels_) &&
             rtPixels_.size() == static_cast<size_t>(rtW) * rtH * 4u) {
             if (rtDisplayTex_ == 0) {
                 glGenTextures(1, &rtDisplayTex_);
@@ -3078,6 +3118,7 @@ void EditorApplication::saveEngineV2Settings_()
 
 void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
 {
+    releaseRtInterop_();
     vkRtRenderer_.Shutdown();
     vulkanRtViewport_ = false;
     if (rhiProbe_) {
@@ -3098,6 +3139,131 @@ void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
     if (preferredBackend != "Vulkan" && tryBackend("Vulkan")) return;
     if (preferredBackend != "OpenGL" && tryBackend("OpenGL")) return;
     tryBackend("Null");
+}
+
+namespace {
+    using PFN_glCreateMemoryObjectsEXT      = void (APIENTRY*)(GLsizei, GLuint*);
+    using PFN_glDeleteMemoryObjectsEXT      = void (APIENTRY*)(GLsizei, const GLuint*);
+    using PFN_glMemoryObjectParameterivEXT  = void (APIENTRY*)(GLuint, GLenum, const GLint*);
+    using PFN_glImportMemoryWin32HandleEXT  = void (APIENTRY*)(GLuint, GLuint64, GLenum, void*);
+    using PFN_glTexStorageMem2DEXT          = void (APIENTRY*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLuint, GLuint64);
+    constexpr GLenum kGL_DEDICATED_MEMORY_OBJECT_EXT   = 0x9581;
+    constexpr GLenum kGL_HANDLE_TYPE_OPAQUE_WIN32_EXT  = 0x9587;
+
+    struct GlExtMemProcs {
+        PFN_glCreateMemoryObjectsEXT     createMem = nullptr;
+        PFN_glDeleteMemoryObjectsEXT     deleteMem = nullptr;
+        PFN_glMemoryObjectParameterivEXT memParam  = nullptr;
+        PFN_glImportMemoryWin32HandleEXT importWin32 = nullptr;
+        PFN_glTexStorageMem2DEXT         texStorageMem2D = nullptr;
+        bool loaded = false;
+
+        bool ensureLoaded() {
+            if (!loaded) {
+                loaded = true;
+                createMem       = reinterpret_cast<PFN_glCreateMemoryObjectsEXT>(glfwGetProcAddress("glCreateMemoryObjectsEXT"));
+                deleteMem       = reinterpret_cast<PFN_glDeleteMemoryObjectsEXT>(glfwGetProcAddress("glDeleteMemoryObjectsEXT"));
+                memParam        = reinterpret_cast<PFN_glMemoryObjectParameterivEXT>(glfwGetProcAddress("glMemoryObjectParameterivEXT"));
+                importWin32     = reinterpret_cast<PFN_glImportMemoryWin32HandleEXT>(glfwGetProcAddress("glImportMemoryWin32HandleEXT"));
+                texStorageMem2D = reinterpret_cast<PFN_glTexStorageMem2DEXT>(glfwGetProcAddress("glTexStorageMem2DEXT"));
+            }
+            return createMem && deleteMem && memParam && importWin32 && texStorageMem2D;
+        }
+    };
+
+    GlExtMemProcs& glExtMem() {
+        static GlExtMemProcs p;
+        return p;
+    }
+} // namespace
+
+void EditorApplication::releaseRtInterop_()
+{
+    if (rtInteropTex_ != 0) {
+        if (glfwGetCurrentContext() != nullptr) {
+            GLuint t = rtInteropTex_;
+            glDeleteTextures(1, &t);
+        }
+        rtInteropTex_ = 0;
+    }
+    if (rtInteropMemObj_ != 0) {
+        if (glfwGetCurrentContext() != nullptr && glExtMem().deleteMem) {
+            GLuint m = rtInteropMemObj_;
+            glExtMem().deleteMem(1, &m);
+        }
+        rtInteropMemObj_ = 0;
+    }
+    rtImportedVersion_ = 0;
+}
+
+bool EditorApplication::ensureRtInteropTexture_()
+{
+#ifndef _WIN32
+    rtInteropProbed_ = true;
+    rtInteropSupported_ = false;
+    return false;
+#else
+    if (!rtInteropProbed_) {
+        rtInteropProbed_ = true;
+        rtInteropSupported_ = glExtMem().ensureLoaded();
+    }
+    if (!rtInteropSupported_) return false;
+
+    const uint64_t ver = vkRtRenderer_.OutputTextureVersion();
+    if (ver == 0) return false;
+    if (ver == rtImportedVersion_ && rtInteropTex_ != 0) return true;
+
+    releaseRtInterop_();
+
+    uint64_t rawHandle = 0;
+    uint64_t allocBytes = 0;
+    uint32_t outW = 0, outH = 0;
+    if (!vkRtRenderer_.GetOutputSharedHandle(rawHandle, allocBytes, outW, outH) ||
+        rawHandle == 0 || allocBytes == 0 || outW == 0 || outH == 0) {
+        rtInteropSupported_ = false;
+        return false;
+    }
+
+    // Drain any stale GL errors before importing
+    while (glGetError() != GL_NO_ERROR) {}
+
+    GLuint memObj = 0;
+    glExtMem().createMem(1, &memObj);
+    const GLint dedicated = GL_TRUE;
+    glExtMem().memParam(memObj, kGL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
+    glExtMem().importWin32(memObj, static_cast<GLuint64>(allocBytes),
+                           kGL_HANDLE_TYPE_OPAQUE_WIN32_EXT,
+                           reinterpret_cast<void*>(static_cast<uintptr_t>(rawHandle)));
+
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glExtMem().texStorageMem2D(GL_TEXTURE_2D, 1, GL_RGBA8,
+                               static_cast<GLsizei>(outW), static_cast<GLsizei>(outH),
+                               memObj, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    const GLenum err = glGetError();
+    if (err != GL_NO_ERROR || tex == 0 || memObj == 0) {
+        if (tex != 0) glDeleteTextures(1, &tex);
+        if (memObj != 0) glExtMem().deleteMem(1, &memObj);
+        rtInteropSupported_ = false;
+        CSE_LOG_WARN("RHI", "Vulkan-OpenGL shared memory interop unavailable (GL err=" +
+                            std::to_string(static_cast<unsigned>(err)) + "); falling back to readback.");
+        return false;
+    }
+
+    rtInteropTex_ = tex;
+    rtInteropMemObj_ = memObj;
+    rtImportedVersion_ = ver;
+    CSE_LOG_INFO("RHI", "Vulkan RT: Zero-copy Win32 VRAM interop active (" +
+                        std::to_string(outW) + "x" + std::to_string(outH) + " RGBA8)");
+    return true;
+#endif
 }
 
 MyCoreEngine::ScriptSettings EditorApplication::makeEditorScriptSettings_() const

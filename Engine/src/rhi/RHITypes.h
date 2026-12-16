@@ -135,6 +135,7 @@ namespace MyCoreEngine {
         TextureDimension dimension = TextureDimension::Tex2D;
         bool             renderTarget = false;
         bool             storage = false;
+        bool             exportSharedHandle = false; // Win32/FD external memory for zero-readback interop
         const void*      initialData = nullptr;
         std::string      debugName;
     };
@@ -184,9 +185,28 @@ namespace MyCoreEngine {
         RHIBufferHandle      storageBuffer1{};   // binding 4 (StructuredBuffer_SRV, optional)
         RHIBufferHandle      storageBuffer2{};   // binding 5 (StructuredBuffer_SRV, optional)
         RHITextureHandle     sampledTexture0{};  // binding 6 (Texture_SRV) + binding 7 (Sampler)
+        RHITextureHandle     sampledTexture1{};  // binding 8 (Texture_SRV, optional - e.g. NormalAtlas)
+        RHITextureHandle     sampledTexture2{};  // binding 9 (Texture_SRV, optional - e.g. OrmAtlas)
+        RHITextureHandle     sampledTexture3{};  // binding 10 (Texture_SRV, optional - e.g. HDRI EnvMap)
+        RHITextureHandle     outputTexture1{};   // binding 11 (Texture_UAV, optional - e.g. GBuffer)
         uint32_t             groupsX = 1;
         uint32_t             groupsY = 1;
         uint32_t             groupsZ = 1;
+    };
+
+    // General compute dispatch (temporal denoiser, spatial filters, post-process).
+    struct RHIComputeDispatchDesc {
+        RHIShaderHandle  computeShader{};
+        RHITextureHandle uav0{};       // binding 0 (Texture_UAV)
+        RHITextureHandle uav1{};       // binding 1 (Texture_UAV, optional)
+        RHIBufferHandle  ubo{};        // binding 2 (ConstantBuffer, optional)
+        RHITextureHandle srv0{};       // binding 3 (Texture_SRV, optional)
+        RHITextureHandle srv1{};       // binding 4 (Texture_SRV, optional)
+        RHITextureHandle srv2{};       // binding 5 (Texture_SRV, optional)
+        RHITextureHandle srv3{};       // binding 6 (Texture_SRV, optional)
+        uint32_t         groupsX = 1;
+        uint32_t         groupsY = 1;
+        uint32_t         groupsZ = 1;
     };
 
     struct ENGINE_API RHICapabilities {

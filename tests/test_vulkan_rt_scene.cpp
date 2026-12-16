@@ -6,6 +6,15 @@
 #include <filesystem>
 #include <iostream>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#endif
 
 using namespace MyCoreEngine;
 
@@ -28,13 +37,22 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
 
     const std::filesystem::path shaderPath =
         std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_scene_v2.slang";
+    const std::filesystem::path denoisePath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_temporal_denoise.slang";
     ASSERT_TRUE(std::filesystem::exists(shaderPath));
+    ASSERT_TRUE(std::filesystem::exists(denoisePath));
 
     VulkanRayTracingRenderer rt;
-    ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string())) << rt.LastError();
+    ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) << rt.LastError();
 
     // Author a small ECS scene with an explicit ground slab + 3 cubes (no fake hardcoded floor!)
     Scene scene;
+    const std::filesystem::path hdriFile =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Env" / "kloofendal_puresky_2k.hdr";
+    if (std::filesystem::exists(hdriFile)) {
+        scene.Environment().source = EnvironmentSettings::Source::HDRi;
+        scene.Environment().hdriPath = hdriFile.string();
+    }
     auto& reg = scene.registry;
     auto addCube = [&](const char* name, glm::vec3 pos, glm::vec3 scale) {
         const entt::entity e = reg.create();
@@ -106,15 +124,43 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
         lc.enabled = true;
         reg.emplace<LightComponent>(lt, lc);
 
+        // Reset temporal history so the newly added light shows full radiance immediately
+        rt.ResetTemporalHistory();
         std::vector<uint8_t> frameLit;
         ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.0f, frameLit)) << rt.LastError();
+        // Run 3 more temporal accumulation frames on the same camera to exercise ping-pong denoising
+        for (int f = 0; f < 3; ++f) {
+            ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, kW, kH, 2.016f + f * 0.016f)) << rt.LastError();
+        }
         uint32_t redBoostPixels = 0;
         for (size_t i = 0; i < frameA.size(); i += 4) {
             if (int(frameLit[i]) - int(frameA[i]) > 15) ++redBoostPixels;
         }
-        std::cout << "[VulkanRTScene] PointLight redBoostPixels=" << redBoostPixels << "\n";
+        std::cout << "[VulkanRTScene] PointLight redBoostPixels=" << redBoostPixels
+                  << " HDRI=" << (rt.HasHdrEnvironment() ? "YES" : "NO")
+                  << " denoisedGpuMs=" << rt.LastGpuMs() << "ms\n";
         EXPECT_GT(redBoostPixels, 200u);
+        if (std::filesystem::exists(hdriFile)) {
+            EXPECT_TRUE(rt.HasHdrEnvironment());
+        }
     }
+
+    // Frame 4: verify zero-readback Win32 shared VRAM handle export on Windows Vulkan GPUs
+#ifdef _WIN32
+    {
+        uint64_t handle = 0;
+        uint64_t allocBytes = 0;
+        uint32_t outW = 0, outH = 0;
+        if (rt.GetOutputSharedHandle(handle, allocBytes, outW, outH)) {
+            EXPECT_NE(handle, 0u);
+            EXPECT_GT(allocBytes, 0u);
+            EXPECT_EQ(outW, kW);
+            EXPECT_EQ(outH, kH);
+            ::CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
+            std::cout << "[VulkanRTScene] Zero-copy Win32 VRAM handle exported (" << allocBytes << " bytes)\n";
+        }
+    }
+#endif
 
     rt.Shutdown();
     vk->EndFrame();

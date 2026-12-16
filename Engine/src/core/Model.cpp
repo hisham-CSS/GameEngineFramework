@@ -1048,15 +1048,21 @@ namespace {
         for (size_t i = 0; i < cpu.materials.size(); ++i) {
             const auto& md = cpu.materials[i];
             auto mat = std::make_shared<MyCoreEngine::Material>(md.base);
-            mat->albedoTex    = slot(md.albedo);
-            if (md.albedo >= 0 && (size_t)md.albedo < cpu.textures.size()) {
-                mat->albedoPath = cpu.textures[md.albedo].file;
-            }
-            mat->normalTex    = slot(md.normal);
-            mat->metallicTex  = slot(md.metallic);
-            mat->roughnessTex = slot(md.roughness);
-            mat->aoTex        = slot(md.ao);
-            mat->emissiveTex  = slot(md.emissive);
+            auto pathOf = [&](int idx) -> std::string {
+                return (idx >= 0 && (size_t)idx < cpu.textures.size()) ? cpu.textures[idx].file : std::string();
+            };
+            mat->albedoTex     = slot(md.albedo);
+            mat->albedoPath    = pathOf(md.albedo);
+            mat->normalTex     = slot(md.normal);
+            mat->normalPath    = pathOf(md.normal);
+            mat->metallicTex   = slot(md.metallic);
+            mat->metallicPath  = pathOf(md.metallic);
+            mat->roughnessTex  = slot(md.roughness);
+            mat->roughnessPath = pathOf(md.roughness);
+            mat->aoTex         = slot(md.ao);
+            mat->aoPath        = pathOf(md.ao);
+            mat->emissiveTex   = slot(md.emissive);
+            mat->emissivePath  = pathOf(md.emissive);
             materials_[i] = std::move(mat);
         }
 

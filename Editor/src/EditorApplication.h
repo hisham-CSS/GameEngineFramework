@@ -32,6 +32,7 @@ public:
         cancelValidate_();
         cancelBuild_();
         if (csBuildThread_.joinable()) csBuildThread_.join();
+        releaseRtInterop_();
         vkRtRenderer_.Shutdown();
         if (rhiProbe_) rhiProbe_->Shutdown();
     }
@@ -112,6 +113,8 @@ private:
     void saveMasterVolume_();
     void saveEngineV2Settings_();
     void initRhiProbe_(const std::string& preferredBackend);
+    void releaseRtInterop_();
+    bool ensureRtInteropTexture_();
     MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
     bool ensureScriptBackendForPath_(MyCoreEngine::Scene& scene, const std::string& scriptPath);
     void attachScriptToEntity_(MyCoreEngine::Scene& scene, entt::entity target, const std::string& scriptPath);
@@ -516,6 +519,16 @@ private:
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
     MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
     bool                                       vulkanRtViewport_ = false;
+    bool                                       rtEnableTemporal_ = true;
+    bool                                       rtEnableSpatial_ = true;
+    bool                                       rtEnableRtao_ = true;
+    bool                                       rtEnableSoftShadows_ = true;
+    float                                      rtExposure_ = 1.0f;
+    bool                                       rtInteropProbed_ = false;
+    bool                                       rtInteropSupported_ = false;
+    unsigned int                               rtInteropTex_ = 0;
+    unsigned int                               rtInteropMemObj_ = 0;
+    uint64_t                                   rtImportedVersion_ = 0;
     unsigned int                               rtDisplayTex_ = 0;
     uint32_t                                   rtDisplayW_ = 0;
     uint32_t                                   rtDisplayH_ = 0;

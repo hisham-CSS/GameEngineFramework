@@ -9,9 +9,16 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <Windows.h>
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
 #endif
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
+#ifdef _WIN32
+#include <vulkan/vulkan_win32.h>
+#endif
 #include <nvrhi/vulkan.h>
 
 #include <algorithm>
@@ -105,6 +112,12 @@ namespace MyCoreEngine {
             RHITextureHandle         depthTex{};
         };
 
+        struct ExternalTexRec {
+            VkImage        image = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            uint64_t       allocBytes = 0;
+        };
+
         bool                         initialized = false;
         RHICapabilities              caps{};
         NvrhiMessageBridge           msgCallback{};
@@ -113,16 +126,24 @@ namespace MyCoreEngine {
         VkDevice                     vkDevice   = VK_NULL_HANDLE;
         VkQueue                      vkGraphicsQueue = VK_NULL_HANDLE;
         uint32_t                     graphicsQueueFamily = 0;
+        bool                         hasExternalMemoryWin32 = false;
+#ifdef _WIN32
+        PFN_vkGetMemoryWin32HandleKHR vkGetMemoryWin32HandleKHR = nullptr;
+#endif
 
         struct CachedRayQueryState {
             uint64_t shaderId = 0;
             uint64_t outTexId = 0;
+            uint64_t outTex1Id = 0;
             uint64_t tlasId = 0;
             uint64_t uboId = 0;
             uint64_t sb0Id = 0;
             uint64_t sb1Id = 0;
             uint64_t sb2Id = 0;
             uint64_t srvTex0Id = 0;
+            uint64_t srvTex1Id = 0;
+            uint64_t srvTex2Id = 0;
+            uint64_t srvTex3Id = 0;
             nvrhi::BindingLayoutHandle   layout;
             nvrhi::ComputePipelineHandle pso;
             nvrhi::BindingSetHandle      bindingSet;
@@ -131,25 +152,66 @@ namespace MyCoreEngine {
                 return pso && bindingSet &&
                        shaderId  == d.computeShader.id &&
                        outTexId  == d.outputTexture.id &&
+                       outTex1Id == d.outputTexture1.id &&
                        tlasId    == d.tlas.id &&
                        uboId     == d.uniformBuffer.id &&
                        sb0Id     == d.storageBuffer0.id &&
                        sb1Id     == d.storageBuffer1.id &&
                        sb2Id     == d.storageBuffer2.id &&
-                       srvTex0Id == d.sampledTexture0.id;
+                       srvTex0Id == d.sampledTexture0.id &&
+                       srvTex1Id == d.sampledTexture1.id &&
+                       srvTex2Id == d.sampledTexture2.id &&
+                       srvTex3Id == d.sampledTexture3.id;
+            }
+            bool referencesTexture(uint64_t id) const {
+                return id && (id == outTexId || id == outTex1Id ||
+                              id == srvTex0Id || id == srvTex1Id ||
+                              id == srvTex2Id || id == srvTex3Id);
             }
             void reset() {
                 bindingSet = nullptr;
                 pso = nullptr;
                 layout = nullptr;
-                shaderId = outTexId = tlasId = uboId = sb0Id = sb1Id = sb2Id = srvTex0Id = 0;
+                shaderId = outTexId = outTex1Id = tlasId = uboId = 0;
+                sb0Id = sb1Id = sb2Id = 0;
+                srvTex0Id = srvTex1Id = srvTex2Id = srvTex3Id = 0;
+            }
+        };
+
+        struct CachedComputeState {
+            uint64_t shaderId = 0;
+            uint64_t uav0Id = 0, uav1Id = 0, uboId = 0;
+            uint64_t srv0Id = 0, srv1Id = 0, srv2Id = 0, srv3Id = 0;
+            nvrhi::BindingLayoutHandle   layout;
+            nvrhi::ComputePipelineHandle pso;
+            nvrhi::BindingSetHandle      bindingSet;
+
+            bool matches(const RHIComputeDispatchDesc& d) const {
+                return pso && bindingSet &&
+                       shaderId == d.computeShader.id &&
+                       uav0Id == d.uav0.id && uav1Id == d.uav1.id && uboId == d.ubo.id &&
+                       srv0Id == d.srv0.id && srv1Id == d.srv1.id &&
+                       srv2Id == d.srv2.id && srv3Id == d.srv3.id;
+            }
+            bool referencesTexture(uint64_t id) const {
+                return id && (id == uav0Id || id == uav1Id ||
+                              id == srv0Id || id == srv1Id || id == srv2Id || id == srv3Id);
+            }
+            void reset() {
+                bindingSet = nullptr;
+                pso = nullptr;
+                layout = nullptr;
+                shaderId = uav0Id = uav1Id = uboId = srv0Id = srv1Id = srv2Id = srv3Id = 0;
             }
         };
 
         nvrhi::vulkan::DeviceHandle  nvrhiDevice;
         nvrhi::CommandListHandle     uploadCmd;
         nvrhi::SamplerHandle         linearSampler;
-        CachedRayQueryState          rqCache;
+        CachedRayQueryState          rqCache[2];
+        size_t                       rqCacheNextEvict = 0;
+        CachedComputeState           computeCache[2];
+        size_t                       computeCacheNextEvict = 0;
         nvrhi::StagingTextureHandle  readbackStaging;
         uint32_t                     readbackW = 0;
         uint32_t                     readbackH = 0;
@@ -158,9 +220,34 @@ namespace MyCoreEngine {
         uint64_t nextId = 1;
         std::unordered_map<uint64_t, nvrhi::BufferHandle>         buffers;
         std::unordered_map<uint64_t, nvrhi::TextureHandle>        textures;
+        std::unordered_map<uint64_t, ExternalTexRec>              externalTextures;
         std::unordered_map<uint64_t, nvrhi::ShaderHandle>         shaders;
         std::unordered_map<uint64_t, RenderTargetRec>             renderTargets;
         std::unordered_map<uint64_t, nvrhi::rt::AccelStructHandle> accelStructs;
+
+        void resetRqCacheForBuffer(uint64_t id) {
+            for (auto& c : rqCache) {
+                if (id && (c.uboId == id || c.sb0Id == id || c.sb1Id == id || c.sb2Id == id)) c.reset();
+            }
+        }
+        void resetRqCacheForTexture(uint64_t id) {
+            for (auto& c : rqCache) if (c.referencesTexture(id)) c.reset();
+        }
+        void resetRqCacheForShader(uint64_t id) {
+            for (auto& c : rqCache) if (id && c.shaderId == id) c.reset();
+        }
+        void resetRqCacheForTlas(uint64_t id) {
+            for (auto& c : rqCache) if (id && c.tlasId == id) c.reset();
+        }
+        void resetComputeCacheForBuffer(uint64_t id) {
+            for (auto& c : computeCache) if (id && c.uboId == id) c.reset();
+        }
+        void resetComputeCacheForTexture(uint64_t id) {
+            for (auto& c : computeCache) if (c.referencesTexture(id)) c.reset();
+        }
+        void resetComputeCacheForShader(uint64_t id) {
+            for (auto& c : computeCache) if (id && c.shaderId == id) c.reset();
+        }
     };
 
     NvrhiVulkanBackend::NvrhiVulkanBackend() : impl_(std::make_unique<Impl>()) {}
@@ -266,6 +353,13 @@ namespace MyCoreEngine {
         tryEnableExt(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
         tryEnableExt(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
         tryEnableExt(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        const bool hasExtMem = tryEnableExt(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+#ifdef _WIN32
+        const bool hasExtMemWin32 = hasExtMem && tryEnableExt(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+#else
+        (void)hasExtMem;
+        const bool hasExtMemWin32 = false;
+#endif
 
         // Build Vulkan 1.2 + 1.3 + Ray Tracing feature chain
         VkPhysicalDeviceVulkan12Features vk12{};
@@ -340,6 +434,13 @@ namespace MyCoreEngine {
         }
         VULKAN_HPP_DEFAULT_DISPATCHER.init(vk::Device(impl_->vkDevice));
         vkGetDeviceQueue(impl_->vkDevice, chosenQueueFamily, 0, &impl_->vkGraphicsQueue);
+#ifdef _WIN32
+        if (hasExtMemWin32) {
+            impl_->vkGetMemoryWin32HandleKHR = reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(
+                vkGetDeviceProcAddr(impl_->vkDevice, "vkGetMemoryWin32HandleKHR"));
+            impl_->hasExternalMemoryWin32 = (impl_->vkGetMemoryWin32HandleKHR != nullptr);
+        }
+#endif
 
         // Create NVRHI Vulkan Device
         nvrhi::vulkan::DeviceDesc nd{};
@@ -396,7 +497,8 @@ namespace MyCoreEngine {
         CSE_LOG_INFO("RHI", "Vulkan 1.3 (NVRHI) initialized on " + impl_->caps.deviceName +
                             " (" + std::to_string(impl_->caps.vramBudgetMB) + " MB VRAM, RayQuery=" +
                             (impl_->caps.supportsRayQuery ? "YES" : "NO") + ", RTPipeline=" +
-                            (impl_->caps.supportsRayTracingPipeline ? "YES" : "NO") + ")");
+                            (impl_->caps.supportsRayTracingPipeline ? "YES" : "NO") + ", ExtMemWin32=" +
+                            (impl_->hasExternalMemoryWin32 ? "YES" : "NO") + ")");
         return true;
     }
 
@@ -405,7 +507,8 @@ namespace MyCoreEngine {
         if (impl_->nvrhiDevice) {
             impl_->nvrhiDevice->waitForIdle();
         }
-        impl_->rqCache.reset();
+        for (auto& c : impl_->rqCache) c.reset();
+        for (auto& c : impl_->computeCache) c.reset();
         impl_->readbackStaging = nullptr;
         impl_->readbackW = 0;
         impl_->readbackH = 0;
@@ -413,6 +516,11 @@ namespace MyCoreEngine {
         impl_->renderTargets.clear();
         impl_->shaders.clear();
         impl_->textures.clear();
+        for (auto& [id, ext] : impl_->externalTextures) {
+            if (ext.image != VK_NULL_HANDLE) vkDestroyImage(impl_->vkDevice, ext.image, nullptr);
+            if (ext.memory != VK_NULL_HANDLE) vkFreeMemory(impl_->vkDevice, ext.memory, nullptr);
+        }
+        impl_->externalTextures.clear();
         impl_->buffers.clear();
         impl_->linearSampler = nullptr;
         impl_->uploadCmd = nullptr;
@@ -472,10 +580,8 @@ namespace MyCoreEngine {
     }
 
     void NvrhiVulkanBackend::DestroyBuffer(RHIBufferHandle handle) {
-        if (handle.id == impl_->rqCache.uboId || handle.id == impl_->rqCache.sb0Id ||
-            handle.id == impl_->rqCache.sb1Id || handle.id == impl_->rqCache.sb2Id) {
-            impl_->rqCache.reset();
-        }
+        impl_->resetRqCacheForBuffer(handle.id);
+        impl_->resetComputeCacheForBuffer(handle.id);
         impl_->buffers.erase(handle.id);
     }
 
@@ -517,7 +623,96 @@ namespace MyCoreEngine {
             td.dimension = nvrhi::TextureDimension::Texture2D;
         }
 
-        nvrhi::TextureHandle tex = impl_->nvrhiDevice->createTexture(td);
+        nvrhi::TextureHandle tex;
+#ifdef _WIN32
+        if (desc.exportSharedHandle && impl_->hasExternalMemoryWin32 &&
+            desc.dimension == TextureDimension::Tex2D &&
+            desc.format == TextureFormat::RGBA8_UNORM) {
+            VkExternalMemoryImageCreateInfo extImgInfo{};
+            extImgInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+            extImgInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+            VkImageCreateInfo ici{};
+            ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            ici.pNext = &extImgInfo;
+            ici.imageType = VK_IMAGE_TYPE_2D;
+            ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ici.extent = { desc.width, desc.height, 1 };
+            ici.mipLevels = 1;
+            ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+            VkImage vkImg = VK_NULL_HANDLE;
+            if (vkCreateImage(impl_->vkDevice, &ici, nullptr, &vkImg) == VK_SUCCESS) {
+                VkMemoryRequirements memReqs{};
+                vkGetImageMemoryRequirements(impl_->vkDevice, vkImg, &memReqs);
+
+                VkPhysicalDeviceMemoryProperties memProps{};
+                vkGetPhysicalDeviceMemoryProperties(impl_->vkPhysDev, &memProps);
+                uint32_t memTypeIdx = UINT32_MAX;
+                for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+                    if ((memReqs.memoryTypeBits & (1u << i)) &&
+                        (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                        memTypeIdx = i;
+                        break;
+                    }
+                }
+                if (memTypeIdx != UINT32_MAX) {
+                    VkExportMemoryAllocateInfo exportInfo{};
+                    exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+                    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+                    VkMemoryDedicatedAllocateInfo dedicatedInfo{};
+                    dedicatedInfo.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+                    dedicatedInfo.pNext = &exportInfo;
+                    dedicatedInfo.image = vkImg;
+
+                    VkMemoryAllocateInfo mai{};
+                    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+                    mai.pNext = &dedicatedInfo;
+                    mai.allocationSize = memReqs.size;
+                    mai.memoryTypeIndex = memTypeIdx;
+
+                    VkDeviceMemory vkMem = VK_NULL_HANDLE;
+                    if (vkAllocateMemory(impl_->vkDevice, &mai, nullptr, &vkMem) == VK_SUCCESS &&
+                        vkBindImageMemory(impl_->vkDevice, vkImg, vkMem, 0) == VK_SUCCESS) {
+                        nvrhi::TextureDesc wrapTd = td;
+                        wrapTd.initialState = nvrhi::ResourceStates::UnorderedAccess;
+                        wrapTd.keepInitialState = true;
+                        tex = impl_->nvrhiDevice->createHandleForNativeTexture(
+                            nvrhi::ObjectTypes::VK_Image, nvrhi::Object(vkImg), wrapTd);
+                        if (tex && impl_->uploadCmd) {
+                            impl_->uploadCmd->open();
+                            impl_->uploadCmd->beginTrackingTextureState(
+                                tex, nvrhi::AllSubresources, nvrhi::ResourceStates::Common);
+                            impl_->uploadCmd->setTextureState(
+                                tex, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
+                            impl_->uploadCmd->commitBarriers();
+                            impl_->uploadCmd->close();
+                            impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+                            impl_->nvrhiDevice->waitForIdle();
+
+                            const uint64_t id = impl_->nextId++;
+                            impl_->textures.emplace(id, std::move(tex));
+                            impl_->externalTextures.emplace(id, Impl::ExternalTexRec{ vkImg, vkMem, memReqs.size });
+                            return RHITextureHandle{ id };
+                        }
+                        if (vkMem != VK_NULL_HANDLE) vkFreeMemory(impl_->vkDevice, vkMem, nullptr);
+                    } else if (vkMem != VK_NULL_HANDLE) {
+                        vkFreeMemory(impl_->vkDevice, vkMem, nullptr);
+                    }
+                }
+                vkDestroyImage(impl_->vkDevice, vkImg, nullptr);
+            }
+        }
+#endif
+
+        tex = impl_->nvrhiDevice->createTexture(td);
         if (!tex) return {};
 
         if (desc.initialData && impl_->uploadCmd) {
@@ -544,8 +739,17 @@ namespace MyCoreEngine {
     }
 
     void NvrhiVulkanBackend::DestroyTexture(RHITextureHandle handle) {
-        if (handle.id == impl_->rqCache.outTexId || handle.id == impl_->rqCache.srvTex0Id) {
-            impl_->rqCache.reset();
+        impl_->resetRqCacheForTexture(handle.id);
+        impl_->resetComputeCacheForTexture(handle.id);
+        auto extIt = impl_->externalTextures.find(handle.id);
+        if (extIt != impl_->externalTextures.end()) {
+            if (impl_->nvrhiDevice) impl_->nvrhiDevice->waitForIdle();
+            impl_->textures.erase(handle.id);
+            if (impl_->nvrhiDevice) impl_->nvrhiDevice->runGarbageCollection();
+            if (extIt->second.image != VK_NULL_HANDLE) vkDestroyImage(impl_->vkDevice, extIt->second.image, nullptr);
+            if (extIt->second.memory != VK_NULL_HANDLE) vkFreeMemory(impl_->vkDevice, extIt->second.memory, nullptr);
+            impl_->externalTextures.erase(extIt);
+            return;
         }
         impl_->textures.erase(handle.id);
     }
@@ -570,9 +774,8 @@ namespace MyCoreEngine {
     }
 
     void NvrhiVulkanBackend::DestroyShader(RHIShaderHandle handle) {
-        if (handle.id == impl_->rqCache.shaderId) {
-            impl_->rqCache.reset();
-        }
+        impl_->resetRqCacheForShader(handle.id);
+        impl_->resetComputeCacheForShader(handle.id);
         impl_->shaders.erase(handle.id);
     }
 
@@ -669,9 +872,7 @@ namespace MyCoreEngine {
     }
 
     void NvrhiVulkanBackend::DestroyAccelerationStructure(RHIAccelStructHandle handle) {
-        if (handle.id == impl_->rqCache.tlasId) {
-            impl_->rqCache.reset();
-        }
+        impl_->resetRqCacheForTlas(handle.id);
         impl_->accelStructs.erase(handle.id);
     }
 
@@ -744,7 +945,11 @@ namespace MyCoreEngine {
     bool NvrhiVulkanBackend::DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) {
         if (!impl_->initialized || !impl_->uploadCmd || !impl_->caps.supportsRayQuery) return false;
 
-        if (!impl_->rqCache.matches(desc)) {
+        Impl::CachedRayQueryState* slot = nullptr;
+        for (auto& c : impl_->rqCache) {
+            if (c.matches(desc)) { slot = &c; break; }
+        }
+        if (!slot) {
             auto shIt = impl_->shaders.find(desc.computeShader.id);
             auto txIt = impl_->textures.find(desc.outputTexture.id);
             auto asIt = impl_->accelStructs.find(desc.tlas.id);
@@ -782,6 +987,30 @@ namespace MyCoreEngine {
                 if (it == impl_->textures.end()) return false;
                 srvTex0 = it->second;
             }
+            nvrhi::ITexture* srvTex1 = nullptr;
+            if (desc.sampledTexture1.IsValid()) {
+                auto it = impl_->textures.find(desc.sampledTexture1.id);
+                if (it == impl_->textures.end()) return false;
+                srvTex1 = it->second;
+            }
+            nvrhi::ITexture* srvTex2 = nullptr;
+            if (desc.sampledTexture2.IsValid()) {
+                auto it = impl_->textures.find(desc.sampledTexture2.id);
+                if (it == impl_->textures.end()) return false;
+                srvTex2 = it->second;
+            }
+            nvrhi::ITexture* srvTex3 = nullptr;
+            if (desc.sampledTexture3.IsValid()) {
+                auto it = impl_->textures.find(desc.sampledTexture3.id);
+                if (it == impl_->textures.end()) return false;
+                srvTex3 = it->second;
+            }
+            nvrhi::ITexture* outTex1 = nullptr;
+            if (desc.outputTexture1.IsValid()) {
+                auto it = impl_->textures.find(desc.outputTexture1.id);
+                if (it == impl_->textures.end()) return false;
+                outTex1 = it->second;
+            }
 
             nvrhi::VulkanBindingOffsets zeroOffsets{};
             zeroOffsets.shaderResource = 0;
@@ -802,6 +1031,10 @@ namespace MyCoreEngine {
                 layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(6));
                 layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(7));
             }
+            if (srvTex1) layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(8));
+            if (srvTex2) layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(9));
+            if (srvTex3) layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(10));
+            if (outTex1) layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(11));
 
             nvrhi::BindingLayoutHandle layout = impl_->nvrhiDevice->createBindingLayout(layoutDesc);
             if (!layout) {
@@ -830,30 +1063,40 @@ namespace MyCoreEngine {
                 setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(6, srvTex0));
                 setDesc.addItem(nvrhi::BindingSetItem::Sampler(7, impl_->linearSampler));
             }
+            if (srvTex1) setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(8, srvTex1));
+            if (srvTex2) setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(9, srvTex2));
+            if (srvTex3) setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(10, srvTex3));
+            if (outTex1) setDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(11, outTex1));
             nvrhi::BindingSetHandle bindingSet = impl_->nvrhiDevice->createBindingSet(setDesc, layout);
             if (!bindingSet) {
                 CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createBindingSet failed");
                 return false;
             }
 
-            impl_->rqCache.layout     = std::move(layout);
-            impl_->rqCache.pso        = std::move(pso);
-            impl_->rqCache.bindingSet = std::move(bindingSet);
-            impl_->rqCache.shaderId   = desc.computeShader.id;
-            impl_->rqCache.outTexId   = desc.outputTexture.id;
-            impl_->rqCache.tlasId     = desc.tlas.id;
-            impl_->rqCache.uboId      = desc.uniformBuffer.id;
-            impl_->rqCache.sb0Id      = desc.storageBuffer0.id;
-            impl_->rqCache.sb1Id      = desc.storageBuffer1.id;
-            impl_->rqCache.sb2Id      = desc.storageBuffer2.id;
-            impl_->rqCache.srvTex0Id  = desc.sampledTexture0.id;
+            slot = &impl_->rqCache[impl_->rqCacheNextEvict];
+            impl_->rqCacheNextEvict = (impl_->rqCacheNextEvict + 1u) % 2u;
+            slot->layout     = std::move(layout);
+            slot->pso        = std::move(pso);
+            slot->bindingSet = std::move(bindingSet);
+            slot->shaderId   = desc.computeShader.id;
+            slot->outTexId   = desc.outputTexture.id;
+            slot->outTex1Id  = desc.outputTexture1.id;
+            slot->tlasId     = desc.tlas.id;
+            slot->uboId      = desc.uniformBuffer.id;
+            slot->sb0Id      = desc.storageBuffer0.id;
+            slot->sb1Id      = desc.storageBuffer1.id;
+            slot->sb2Id      = desc.storageBuffer2.id;
+            slot->srvTex0Id  = desc.sampledTexture0.id;
+            slot->srvTex1Id  = desc.sampledTexture1.id;
+            slot->srvTex2Id  = desc.sampledTexture2.id;
+            slot->srvTex3Id  = desc.sampledTexture3.id;
         }
 
         const auto t0 = std::chrono::steady_clock::now();
         impl_->uploadCmd->open();
         nvrhi::ComputeState state;
-        state.pipeline = impl_->rqCache.pso;
-        state.addBindingSet(impl_->rqCache.bindingSet);
+        state.pipeline = slot->pso;
+        state.addBindingSet(slot->bindingSet);
         impl_->uploadCmd->setComputeState(state);
         impl_->uploadCmd->dispatch(std::max(1u, desc.groupsX),
                                    std::max(1u, desc.groupsY),
@@ -863,6 +1106,146 @@ namespace MyCoreEngine {
         const auto t1 = std::chrono::steady_clock::now();
         impl_->lastGpuFrameMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
         return true;
+    }
+
+    bool NvrhiVulkanBackend::DispatchCompute(const RHIComputeDispatchDesc& desc) {
+        if (!impl_->initialized || !impl_->uploadCmd) return false;
+
+        Impl::CachedComputeState* slot = nullptr;
+        for (auto& c : impl_->computeCache) {
+            if (c.matches(desc)) { slot = &c; break; }
+        }
+        if (!slot) {
+            auto shIt = impl_->shaders.find(desc.computeShader.id);
+            auto u0It = impl_->textures.find(desc.uav0.id);
+            if (shIt == impl_->shaders.end() || u0It == impl_->textures.end()) return false;
+
+            auto findTex = [&](RHITextureHandle h) -> nvrhi::ITexture* {
+                if (!h.IsValid()) return nullptr;
+                auto it = impl_->textures.find(h.id);
+                return (it != impl_->textures.end()) ? it->second.Get() : nullptr;
+            };
+            nvrhi::ITexture* uav1 = findTex(desc.uav1);
+            nvrhi::ITexture* srv0 = findTex(desc.srv0);
+            nvrhi::ITexture* srv1 = findTex(desc.srv1);
+            nvrhi::ITexture* srv2 = findTex(desc.srv2);
+            nvrhi::ITexture* srv3 = findTex(desc.srv3);
+            nvrhi::IBuffer*  ubo  = nullptr;
+            if (desc.ubo.IsValid()) {
+                auto it = impl_->buffers.find(desc.ubo.id);
+                if (it == impl_->buffers.end()) return false;
+                ubo = it->second;
+            }
+
+            nvrhi::VulkanBindingOffsets zeroOffsets{};
+            zeroOffsets.shaderResource = 0;
+            zeroOffsets.sampler = 0;
+            zeroOffsets.constantBuffer = 0;
+            zeroOffsets.unorderedAccess = 0;
+
+            nvrhi::BindingLayoutDesc ld;
+            ld.visibility = nvrhi::ShaderType::Compute;
+            ld.bindingOffsets = zeroOffsets;
+            ld.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+            if (uav1) ld.addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+            if (ubo)  ld.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
+            if (srv0) ld.addItem(nvrhi::BindingLayoutItem::Texture_SRV(3));
+            if (srv1) ld.addItem(nvrhi::BindingLayoutItem::Texture_SRV(4));
+            if (srv2) ld.addItem(nvrhi::BindingLayoutItem::Texture_SRV(5));
+            if (srv3) ld.addItem(nvrhi::BindingLayoutItem::Texture_SRV(6));
+            if (srv0 || srv1 || srv2 || srv3) {
+                ld.addItem(nvrhi::BindingLayoutItem::Sampler(7));
+            }
+
+            nvrhi::BindingLayoutHandle layout = impl_->nvrhiDevice->createBindingLayout(ld);
+            if (!layout) return false;
+
+            nvrhi::ComputePipelineDesc psoDesc;
+            psoDesc.CS = shIt->second;
+            psoDesc.addBindingLayout(layout);
+            nvrhi::ComputePipelineHandle pso = impl_->nvrhiDevice->createComputePipeline(psoDesc);
+            if (!pso) return false;
+
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::Texture_UAV(0, u0It->second));
+            if (uav1) sd.addItem(nvrhi::BindingSetItem::Texture_UAV(1, uav1));
+            if (ubo)  sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
+            if (srv0) sd.addItem(nvrhi::BindingSetItem::Texture_SRV(3, srv0));
+            if (srv1) sd.addItem(nvrhi::BindingSetItem::Texture_SRV(4, srv1));
+            if (srv2) sd.addItem(nvrhi::BindingSetItem::Texture_SRV(5, srv2));
+            if (srv3) sd.addItem(nvrhi::BindingSetItem::Texture_SRV(6, srv3));
+            if (srv0 || srv1 || srv2 || srv3) {
+                sd.addItem(nvrhi::BindingSetItem::Sampler(7, impl_->linearSampler));
+            }
+            nvrhi::BindingSetHandle bindingSet = impl_->nvrhiDevice->createBindingSet(sd, layout);
+            if (!bindingSet) return false;
+
+            slot = &impl_->computeCache[impl_->computeCacheNextEvict];
+            impl_->computeCacheNextEvict = (impl_->computeCacheNextEvict + 1u) % 2u;
+            slot->layout     = std::move(layout);
+            slot->pso        = std::move(pso);
+            slot->bindingSet = std::move(bindingSet);
+            slot->shaderId   = desc.computeShader.id;
+            slot->uav0Id     = desc.uav0.id;
+            slot->uav1Id     = desc.uav1.id;
+            slot->uboId      = desc.ubo.id;
+            slot->srv0Id     = desc.srv0.id;
+            slot->srv1Id     = desc.srv1.id;
+            slot->srv2Id     = desc.srv2.id;
+            slot->srv3Id     = desc.srv3.id;
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        impl_->uploadCmd->open();
+        nvrhi::ComputeState state;
+        state.pipeline = slot->pso;
+        state.addBindingSet(slot->bindingSet);
+        impl_->uploadCmd->setComputeState(state);
+        impl_->uploadCmd->dispatch(std::max(1u, desc.groupsX),
+                                   std::max(1u, desc.groupsY),
+                                   std::max(1u, desc.groupsZ));
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->lastGpuFrameMs += std::chrono::duration<float, std::milli>(t1 - t0).count();
+        return true;
+    }
+
+    bool NvrhiVulkanBackend::ExportTextureSharedHandle(RHITextureHandle tex,
+                                                       uint64_t& outHandle,
+                                                       uint64_t& outAllocationBytes) const {
+        outHandle = 0;
+        outAllocationBytes = 0;
+#ifdef _WIN32
+        if (!impl_->initialized || !impl_->hasExternalMemoryWin32 || !impl_->vkGetMemoryWin32HandleKHR) {
+            return false;
+        }
+        auto it = impl_->externalTextures.find(tex.id);
+        if (it == impl_->externalTextures.end()) return false;
+
+        VkMemoryGetWin32HandleInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
+        info.memory = it->second.memory;
+        info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        HANDLE h = nullptr;
+        if (impl_->vkGetMemoryWin32HandleKHR(impl_->vkDevice, &info, &h) != VK_SUCCESS || !h) {
+            return false;
+        }
+        outHandle = reinterpret_cast<uint64_t>(h);
+        outAllocationBytes = it->second.allocBytes;
+        return true;
+#else
+        (void)tex;
+        return false;
+#endif
+    }
+
+    void NvrhiVulkanBackend::WaitIdle() {
+        if (!impl_->initialized || !impl_->nvrhiDevice) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        impl_->nvrhiDevice->waitForIdle();
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->lastGpuFrameMs += std::chrono::duration<float, std::milli>(t1 - t0).count();
     }
 
     bool NvrhiVulkanBackend::ReadbackTextureRGBA8(RHITextureHandle tex,

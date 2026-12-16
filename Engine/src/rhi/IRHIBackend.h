@@ -66,12 +66,24 @@ namespace MyCoreEngine {
         virtual bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& /*desc*/) {
             return false;
         }
+        virtual bool DispatchCompute(const RHIComputeDispatchDesc& /*desc*/) {
+            return false;
+        }
         virtual bool ReadbackTextureRGBA8(RHITextureHandle /*tex*/,
                                           uint32_t /*width*/,
                                           uint32_t /*height*/,
                                           std::vector<uint8_t>& /*outRGBA*/) {
             return false;
         }
+        // Exports a platform shared memory handle (Win32 HANDLE on Windows) for
+        // a texture created with RHITextureDesc::exportSharedHandle = true.
+        // Caller owns the returned OS handle.
+        virtual bool ExportTextureSharedHandle(RHITextureHandle /*tex*/,
+                                               uint64_t& /*outHandle*/,
+                                               uint64_t& /*outAllocationBytes*/) const {
+            return false;
+        }
+        virtual void WaitIdle() {}
 
         // ---- Frame & Diagnostics ----
         virtual void   BeginFrame() {}

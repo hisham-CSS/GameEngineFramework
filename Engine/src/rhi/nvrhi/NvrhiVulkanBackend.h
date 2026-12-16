@@ -54,10 +54,15 @@ namespace MyCoreEngine {
         bool BuildTopLevelAS(RHIAccelStructHandle tlas,
                              const std::vector<RHIRayTracingInstance>& instances) override;
         bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) override;
+        bool DispatchCompute(const RHIComputeDispatchDesc& desc) override;
         bool ReadbackTextureRGBA8(RHITextureHandle tex,
                                   uint32_t width,
                                   uint32_t height,
                                   std::vector<uint8_t>& outRGBA) override;
+        bool ExportTextureSharedHandle(RHITextureHandle tex,
+                                       uint64_t& outHandle,
+                                       uint64_t& outAllocationBytes) const override;
+        void WaitIdle() override;
 
         void        EndFrame() override;
         float       LastGpuFrameMs() const override;
