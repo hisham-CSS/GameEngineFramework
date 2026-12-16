@@ -114,7 +114,7 @@ private:
     void initRhiProbe_(const std::string& preferredBackend);
     void startCSharpBuild_();
     void pollCSharpBuild_(MyCoreEngine::Scene& scene);
-    void createCSharpBehaviour_(const std::string& className);
+    void createCSharpBehaviour_(const std::string& className, bool openAfterCreate = true);
     // Shadow rebuilds must hit BOTH renderers — the Game view keeps its own
     // CSM state and would otherwise hold stale baked shadows.
     void forceAllCSMUpdate_() {
@@ -530,4 +530,5 @@ private:
     std::mutex        csBuildMutex_;
     std::string       csBuildOutput_;
     char              newCSharpNameBuf_[64] = "NewBehaviour";
+    std::filesystem::path lastCreatedCSharpFile_;
 };

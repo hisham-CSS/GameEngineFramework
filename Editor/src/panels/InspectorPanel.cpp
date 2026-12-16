@@ -1,5 +1,6 @@
 #pragma once
 #include "InspectorPanel.h"
+#include "../OsShell.h"
 #include "../UndoHistory.h"
 #include "imgui.h"
 #include "imgui_stdlib.h"
@@ -590,7 +591,28 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 trackItem("Change script file");
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Path relative to the project's Scripts folder,\n"
-                                      "e.g. spinner.lua");
+                                      "e.g. spinner.lua or SpinnerBehaviour.csscript");
+                }
+                if (!sc->path.empty()) {
+                    auto resolveScript = [&]() {
+                        std::filesystem::path scriptFull = std::filesystem::path("Exported/Scripts") / sc->path;
+                        std::error_code ec;
+                        if (!std::filesystem::exists(scriptFull, ec)) {
+                            scriptFull = std::filesystem::path(sc->path);
+                        }
+#ifdef CSE_BUILD_SOURCE_DIR
+                        return editor::ResolveScriptSourcePath(scriptFull, CSE_BUILD_SOURCE_DIR);
+#else
+                        return editor::ResolveScriptSourcePath(scriptFull);
+#endif
+                    };
+                    if (ImGui::SmallButton("Open in Code Editor")) {
+                        editor::OpenInExternalEditor(resolveScript());
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Show in Explorer")) {
+                        editor::RevealInFileExplorer(resolveScript());
+                    }
                 }
 
                 bool on = sc->enabled;

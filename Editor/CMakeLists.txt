@@ -17,6 +17,8 @@ add_executable(Editor
     src/EditorTitleBar.h
     src/Subprocess.cpp
     src/Subprocess.h
+    src/OsShell.cpp
+    src/OsShell.h
     src/ImGuiInputMap.h
     src/UndoHistory.cpp
     src/UndoHistory.h

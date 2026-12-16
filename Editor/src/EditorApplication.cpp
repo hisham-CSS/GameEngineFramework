@@ -1,4 +1,4 @@
-﻿#include <glad/glad.h> // raw GL for the Game view's framebuffer restore
+#include <glad/glad.h> // raw GL for the Game view's framebuffer restore
 
 #include "EditorApplication.h"
 
@@ -6,6 +6,7 @@
 #include "EditorImGuiLayer.h"
 #include "EditorTitleBar.h"         // borderless window + custom title-bar caption
 #include "ImGuiInputMap.h"
+#include "OsShell.h"
 #include "panels/SceneHierarchyPanel.h"
 #include "panels/InspectorPanel.h"
 
@@ -99,6 +100,14 @@ void EditorApplication::Run() {
         // raw main-window mouse-look can't see panels on other monitors.
         installInput(std::make_unique<ImGuiInputMap>());
         setInternalCameraInput(false);
+
+        // Default Editor to uncapped FPS (VSync off) so developers can measure
+        // real frame budgets (200+ FPS target) immediately; toggle VSync live
+        // from the Profiler header or Settings -> Rendering.
+        setVSync(false);
+#ifdef CSE_BUILD_SOURCE_DIR
+        assetBrowser_.SetSourceRoot(CSE_BUILD_SOURCE_DIR);
+#endif
 
         // scene renders offscreen; the Scene panel displays (and resizes) it
         sceneTarget_.Create(1280, 720);
@@ -420,10 +429,19 @@ void EditorApplication::Run() {
                         ImGui::InputText("##newcs", newCSharpNameBuf_, sizeof(newCSharpNameBuf_));
                         ImGui::SameLine();
                         if (ImGui::Button("Create C# Behaviour")) {
-                            createCSharpBehaviour_(newCSharpNameBuf_);
+                            createCSharpBehaviour_(newCSharpNameBuf_, true);
                         }
                         if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Generates a [ScriptComponent] EntityBehaviour .cs file and Exported/Scripts/<Name>.csscript descriptor.");
+                            ImGui::SetTooltip("Generates a [ScriptComponent] EntityBehaviour .cs file + .csscript descriptor and opens it in your code editor.");
+                        }
+                        if (!lastCreatedCSharpFile_.empty()) {
+                            if (ImGui::SmallButton("Open Last .cs")) {
+                                editor::OpenInExternalEditor(lastCreatedCSharpFile_);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Show in Explorer")) {
+                                editor::RevealInFileExplorer(lastCreatedCSharpFile_);
+                            }
                         }
                     }
 
@@ -547,6 +565,9 @@ void EditorApplication::Run() {
                     assignModelToEntity_(scene, aba.assignModel, selected_);
                 }
                 if (aba.validateRequested && !validateRunning_) startValidate_();
+                if (!aba.createCSharpScript.empty()) {
+                    createCSharpBehaviour_(aba.createCSharpScript, true);
+                }
                 // hand the INSPECTOR to the asset view; the entity selection
                 // itself survives — "Assign to Selected Entity" depends on it
                 if (aba.assetClicked) inspectorShowsAsset_ = true;
@@ -690,8 +711,12 @@ void EditorApplication::Run() {
             profiler_.PushSample(fs);
         }
         if (panels_.profiler) {
-            profiler_.Draw(rhiProbe_.get(), nullptr, &panels_.profiler);
+            bool vs = vsyncEnabled();
+            profiler_.Draw(rhiProbe_.get(), nullptr, &panels_.profiler, &vs);
+            if (vs != vsyncEnabled()) setVSync(vs);
         }
+        // Skip the redundant OpenGL Scene pass whenever Vulkan RT owns the Scene viewport.
+        SetSkipDefaultSceneRender(vulkanRtViewport_ && vkRtRenderer_.IsInitialized());
         if (panels_.materialEditor) {
             materialEditor_.Draw(scene.registry, selected_, &panels_.materialEditor);
         }
@@ -3096,7 +3121,7 @@ void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
     }
 }
 
-void EditorApplication::createCSharpBehaviour_(const std::string& rawName)
+void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool openAfterCreate)
 {
     // Strict C# identifier validation (prevents invalid code & path traversal)
     if (rawName.empty() || !(std::isalpha(static_cast<unsigned char>(rawName[0])) || rawName[0] == '_')) {
@@ -3122,7 +3147,9 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName)
     const std::filesystem::path descFile = descDir / (rawName + ".csscript");
 
     if (std::filesystem::exists(csFile)) {
+        lastCreatedCSharpFile_ = csFile;
         engineV2Status_ = "C# script already exists: " + csFile.filename().string();
+        if (openAfterCreate) editor::OpenInExternalEditor(csFile);
         return;
     }
 
@@ -3164,6 +3191,12 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName)
         }
     }
 
+    lastCreatedCSharpFile_ = csFile;
+    assetBrowser_.RefreshScriptTree();
+    assetIndex_.forceRescan();
+    if (openAfterCreate) {
+        editor::OpenInExternalEditor(csFile);
+    }
     engineV2Status_ = "Created " + csFile.filename().string() + " + " + descFile.string() +
                       " (click Rebuild C# Scripts)";
     CSE_LOG_INFO("Editor", engineV2Status_);
