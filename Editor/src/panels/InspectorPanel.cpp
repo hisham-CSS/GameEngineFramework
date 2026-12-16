@@ -503,14 +503,34 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                                         editing = nullptr;
                                     }
                                 }
-                                ImGui::SeparatorText("Textures");
+                                ImGui::SeparatorText("Textures (OpenGL + Vulkan RT)");
                                 const MyCoreEngine::Material* src = editing ? editing : shared.get();
-                                ImGui::Text("Albedo:    %s", src->hasAlbedo() ? "yes" : "no");
-                                ImGui::Text("Normal:    %s", src->hasNormal() ? "yes" : "no");
-                                ImGui::Text("Metallic:  %s", src->hasMetallic() ? "yes" : "no");
-                                ImGui::Text("Roughness: %s", src->hasRoughness() ? "yes" : "no");
-                                ImGui::Text("AO:        %s", src->hasAO() ? "yes" : "no");
-                                ImGui::Text("Emissive:  %s", src->hasEmissive() ? "yes" : "no");
+                                auto texSummary = [](bool hasGl, const std::string& p) -> std::string {
+                                    if (!p.empty()) return std::filesystem::path(p).filename().string();
+                                    return hasGl ? "(embedded)" : "(none)";
+                                };
+                                if (editing) {
+                                    auto editTexPath = [&](const char* label, std::string& pathField, const char* undoLbl) {
+                                        char tbuf[260];
+                                        std::snprintf(tbuf, sizeof(tbuf), "%s", pathField.c_str());
+                                        if (ImGui::InputText(label, tbuf, sizeof(tbuf))) {
+                                            pathField = tbuf;
+                                        }
+                                        trackItem(undoLbl);
+                                    };
+                                    editTexPath("Albedo Map",    editing->albedoPath,    "Change albedo map");
+                                    editTexPath("Normal Map",    editing->normalPath,    "Change normal map");
+                                    editTexPath("Roughness Map", editing->roughnessPath, "Change roughness map");
+                                    editTexPath("Metallic Map",  editing->metallicPath,  "Change metallic map");
+                                    editTexPath("AO Map",        editing->aoPath,        "Change AO map");
+                                } else {
+                                    ImGui::Text("Albedo:    %s", texSummary(src->hasAlbedo(), src->albedoPath).c_str());
+                                    ImGui::Text("Normal:    %s", texSummary(src->hasNormal(), src->normalPath).c_str());
+                                    ImGui::Text("Metallic:  %s", texSummary(src->hasMetallic(), src->metallicPath).c_str());
+                                    ImGui::Text("Roughness: %s", texSummary(src->hasRoughness(), src->roughnessPath).c_str());
+                                    ImGui::Text("AO:        %s", texSummary(src->hasAO(), src->aoPath).c_str());
+                                    ImGui::Text("Emissive:  %s", texSummary(src->hasEmissive(), src->emissivePath).c_str());
+                                }
                                 ImGui::TreePop();
                             }
                             ImGui::PopID();
@@ -572,7 +592,7 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                     ImGui::TextDisabled("Aims down the entity's -Z axis.");
                 }
 
-                ImGui::TextDisabled("Unshadowed. The sun (Settings > Sun) casts shadows.");
+                ImGui::TextDisabled("Vulkan RT: hardware ray-traced shadows; OpenGL: unshadowed.");
             }
             if (!keep) {
                 undo.record(reg, selected, "Remove light",

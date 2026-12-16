@@ -1,12 +1,13 @@
-// Cat Splat Engine v2 — RE9-Grade Vulkan 1.3 Hardware Ray-Traced PBR + HDR IBL Shader.
-// Pass 1 (Linear HDR Radiance + Geometric G-Buffer):
+// Cat Splat Engine v2 — Unified RE9-Grade Vulkan 1.3 Hardware Ray-Traced Shader.
+// Pass 1 (Linear HDR Radiance + Geometric G-Buffer) with full cross-renderer parity:
+//  - Per-submesh MaterialOverrides (Base Color, Emissive, Metallic, Roughness, AO)
 //  - Smooth vertex normals + Gram-Schmidt TBN tangent-space normal mapping
 //  - Full PBR texture atlases: Albedo (sRGB), Normal (linear), ORM (AO/Roughness/Metallic)
-//  - HDR equirectangular IBL skybox + diffuse/specular environment lighting
-//  - Soft area-light sun shadows + dynamic Point & Spot lights with hardware RayQuery shadows
-//  - Ray-traced ambient occlusion (RTAO) + GGX glossy 2nd-bounce hardware reflections
-//  - Outputs linear HDR radiance (gOutHDR, RGBA16F) and normal+depth (gOutGBuf, RGBA16F)
-//    for Pass 2 (rt_temporal_denoise.slang).
+//  - Per-material ShadingModel: PBR (Cook-Torrance GGX) AND Toon (cel bands/spec/rim)
+//  - Per-material AlphaMode: Opaque, Mask (alphaCutoff), Blend (ray-traced translucency)
+//  - Per-entity Casts Shadows (NoShadow via TLAS instanceMask 0x01 vs 0xFF)
+//  - Scene Environment parity: HDR equirectangular IBL skybox OR Procedural sky colors + Draw Skybox
+//  - Soft area-light sun shadows + dynamic Point & Spot lights + RTAO + glossy reflections
 
 struct SceneRayParams
 {
@@ -20,6 +21,9 @@ struct SceneRayParams
     float4 cameraUp;      // xyz = up,            w = skyIntensity
     float4 sunDir;        // xyz = to-sun dir,    w = sunIntensity
     float4 sunColor;      // xyz = linear sun RGB,w = timeSeconds
+    float4 envZenith;     // xyz = proc zenith,   w = drawSkybox (1/0)
+    float4 envHorizon;    // xyz = proc horizon,  w = envSunIntensity
+    float4 envGround;     // xyz = proc ground,   w = 0
 };
 
 struct RTInstanceInfo
@@ -27,12 +31,14 @@ struct RTInstanceInfo
     uint   vertexOffset;
     float  metallic;
     float  roughness;
-    uint   flags;         // bit0=hasNormalMap, bit1=hasRoughnessMap, bit2=hasMetallicMap, bit3=hasAoMap
+    uint   flags;         // bit0=normalMap, bit1=roughMap, bit2=metalMap, bit3=aoMap,
+                          // bit4=isToon, bit5=alphaMask, bit6=alphaBlend
     float4 baseColor;     // rgb = linear baseColor, a = scalar AO
     float4 albedoRect;    // xy = tile UV origin, zw = tile UV size
     float4 normalRect;    // xy = tile UV origin, zw = tile UV size
     float4 ormRect;       // xy = tile UV origin, zw = tile UV size
-    float4 emissive;      // rgb = linear emissive, a = 0
+    float4 emissive;      // rgb = linear emissive, a = opacity (Blend) or alphaCutoff (Mask)
+    float4 toonParams;    // x = bands, y = specStrength, z = specSize, w = rimStrength
 };
 
 struct RTVertexAttr
@@ -65,7 +71,6 @@ struct RTLight
 
 static const float kPi = 3.14159265;
 
-// Fast PCG hash for stratified temporal jitter (soft sun, RTAO, rough reflections)
 uint pcgHash(uint v)
 {
     uint state = v * 747796405u + 2891336453u;
@@ -115,16 +120,15 @@ float3 sampleSky(float3 dir, uint featureFlags, float skyScale)
         float u = atan2(d.z, d.x) / (2.0 * kPi) + 0.5;
         float v = acos(clamp(d.y, -1.0, 1.0)) / kPi;
         float3 hdr = gEnvMap.SampleLevel(gSampler, float2(u, v), 0.0).rgb;
-        // Clamp extreme HDR sun fireflies for clean temporal stability
         return min(hdr, float3(16.0, 16.0, 16.0)) * max(skyScale, 0.05);
     }
-    float3 horizon = float3(0.68, 0.75, 0.86);
-    float3 zenith  = float3(0.18, 0.36, 0.68);
-    float3 ground  = float3(0.18, 0.19, 0.22);
+    float3 horizon = gParams.envHorizon.xyz;
+    float3 zenith  = gParams.envZenith.xyz;
+    float3 ground  = gParams.envGround.xyz;
     float3 sky = (dir.y >= 0.0) ? lerp(horizon, zenith, pow(saturate(dir.y), 0.65))
                                 : lerp(horizon, ground, saturate(-dir.y * 2.5));
     float sunAmt = pow(saturate(dot(dir, normalize(gParams.sunDir.xyz))), 96.0);
-    return (sky + gParams.sunColor.xyz * sunAmt * 1.8) * max(skyScale, 0.05);
+    return (sky + gParams.sunColor.xyz * sunAmt * max(gParams.envHorizon.w, 0.5)) * max(skyScale, 0.05);
 }
 
 void fetchSurfaceAttr(uint instId, uint primIdx, float2 bary, float3x4 o2w, float3 rayDir,
@@ -156,7 +160,6 @@ void fetchSurfaceAttr(uint instId, uint primIdx, float2 bary, float3x4 o2w, floa
         dot(o2w[0].xyz, tObj),
         dot(o2w[1].xyz, tObj),
         dot(o2w[2].xyz, tObj));
-    // Gram-Schmidt orthogonalize tangent against world normal
     tWorld = tWorld - nWorld * dot(nWorld, tWorld);
     float tw2 = dot(tWorld, tWorld);
     if (tw2 < 1e-6)
@@ -177,13 +180,13 @@ void fetchSurfaceAttr(uint instId, uint primIdx, float2 bary, float3x4 o2w, floa
         a0.tangentAndV.w * w0 + a1.tangentAndV.w * bary.x + a2.tangentAndV.w * bary.y);
 }
 
-float3 sampleAlbedo(RTInstanceInfo info, float2 uv)
+float4 sampleAlbedoRGBA(RTInstanceInfo info, float2 uv)
 {
     float2 wrapped = frac(uv);
     float2 atlasUV = info.albedoRect.xy + wrapped * info.albedoRect.zw;
-    float3 texSRGB = gAlbedoAtlas.SampleLevel(gSampler, atlasUV, 0.0).rgb;
-    float3 texLin  = pow(max(texSRGB, 0.0001), 2.2);
-    return texLin * info.baseColor.xyz;
+    float4 texRGBA = gAlbedoAtlas.SampleLevel(gSampler, atlasUV, 0.0);
+    float3 texLin  = pow(max(texRGBA.rgb, 0.0001), 2.2);
+    return float4(texLin * info.baseColor.xyz, texRGBA.a);
 }
 
 float3 applyNormalMap(RTInstanceInfo info, float2 uv, float3 geomN, float3 worldT, float bitangentSign)
@@ -193,8 +196,7 @@ float3 applyNormalMap(RTInstanceInfo info, float2 uv, float3 geomN, float3 world
     float2 atlasUV = info.normalRect.xy + wrapped * info.normalRect.zw;
     float3 nTex = gNormalAtlas.SampleLevel(gSampler, atlasUV, 0.0).xyz * 2.0 - 1.0;
     float3 B = cross(geomN, worldT) * bitangentSign;
-    float3 mapped = normalize(worldT * nTex.x + B * nTex.y + geomN * max(nTex.z, 0.05));
-    return mapped;
+    return normalize(worldT * nTex.x + B * nTex.y + geomN * max(nTex.z, 0.05));
 }
 
 void sampleMaterialORM(RTInstanceInfo info, float2 uv, out float outAO, out float outRough, out float outMetal)
@@ -210,10 +212,11 @@ void sampleMaterialORM(RTInstanceInfo info, float2 uv, out float outAO, out floa
         float3 orm = gOrmAtlas.SampleLevel(gSampler, atlasUV, 0.0).rgb;
         if ((info.flags & 8u) != 0u) outAO    *= orm.r;
         if ((info.flags & 2u) != 0u) outRough  = clamp(orm.g * max(info.roughness, 0.045), 0.045, 1.0);
-        if ((info.flags & 4u) != 0u) outMetal  = saturate(orm.b * max(info.metallic, 1.0));
+        if ((info.flags & 4u) != 0u) outMetal  = saturate(orm.b * info.metallic);
     }
 }
 
+// Shadow rays use mask 0x02 so entities with Casts Shadows OFF (NoShadow -> mask 0x01) don't occlude!
 bool traceShadowSegment(float3 origin, float3 dir, float maxDist)
 {
     RayDesc shadowRay;
@@ -223,7 +226,7 @@ bool traceShadowSegment(float3 origin, float3 dir, float maxDist)
     shadowRay.TMax      = maxDist;
 
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
-    sq.TraceRayInline(gScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, shadowRay);
+    sq.TraceRayInline(gScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02, shadowRay);
     while (sq.Proceed()) {}
     return (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 }
@@ -258,6 +261,24 @@ float3 evalDirectPBR(float3 albedo, float metallic, float roughness,
     return (kD * albedo / kPi + spec) * radiance * ndotl;
 }
 
+// Cel / Toon direct lighting matching OpenGL ShadingModel::Toon
+float3 evalDirectToon(float3 albedo, float4 toonParams,
+                      float3 N, float3 V, float3 L, float3 radiance)
+{
+    float ndotl = saturate(dot(N, L));
+    if (ndotl <= 0.0) return float3(0.0, 0.0, 0.0);
+
+    float bands = max(toonParams.x, 2.0);
+    float banded = floor(ndotl * bands + 0.5) / bands;
+
+    float3 H = normalize(L + V);
+    float ndoth = saturate(dot(N, H));
+    float specThresh = lerp(0.985, 0.72, saturate(toonParams.z));
+    float specStep = smoothstep(specThresh - 0.015, specThresh + 0.015, ndoth) * saturate(toonParams.y);
+
+    return (albedo * banded / kPi + float3(specStep, specStep, specStep)) * radiance;
+}
+
 float3 evalIBLAmbient(float3 albedo, float metallic, float roughness, float ao,
                       float3 N, float3 V, uint featureFlags, float iblIntensity)
 {
@@ -266,7 +287,6 @@ float3 evalIBLAmbient(float3 albedo, float metallic, float roughness, float ao,
     float3 F = F0 + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), F0) - F0) * pow(1.0 - ndotv, 5.0);
     float3 kD = (1.0 - F) * (1.0 - metallic);
 
-    // Diffuse irradiance approximation from HDR environment map or hemisphere sky
     float3 diffEnv = 0.55 * sampleSky(N, featureFlags, 1.0) +
                      0.30 * sampleSky(normalize(N + float3(0.0, 0.6, 0.0)), featureFlags, 1.0) +
                      0.15 * sampleSky(float3(0.0, 1.0, 0.0), featureFlags, 1.0);
@@ -278,6 +298,27 @@ float3 evalIBLAmbient(float3 albedo, float metallic, float roughness, float ao,
            ao * max(iblIntensity, 0.05);
 }
 
+float3 shadeSurfaceSimple(uint instId, uint primIdx, float2 bary, float3x4 o2w, float3 rayDir,
+                          float3 sunDir, float3 sunRad, uint featureFlags, float iblIntensity)
+{
+    RTInstanceInfo info = gInstances[instId];
+    float3 geomN, worldT;
+    float  sign;
+    float2 uv;
+    fetchSurfaceAttr(instId, primIdx, bary, o2w, rayDir, geomN, worldT, sign, uv);
+    float3 N = applyNormalMap(info, uv, geomN, worldT, sign);
+    float3 albedo = sampleAlbedoRGBA(info, uv).rgb;
+    float  ao, rough, metal;
+    sampleMaterialORM(info, uv, ao, rough, metal);
+    float3 V = -rayDir;
+    bool isToon = (info.flags & 16u) != 0u;
+    float3 direct = isToon
+        ? evalDirectToon(albedo, info.toonParams, N, V, sunDir, sunRad)
+        : evalDirectPBR(albedo, metal, rough, N, V, sunDir, sunRad);
+    return evalIBLAmbient(albedo, metal, rough, ao, N, V, featureFlags, iblIntensity) +
+           direct + info.emissive.xyz;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void CSMain(uint3 dtid : SV_DispatchThreadID)
@@ -285,12 +326,12 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     if (dtid.x >= gParams.width || dtid.y >= gParams.height)
         return;
 
-    uint featureFlags = uint(gParams.cameraForward.w + 0.5);
+    uint  featureFlags = uint(gParams.cameraForward.w + 0.5);
     float fovTan       = gParams.cameraPos.w;
     float iblIntensity = gParams.cameraRight.w;
     float skyIntensity = gParams.cameraUp.w;
+    bool  drawSkybox   = (gParams.envZenith.w > 0.5);
 
-    // Per-pixel, per-frame deterministic PRNG for soft shadows, RTAO, and glossy scatter
     uint seed = pcgHash(dtid.x * 1973u + dtid.y * 9277u + gParams.frameIndex * 26699u + 17u);
 
     float2 uv  = (float2(dtid.xy) + 0.5) / float2(gParams.width, gParams.height);
@@ -308,42 +349,68 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     primaryRay.TMin      = 0.01;
     primaryRay.TMax      = 1000.0;
 
-    RayQuery<RAY_FLAG_NONE> pq;
-    pq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, primaryRay);
-    while (pq.Proceed()) {}
+    // Trace primary ray (supports up to 2 alpha-mask cutout skips)
+    bool   hitFound = false;
+    float  tHit     = 0.0;
+    uint   instId   = 0u;
+    uint   primIdx  = 0u;
+    float2 bary     = float2(0.0, 0.0);
+    float3x4 o2w;
+    float3 geomN = float3(0.0, 1.0, 0.0), worldT = float3(1.0, 0.0, 0.0);
+    float  bitangentSign = 1.0;
+    float2 surfUV = float2(0.0, 0.0);
+    float4 albedoRGBA = float4(1.0, 1.0, 1.0, 1.0);
+    RTInstanceInfo info;
+
+    for (uint attempt = 0u; attempt < 3u; ++attempt)
+    {
+        RayQuery<RAY_FLAG_NONE> pq;
+        pq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, primaryRay);
+        while (pq.Proceed()) {}
+
+        if (pq.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+
+        tHit    = pq.CommittedRayT();
+        instId  = pq.CommittedInstanceID();
+        primIdx = pq.CommittedPrimitiveIndex();
+        bary    = pq.CommittedTriangleBarycentrics();
+        o2w     = pq.CommittedObjectToWorld3x4();
+        info    = gInstances[instId];
+        fetchSurfaceAttr(instId, primIdx, bary, o2w, rayDir, geomN, worldT, bitangentSign, surfUV);
+        albedoRGBA = sampleAlbedoRGBA(info, surfUV);
+
+        // Alpha Mask cutout: skip hit if alpha < alphaCutoff
+        if ((info.flags & 32u) != 0u && albedoRGBA.a < info.emissive.w)
+        {
+            primaryRay.Origin = primaryRay.Origin + rayDir * (tHit + 0.02);
+            primaryRay.TMin   = 0.005;
+            continue;
+        }
+        hitFound = true;
+        break;
+    }
 
     float3 finalHDR;
-    float4 gbuf = float4(0.0, 0.0, 0.0, 0.0); // w == 0 marks sky
+    float4 gbuf = float4(0.0, 0.0, 0.0, 0.0);
 
-    if (pq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    if (hitFound)
     {
-        float    tHit    = pq.CommittedRayT();
-        float3   hitPos  = primaryRay.Origin + primaryRay.Direction * tHit;
-        uint     instId  = pq.CommittedInstanceID();
-        uint     primIdx = pq.CommittedPrimitiveIndex();
-        float2   bary    = pq.CommittedTriangleBarycentrics();
-        float3x4 o2w     = pq.CommittedObjectToWorld3x4();
-
-        RTInstanceInfo info = gInstances[instId];
-        float3 geomN, worldT;
-        float  bitangentSign;
-        float2 surfUV;
-        fetchSurfaceAttr(instId, primIdx, bary, o2w, rayDir, geomN, worldT, bitangentSign, surfUV);
+        float3 hitPos = primaryRay.Origin + rayDir * tHit;
+        float  totalDist = length(hitPos - gParams.cameraPos.xyz);
 
         float3 N = applyNormalMap(info, surfUV, geomN, worldT, bitangentSign);
-        float3 albedo = sampleAlbedo(info, surfUV);
+        float3 albedo = albedoRGBA.rgb;
         float  matAO, roughness, metallic;
         sampleMaterialORM(info, surfUV, matAO, roughness, metallic);
+        bool   isToon = (info.flags & 16u) != 0u;
 
         float3 V = -rayDir;
         float3 sunDir = normalize(gParams.sunDir.xyz);
         float3 sunRad = gParams.sunColor.xyz * max(gParams.sunDir.w, 1.0);
         float3 shadowOrig = hitPos + geomN * 0.025;
 
-        // Hardware Ray-Traced Ambient Occlusion (1 cosine-weighted hemisphere ray per frame,
-        // temporally accumulated by Pass 2 for ultra-clean contact shadows!)
         float rtao = 1.0;
-        if ((featureFlags & 2u) != 0u)
+        if ((featureFlags & 2u) != 0u && !isToon)
         {
             float3 aoDir = sampleCosineHemisphere(N, rand01(seed), rand01(seed));
             if (traceShadowSegment(shadowOrig, aoDir, 2.2))
@@ -364,7 +431,17 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         }
         if (!traceShadowSegment(shadowOrig, sunSampleDir, 500.0))
         {
-            accum += evalDirectPBR(albedo, metallic, roughness, N, V, sunDir, sunRad);
+            accum += isToon
+                ? evalDirectToon(albedo, info.toonParams, N, V, sunDir, sunRad)
+                : evalDirectPBR(albedo, metallic, roughness, N, V, sunDir, sunRad);
+        }
+
+        // Toon Fresnel rim light
+        if (isToon && info.toonParams.w > 0.001)
+        {
+            float rim = pow(1.0 - saturate(dot(V, N)), 3.0);
+            float rimMask = smoothstep(0.45, 0.55, rim);
+            accum += gParams.sunColor.xyz * rimMask * info.toonParams.w * 0.85;
         }
 
         // Dynamic Point & Spot lights with per-light hardware ray-traced shadows
@@ -394,15 +471,17 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             if (!traceShadowSegment(shadowOrig, L, max(dist - 0.03, 0.02)))
             {
                 float3 rad = lt.colorAndInt.xyz * lt.colorAndInt.w * atten;
-                accum += evalDirectPBR(albedo, metallic, roughness, N, V, L, rad);
+                accum += isToon
+                    ? evalDirectToon(albedo, info.toonParams, N, V, L, rad)
+                    : evalDirectPBR(albedo, metallic, roughness, N, V, L, rad);
             }
         }
 
         finalHDR = accum;
 
-        // 2nd-bounce hardware reflection with roughness-driven cone scatter
+        // 2nd-bounce hardware reflection for glossy/metallic PBR surfaces
         float reflStrength = saturate((1.0 - roughness) * 0.65 + metallic * 0.55);
-        if ((featureFlags & 1u) != 0u && reflStrength > 0.12)
+        if (!isToon && (featureFlags & 1u) != 0u && reflStrength > 0.12)
         {
             float3 idealRefl = reflect(rayDir, N);
             float3 reflDir = ((featureFlags & 4u) != 0u)
@@ -420,43 +499,50 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             rq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, reflRay);
             while (rq.Proceed()) {}
 
-            float3 reflCol;
-            if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-            {
-                uint rInst = rq.CommittedInstanceID();
-                uint rPrim = rq.CommittedPrimitiveIndex();
-                float3 rGeomN, rWorldT;
-                float  rSign;
-                float2 rUV;
-                fetchSurfaceAttr(rInst, rPrim, rq.CommittedTriangleBarycentrics(),
-                                 rq.CommittedObjectToWorld3x4(), reflDir, rGeomN, rWorldT, rSign, rUV);
-                RTInstanceInfo rInfo = gInstances[rInst];
-                float3 rN = applyNormalMap(rInfo, rUV, rGeomN, rWorldT, rSign);
-                float3 rAlb = sampleAlbedo(rInfo, rUV);
-                float  rAO, rRough, rMetal;
-                sampleMaterialORM(rInfo, rUV, rAO, rRough, rMetal);
-                reflCol = evalIBLAmbient(rAlb, rMetal, rRough, rAO, rN, -reflDir, featureFlags, iblIntensity) +
-                          evalDirectPBR(rAlb, rMetal, rRough, rN, -reflDir, sunDir, sunRad) +
-                          rInfo.emissive.xyz;
-            }
-            else
-            {
-                reflCol = sampleSky(reflDir, featureFlags, skyIntensity);
-            }
+            float3 reflCol = (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                ? shadeSurfaceSimple(rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                     rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(),
+                                     reflDir, sunDir, sunRad, featureFlags, iblIntensity)
+                : (drawSkybox ? sampleSky(reflDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05));
+
             float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
             float3 fresnel = F0 + (1.0 - F0) * pow(1.0 - saturate(dot(V, N)), 5.0);
-            float3 blendW = saturate(fresnel * reflStrength);
-            finalHDR = lerp(finalHDR, reflCol, blendW);
+            finalHDR = lerp(finalHDR, reflCol, saturate(fresnel * reflStrength));
         }
 
-        // Subtle atmospheric perspective matching the HDR sky
-        float fog = 1.0 - exp(-tHit * 0.0018);
-        finalHDR = lerp(finalHDR, sampleSky(rayDir, featureFlags, skyIntensity), saturate(fog * 0.35));
-        gbuf = float4(N, tHit);
+        // Alpha Blend (ray-traced translucency / glass)
+        if ((info.flags & 64u) != 0u)
+        {
+            float alpha = saturate(info.emissive.w * albedoRGBA.a);
+            if (alpha < 0.995)
+            {
+                RayDesc transRay;
+                transRay.Origin    = hitPos + rayDir * 0.025;
+                transRay.Direction = rayDir;
+                transRay.TMin      = 0.005;
+                transRay.TMax      = 1000.0;
+
+                RayQuery<RAY_FLAG_NONE> tq;
+                tq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, transRay);
+                while (tq.Proceed()) {}
+
+                float3 behindCol = (tq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                    ? shadeSurfaceSimple(tq.CommittedInstanceID(), tq.CommittedPrimitiveIndex(),
+                                         tq.CommittedTriangleBarycentrics(), tq.CommittedObjectToWorld3x4(),
+                                         rayDir, sunDir, sunRad, featureFlags, iblIntensity)
+                    : (drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05));
+                finalHDR = lerp(behindCol, finalHDR, alpha);
+            }
+        }
+
+        float fog = 1.0 - exp(-totalDist * 0.0018);
+        float3 fogCol = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05);
+        finalHDR = lerp(finalHDR, fogCol, saturate(fog * 0.35));
+        gbuf = float4(N, totalDist);
     }
     else
     {
-        finalHDR = sampleSky(rayDir, featureFlags, skyIntensity);
+        finalHDR = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05);
         gbuf = float4(0.0, 0.0, 0.0, 0.0);
     }
 

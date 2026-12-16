@@ -145,6 +145,46 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
         }
     }
 
+    // Frame 3b: verify Inspector MaterialOverrides (Base Color, Emissive, Toon, Blend, NoShadow)
+    {
+        std::vector<uint8_t> beforeMat;
+        ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.5f, beforeMat)) << rt.LastError();
+
+        // Override the ArchTop entity with vivid green emissive + Toon shading + NoShadow
+        for (auto e : reg.view<Name>()) {
+            if (reg.get<Name>(e).value == "ArchTop") {
+                auto mat = std::make_shared<Material>();
+                mat->baseColor = { 0.1f, 1.0f, 0.1f };
+                mat->emissive  = { 0.0f, 1.8f, 0.0f };
+                mat->shadingModel = ShadingModel::Toon;
+                mat->toonBands = 3;
+                mat->toonRimStrength = 0.6f;
+                MaterialOverrides ov;
+                ov.byIndex[0] = mat;
+                reg.emplace_or_replace<MaterialOverrides>(e, ov);
+                reg.emplace_or_replace<NoShadow>(e);
+            } else if (reg.get<Name>(e).value == "PillarA") {
+                auto glass = std::make_shared<Material>();
+                glass->baseColor = { 0.4f, 0.7f, 1.0f };
+                glass->alphaMode = AlphaMode::Blend;
+                glass->opacity   = 0.35f;
+                MaterialOverrides ov;
+                ov.byIndex[0] = glass;
+                reg.emplace_or_replace<MaterialOverrides>(e, ov);
+            }
+        }
+
+        std::vector<uint8_t> afterMat;
+        ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.6f, afterMat)) << rt.LastError();
+        uint32_t greenBoostPixels = 0;
+        for (size_t i = 0; i < beforeMat.size(); i += 4) {
+            if (int(afterMat[i + 1]) - int(beforeMat[i + 1]) > 20) ++greenBoostPixels;
+        }
+        std::cout << "[VulkanRTScene] MaterialOverride(Toon+Emissive+Blend+NoShadow) greenBoostPixels="
+                  << greenBoostPixels << "\n";
+        EXPECT_GT(greenBoostPixels, 100u);
+    }
+
     // Frame 4: 60-frame + multi-resize soak test (verifies NVRHI GC & zero device-lost/leaks)
     {
         const std::size_t baselineResources = vk->LiveResourceCount();

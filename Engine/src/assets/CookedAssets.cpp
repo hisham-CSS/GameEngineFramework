@@ -172,6 +172,12 @@ namespace MyCoreEngine {
         dst.toonSpecStrength = toonSpecStrength;
         dst.toonSpecSize     = toonSpecSize;
         dst.toonRimStrength  = toonRimStrength;
+        if (!albedoMap.empty())    dst.albedoPath    = albedoMap;
+        if (!normalMap.empty())    dst.normalPath    = normalMap;
+        if (!metallicMap.empty())  dst.metallicPath  = metallicMap;
+        if (!roughnessMap.empty()) dst.roughnessPath = roughnessMap;
+        if (!aoMap.empty())        dst.aoPath        = aoMap;
+        if (!emissiveMap.empty())  dst.emissivePath  = emissiveMap;
     }
 
     MaterialAsset MaterialAsset::FromMaterial(const Material& src, const std::string& name) {
@@ -191,6 +197,12 @@ namespace MyCoreEngine {
         m.toonSpecStrength = src.toonSpecStrength;
         m.toonSpecSize     = src.toonSpecSize;
         m.toonRimStrength  = src.toonRimStrength;
+        m.albedoMap        = src.albedoPath;
+        m.normalMap        = src.normalPath;
+        m.metallicMap      = src.metallicPath;
+        m.roughnessMap     = src.roughnessPath;
+        m.aoMap            = src.aoPath;
+        m.emissiveMap      = src.emissivePath;
         return m;
     }
 

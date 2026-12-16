@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <unordered_map>
 
 namespace MyCoreEngine {
@@ -37,6 +38,9 @@ namespace MyCoreEngine {
             float    cameraUp[4];      // xyz = up,      w = skyIntensity
             float    sunDir[4];        // xyz = toSun,   w = sunIntensity
             float    sunColor[4];      // xyz = color,   w = timeSeconds
+            float    envZenith[4];     // xyz = zenith,  w = drawSkybox (1/0)
+            float    envHorizon[4];    // xyz = horizon, w = envSunIntensity
+            float    envGround[4];     // xyz = ground,  w = 0
         };
 
         struct alignas(16) DenoiseParamsUBO {
@@ -58,12 +62,14 @@ namespace MyCoreEngine {
             uint32_t vertexOffset;
             float    metallic;
             float    roughness;
-            uint32_t flags;            // bit0=normalMap, bit1=roughMap, bit2=metalMap, bit3=aoMap
+            uint32_t flags;            // bit0=normalMap, bit1=roughMap, bit2=metalMap, bit3=aoMap,
+                                       // bit4=isToon, bit5=alphaMask, bit6=alphaBlend
             float    baseColor[4];     // rgb = linear baseColor, a = scalar ao
             float    albedoRect[4];    // u0, v0, uSpan, vSpan
             float    normalRect[4];    // u0, v0, uSpan, vSpan
             float    ormRect[4];       // u0, v0, uSpan, vSpan
-            float    emissive[4];      // rgb = linear emissive, a = 0
+            float    emissive[4];      // rgb = linear emissive, a = opacity (Blend) or alphaCutoff (Mask)
+            float    toonParams[4];    // x = bands, y = specStrength, z = specSize, w = rimStrength
         };
 
         struct alignas(16) RTVertexAttrGPU {
@@ -335,6 +341,11 @@ namespace MyCoreEngine {
             RHIBufferHandle      vb{};
             RHIAccelStructHandle blas{};
             uint32_t             vertexOffset = 0; // in RTVertexAttrGPU elements
+            size_t               materialSlot = 0; // index into Model::Materials() & MaterialOverrides::byIndex
+        };
+
+        struct CachedModelBlas {
+            std::vector<CachedBlas> groups;
         };
 
         IRHIBackend*     rhi = nullptr;
@@ -358,7 +369,7 @@ namespace MyCoreEngine {
         uint64_t         outputTexVersion = 0;
 
         CachedBlas       cubeBlas{};
-        std::unordered_map<const Model*, CachedBlas> modelBlasCache;
+        std::unordered_map<const Model*, CachedModelBlas> modelBlasCache;
 
         // Global packed vertex normals + tangents + UVs across all cached BLASes
         std::vector<RTVertexAttrGPU> allAttrs;
@@ -600,18 +611,26 @@ namespace MyCoreEngine {
             return true;
         }
 
-        const CachedBlas& getOrCreateModelBlas(const Model* model) {
+        const CachedModelBlas& getOrCreateModelBlas(const Model* model) {
             auto it = modelBlasCache.find(model);
             if (it != modelBlasCache.end()) return it->second;
 
-            std::vector<float> positions;
-            std::vector<RTVertexAttrGPU> attrs;
+            // Group triangles by mesh.MaterialIndex() so every material slot gets its
+            // own sub-BLAS and honors MaterialOverrides::byIndex[slot] identically to OpenGL.
+            struct Bucket {
+                std::vector<float>           positions;
+                std::vector<RTVertexAttrGPU> attrs;
+            };
+            std::map<size_t, Bucket> buckets;
+
             for (const auto& mesh : model->Meshes()) {
+                const size_t slot = mesh.MaterialIndex();
+                auto& b = buckets[slot];
                 const auto& verts = mesh.Vertices();
                 const auto& inds  = mesh.Indices();
                 if (inds.size() >= 3) {
-                    positions.reserve(positions.size() + inds.size() * 3u);
-                    attrs.reserve(attrs.size() + inds.size());
+                    b.positions.reserve(b.positions.size() + inds.size() * 3u);
+                    b.attrs.reserve(b.attrs.size() + inds.size());
                     for (size_t i = 0; i + 2 < inds.size(); i += 3) {
                         const uint32_t i0 = inds[i + 0];
                         const uint32_t i1 = inds[i + 1];
@@ -620,30 +639,37 @@ namespace MyCoreEngine {
                         const Vertex& v0 = verts[i0];
                         const Vertex& v1 = verts[i1];
                         const Vertex& v2 = verts[i2];
-                        positions.push_back(v0.Position.x); positions.push_back(v0.Position.y); positions.push_back(v0.Position.z);
-                        positions.push_back(v1.Position.x); positions.push_back(v1.Position.y); positions.push_back(v1.Position.z);
-                        positions.push_back(v2.Position.x); positions.push_back(v2.Position.y); positions.push_back(v2.Position.z);
-                        pushTriangleAttrs(v0, v1, v2, attrs);
+                        b.positions.push_back(v0.Position.x); b.positions.push_back(v0.Position.y); b.positions.push_back(v0.Position.z);
+                        b.positions.push_back(v1.Position.x); b.positions.push_back(v1.Position.y); b.positions.push_back(v1.Position.z);
+                        b.positions.push_back(v2.Position.x); b.positions.push_back(v2.Position.y); b.positions.push_back(v2.Position.z);
+                        pushTriangleAttrs(v0, v1, v2, b.attrs);
                     }
                 } else if (verts.size() >= 3) {
                     for (size_t i = 0; i + 2 < verts.size(); i += 3) {
                         const Vertex& v0 = verts[i + 0];
                         const Vertex& v1 = verts[i + 1];
                         const Vertex& v2 = verts[i + 2];
-                        positions.push_back(v0.Position.x); positions.push_back(v0.Position.y); positions.push_back(v0.Position.z);
-                        positions.push_back(v1.Position.x); positions.push_back(v1.Position.y); positions.push_back(v1.Position.z);
-                        positions.push_back(v2.Position.x); positions.push_back(v2.Position.y); positions.push_back(v2.Position.z);
-                        pushTriangleAttrs(v0, v1, v2, attrs);
+                        b.positions.push_back(v0.Position.x); b.positions.push_back(v0.Position.y); b.positions.push_back(v0.Position.z);
+                        b.positions.push_back(v1.Position.x); b.positions.push_back(v1.Position.y); b.positions.push_back(v1.Position.z);
+                        b.positions.push_back(v2.Position.x); b.positions.push_back(v2.Position.y); b.positions.push_back(v2.Position.z);
+                        pushTriangleAttrs(v0, v1, v2, b.attrs);
                     }
                 }
             }
 
-            CachedBlas cb{};
-            if (positions.size() >= 9 && createBlasFromTriangles(positions, attrs, "ModelMesh", cb)) {
-                auto [insIt, _] = modelBlasCache.emplace(model, cb);
-                return insIt->second;
+            CachedModelBlas result;
+            for (auto& [slot, b] : buckets) {
+                CachedBlas cb{};
+                cb.materialSlot = slot;
+                const std::string tag = "ModelSlot" + std::to_string(slot);
+                if (b.positions.size() >= 9 && createBlasFromTriangles(b.positions, b.attrs, tag.c_str(), cb)) {
+                    result.groups.push_back(cb);
+                }
             }
-            auto [insIt, _] = modelBlasCache.emplace(model, cubeBlas);
+            if (result.groups.empty()) {
+                result.groups.push_back(cubeBlas);
+            }
+            auto [insIt, _] = modelBlasCache.emplace(model, std::move(result));
             return insIt->second;
         }
 
@@ -853,12 +879,14 @@ namespace MyCoreEngine {
     void VulkanRayTracingRenderer::Shutdown() {
         if (!impl_) return;
         if (impl_->rhi && impl_->rhi->IsInitialized()) {
-            for (auto& [m, cb] : impl_->modelBlasCache) {
-                if (cb.blas.IsValid() && cb.blas != impl_->cubeBlas.blas) {
-                    impl_->rhi->DestroyAccelerationStructure(cb.blas);
-                }
-                if (cb.vb.IsValid() && cb.vb != impl_->cubeBlas.vb) {
-                    impl_->rhi->DestroyBuffer(cb.vb);
+            for (auto& [m, cmb] : impl_->modelBlasCache) {
+                for (auto& cb : cmb.groups) {
+                    if (cb.blas.IsValid() && cb.blas != impl_->cubeBlas.blas) {
+                        impl_->rhi->DestroyAccelerationStructure(cb.blas);
+                    }
+                    if (cb.vb.IsValid() && cb.vb != impl_->cubeBlas.vb) {
+                        impl_->rhi->DestroyBuffer(cb.vb);
+                    }
                 }
             }
             if (impl_->cubeBlas.blas.IsValid()) impl_->rhi->DestroyAccelerationStructure(impl_->cubeBlas.blas);
@@ -933,59 +961,50 @@ namespace MyCoreEngine {
         std::vector<RHIRayTracingInstance> instances;
         std::vector<RTInstanceInfoGPU>     instanceInfos;
 
-        auto pickMaterial = [&](entt::entity e, const Model* model) -> Material {
+        auto pickMaterialForSlot = [&](entt::entity e, const Model* model, size_t slot) -> Material {
             if (auto* ov = reg.try_get<MaterialOverrides>(e)) {
-                auto it = ov->byIndex.find(0);
+                auto it = ov->byIndex.find(slot);
                 if (it != ov->byIndex.end() && it->second) return *it->second;
             }
             if (model) {
-                for (const auto& mesh : model->Meshes()) {
-                    if (mesh.GetMaterial() && !mesh.GetMaterial()->albedoPath.empty()) {
-                        return *mesh.GetMaterial();
-                    }
-                }
-                for (const auto& mh : model->Materials()) {
+                const auto& mats = model->Materials();
+                if (slot < mats.size() && mats[slot]) return *mats[slot];
+                for (const auto& mh : mats) {
                     if (mh && !mh->albedoPath.empty()) return *mh;
                 }
-                for (const auto& mh : model->Materials()) {
+                for (const auto& mh : mats) {
                     if (mh) return *mh;
                 }
             }
             return Material{};
         };
 
-        for (auto e : reg.view<Transform>()) {
-            const Model* model = nullptr;
-            if (auto* mc = reg.try_get<ModelComponent>(e)) model = mc->model.get();
-            if (sceneHasModels && !model) continue;
-            if (!sceneHasModels && (reg.all_of<CameraComponent>(e) || reg.all_of<LightComponent>(e))) {
-                continue;
-            }
-
-            const auto& xf = reg.get<Transform>(e);
-            const Impl::CachedBlas& cb = model ? impl_->getOrCreateModelBlas(model) : impl_->cubeBlas;
-            if (!cb.blas.IsValid()) continue;
-
-            const Material mat = pickMaterial(e, model);
+        auto emitInstance = [&](entt::entity e, const Transform& xf, const Impl::CachedBlas& cb,
+                                const Material& mat) {
+            if (!cb.blas.IsValid()) return;
             uint32_t matFlags = 0;
             const uint32_t albTile = impl_->albedoAtlas.getOrLoad(mat.albedoPath, "Albedo");
             const uint32_t nrmTile = impl_->normalAtlas.getOrLoad(mat.normalPath, "Normal");
             if (nrmTile != 0) matFlags |= 1u;
             const uint32_t ormTile = impl_->getOrPackOrmTile(
                 mat.aoPath, mat.roughnessPath, mat.metallicPath, matFlags);
+            if (mat.shadingModel == ShadingModel::Toon) matFlags |= 16u;
+            if (mat.alphaMode == AlphaMode::Mask)       matFlags |= 32u;
+            if (mat.alphaMode == AlphaMode::Blend)      matFlags |= 64u;
 
             const uint32_t id = static_cast<uint32_t>(instances.size());
 
             RHIRayTracingInstance inst;
             inst.blas = cb.blas;
             inst.instanceID = id;
-            inst.instanceMask = 0xFF;
+            // Honor Casts Shadows (NoShadow tag): bit 0 = primary/refl, bit 1 = shadow caster
+            inst.instanceMask = reg.any_of<NoShadow>(e) ? 0x01u : 0xFFu;
             mat4ToRowMajor3x4(xf.modelMatrix, inst.transform3x4);
             instances.push_back(inst);
 
             RTInstanceInfoGPU info{};
             info.vertexOffset = cb.vertexOffset;
-            info.metallic     = mat.metallic;
+            info.metallic     = std::clamp(mat.metallic, 0.0f, 1.0f);
             info.roughness    = std::clamp(mat.roughness, 0.045f, 1.0f);
             info.flags        = matFlags;
             info.baseColor[0] = mat.baseColor.r;
@@ -998,8 +1017,33 @@ namespace MyCoreEngine {
             info.emissive[0] = mat.emissive.r;
             info.emissive[1] = mat.emissive.g;
             info.emissive[2] = mat.emissive.b;
-            info.emissive[3] = 0.0f;
+            info.emissive[3] = (mat.alphaMode == AlphaMode::Mask)
+                ? std::clamp(mat.alphaCutoff, 0.0f, 1.0f)
+                : std::clamp(mat.opacity, 0.0f, 1.0f);
+            info.toonParams[0] = static_cast<float>(std::clamp(mat.toonBands, 2, 8));
+            info.toonParams[1] = std::clamp(mat.toonSpecStrength, 0.0f, 1.0f);
+            info.toonParams[2] = std::clamp(mat.toonSpecSize, 0.0f, 1.0f);
+            info.toonParams[3] = std::clamp(mat.toonRimStrength, 0.0f, 1.0f);
             instanceInfos.push_back(info);
+        };
+
+        for (auto e : reg.view<Transform>()) {
+            const Model* model = nullptr;
+            if (auto* mc = reg.try_get<ModelComponent>(e)) model = mc->model.get();
+            if (sceneHasModels && !model) continue;
+            if (!sceneHasModels && (reg.all_of<CameraComponent>(e) || reg.all_of<LightComponent>(e))) {
+                continue;
+            }
+
+            const auto& xf = reg.get<Transform>(e);
+            if (model) {
+                const Impl::CachedModelBlas& cmb = impl_->getOrCreateModelBlas(model);
+                for (const auto& cb : cmb.groups) {
+                    emitInstance(e, xf, cb, pickMaterialForSlot(e, model, cb.materialSlot));
+                }
+            } else {
+                emitInstance(e, xf, impl_->cubeBlas, pickMaterialForSlot(e, nullptr, 0));
+            }
         }
 
         if (instances.empty()) {
@@ -1031,6 +1075,7 @@ namespace MyCoreEngine {
         sceneHash = mixBytes(sceneHash, &instCount, sizeof(instCount));
         for (size_t i = 0; i < instCount; ++i) {
             sceneHash = mixBytes(sceneHash, &instances[i].blas.id, sizeof(uint64_t));
+            sceneHash = mixBytes(sceneHash, &instances[i].instanceMask, sizeof(uint8_t));
             sceneHash = mixBytes(sceneHash, instances[i].transform3x4, sizeof(float) * 12);
             sceneHash = mixBytes(sceneHash, &instanceInfos[i], sizeof(RTInstanceInfoGPU));
         }
@@ -1072,6 +1117,7 @@ namespace MyCoreEngine {
             }
             impl_->lastLightsHash = lightsHash;
             impl_->haveLightsHash = true;
+            impl_->historyValid = false; // immediate visual feedback when lights change
         }
 
         if (!impl_->syncAttrsBuffer() ||
@@ -1098,6 +1144,7 @@ namespace MyCoreEngine {
             impl_->lastSceneHash = sceneHash;
             impl_->haveSceneHash = true;
             impl_->cachedInstanceCount = static_cast<uint32_t>(instances.size());
+            impl_->historyValid = false; // immediate visual feedback when materials/transforms change
         }
 
         const glm::vec3 fwd = glm::length(camera.forward) > 1e-4f
@@ -1137,8 +1184,12 @@ namespace MyCoreEngine {
         rtParams.cameraForward[0] = fwd.x;             rtParams.cameraForward[1] = fwd.y;             rtParams.cameraForward[2] = fwd.z;             rtParams.cameraForward[3] = static_cast<float>(featureFlags);
         rtParams.cameraRight[0]   = rgt.x;             rtParams.cameraRight[1]   = rgt.y;             rtParams.cameraRight[2]   = rgt.z;             rtParams.cameraRight[3]   = iblInt;
         rtParams.cameraUp[0]      = up.x;              rtParams.cameraUp[1]      = up.y;              rtParams.cameraUp[2]      = up.z;              rtParams.cameraUp[3]      = skyInt;
+        const auto& env = scene.Environment();
         rtParams.sunDir[0]        = sun.x;             rtParams.sunDir[1]        = sun.y;             rtParams.sunDir[2]        = sun.z;             rtParams.sunDir[3]        = sunInt;
         rtParams.sunColor[0]      = sunCol.r;          rtParams.sunColor[1]      = sunCol.g;          rtParams.sunColor[2]      = sunCol.b;          rtParams.sunColor[3]      = timeSeconds;
+        rtParams.envZenith[0]     = env.zenith.r;      rtParams.envZenith[1]     = env.zenith.g;      rtParams.envZenith[2]     = env.zenith.b;      rtParams.envZenith[3]     = env.drawSkybox ? 1.0f : 0.0f;
+        rtParams.envHorizon[0]    = env.horizon.r;     rtParams.envHorizon[1]    = env.horizon.g;     rtParams.envHorizon[2]    = env.horizon.b;     rtParams.envHorizon[3]    = env.sunIntensity;
+        rtParams.envGround[0]     = env.ground.r;      rtParams.envGround[1]     = env.ground.g;      rtParams.envGround[2]     = env.ground.b;      rtParams.envGround[3]     = 0.0f;
 
         if (!impl_->rhi->UpdateBuffer(impl_->rtUbo, 0, &rtParams, sizeof(rtParams))) {
             impl_->lastError = "Failed to update RTSceneParamsUBO";
