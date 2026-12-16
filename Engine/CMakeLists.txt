@@ -107,6 +107,8 @@ add_library(Engine SHARED
     src/rhi/RenderGraph.cpp
     src/rhi/ShaderCompiler.h
     src/rhi/ShaderCompiler.cpp
+    src/rhi/VulkanRayTracingRenderer.h
+    src/rhi/VulkanRayTracingRenderer.cpp
     src/rhi/opengl/OpenGLRHIBackend.h
     src/rhi/opengl/OpenGLRHIBackend.cpp
     src/rhi/webgpu/WebGPURHIBackend.h

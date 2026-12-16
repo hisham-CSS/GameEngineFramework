@@ -60,6 +60,7 @@
 #include "../src/rhi/RHIBackendRegistry.h"
 #include "../src/rhi/RenderGraph.h"
 #include "../src/rhi/ShaderCompiler.h"
+#include "../src/rhi/VulkanRayTracingRenderer.h"
 // physics: backend-agnostic core. The concrete backends (Jolt/PhysX) are
 // deliberately NOT exported — callers select one by name through the
 // registry, so no consumer ever includes an SDK header.

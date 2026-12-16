@@ -60,6 +60,7 @@ namespace MyCoreEngine {
 
         void Draw(Shader& shader) const;
         const std::vector<Vertex>& Vertices() const { return vertices_; }
+        const std::vector<unsigned int>& Indices() const { return indices_; }
         unsigned int IndexCount() const;
         unsigned int VAO() const;          // returns VAO_ (your VAO handle)
         // Pack up to first 4 texture ids into a 64-bit signature for bucketing

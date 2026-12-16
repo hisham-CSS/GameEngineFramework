@@ -1,0 +1,97 @@
+#include <gtest/gtest.h>
+#include <Engine.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <vector>
+
+using namespace MyCoreEngine;
+
+TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
+    RegisterBuiltinRHIBackends();
+    if (!ShaderCompiler::IsAvailable()) {
+        GTEST_SKIP() << "Slang compiler not enabled";
+    }
+    const auto backends = RegisteredRHIBackends();
+    if (std::find(backends.begin(), backends.end(), "Vulkan") == backends.end()) {
+        GTEST_SKIP() << "Vulkan RHI backend not compiled";
+    }
+
+    auto vk = CreateRHIBackend("Vulkan");
+    ASSERT_NE(vk, nullptr);
+    if (!vk->Initialize() || !vk->Capabilities().supportsRayQuery) {
+        vk->Shutdown();
+        GTEST_SKIP() << "No Vulkan 1.3 RayQuery GPU available";
+    }
+
+    const std::filesystem::path shaderPath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_scene_v2.slang";
+    ASSERT_TRUE(std::filesystem::exists(shaderPath));
+
+    VulkanRayTracingRenderer rt;
+    ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string())) << rt.LastError();
+
+    // Author a small ECS scene with 3 distinct cubes above the studio ground plane
+    Scene scene;
+    auto& reg = scene.registry;
+    auto addCube = [&](const char* name, glm::vec3 pos, glm::vec3 scale) {
+        const entt::entity e = reg.create();
+        reg.emplace<Name>(e, name);
+        Transform xf;
+        xf.position = pos;
+        xf.scale = scale;
+        reg.emplace<Transform>(e, xf);
+    };
+    addCube("PillarA", { -1.5f, 1.0f,  0.0f }, { 1.0f, 2.0f, 1.0f });
+    addCube("PillarB", {  1.5f, 1.5f,  1.0f }, { 1.2f, 3.0f, 1.2f });
+    addCube("ArchTop", {  0.0f, 2.6f,  0.5f }, { 4.0f, 0.5f, 1.2f });
+
+    // Frame 1: front-angle view
+    RTCameraParams camA;
+    camA.position = { 0.0f, 3.0f, -6.5f };
+    camA.forward  = glm::normalize(glm::vec3(0.0f, -0.25f, 1.0f));
+    camA.right    = glm::normalize(glm::cross(camA.forward, glm::vec3(0.f, 1.f, 0.f)));
+    camA.up       = glm::cross(camA.right, camA.forward);
+    camA.fovDeg   = 60.0f;
+    camA.enableReflections = true;
+
+    constexpr uint32_t kW = 128;
+    constexpr uint32_t kH = 96;
+    std::vector<uint8_t> frameA;
+    ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 0.0f, frameA)) << rt.LastError();
+    ASSERT_EQ(frameA.size(), static_cast<size_t>(kW) * kH * 4u);
+    EXPECT_EQ(rt.LastInstanceCount(), 4u); // floor + 3 ECS cubes
+
+    // Frame 2: orbit camera to the opposite side; pixel buffer must change visibly
+    RTCameraParams camB = camA;
+    camB.position = { 6.0f, 4.0f, 5.0f };
+    camB.forward  = glm::normalize(glm::vec3(-6.0f, -3.0f, -5.0f));
+    camB.right    = glm::normalize(glm::cross(camB.forward, glm::vec3(0.f, 1.f, 0.f)));
+    camB.up       = glm::cross(camB.right, camB.forward);
+
+    std::vector<uint8_t> frameB;
+    ASSERT_TRUE(rt.RenderScene(scene, camB, kW, kH, 1.0f, frameB)) << rt.LastError();
+    ASSERT_EQ(frameB.size(), frameA.size());
+
+    uint32_t diffPixels = 0;
+    for (size_t i = 0; i < frameA.size(); i += 4) {
+        EXPECT_EQ(frameA[i + 3], 255);
+        const int dr = std::abs(int(frameA[i]) - int(frameB[i]));
+        const int dg = std::abs(int(frameA[i + 1]) - int(frameB[i + 1]));
+        const int db = std::abs(int(frameA[i + 2]) - int(frameB[i + 2]));
+        if (dr + dg + db > 12) ++diffPixels;
+    }
+
+    std::cout << "[VulkanRTScene] GPU=" << vk->Capabilities().deviceName
+              << " 128x96 instances=" << rt.LastInstanceCount()
+              << " time=" << rt.LastGpuMs() << "ms"
+              << " orbitDiffPixels=" << diffPixels << "\n";
+    EXPECT_GT(diffPixels, 500u);
+
+    rt.Shutdown();
+    vk->EndFrame();
+    EXPECT_EQ(vk->LiveResourceCount(), 0u);
+    vk->Shutdown();
+}
