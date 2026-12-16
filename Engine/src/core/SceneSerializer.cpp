@@ -239,10 +239,21 @@ namespace MyCoreEngine {
             // not persisted -- it would not survive a backend swap, and a
             // half-restored VM is worse than a clean re-run of OnStart.
             if (auto* sc = reg.try_get<ScriptComponent>(e)) {
-                je["script"] = {
+                json js = {
                     { "path",    sc->path },
                     { "enabled", sc->enabled },
                 };
+                if (!sc->floatProps.empty()) {
+                    json fp = json::object();
+                    for (const auto& [k, v] : sc->floatProps) fp[k] = v;
+                    js["floatProps"] = std::move(fp);
+                }
+                if (!sc->boolProps.empty()) {
+                    json bp = json::object();
+                    for (const auto& [k, v] : sc->boolProps) bp[k] = v;
+                    js["boolProps"] = std::move(bp);
+                }
+                je["script"] = std::move(js);
             }
 
             // --- physics: body + whichever collider shape the entity has.
@@ -708,6 +719,16 @@ namespace MyCoreEngine {
                 ScriptComponent sc;
                 sc.path    = js.value("path", sc.path);
                 sc.enabled = js.value("enabled", sc.enabled);
+                if (js.contains("floatProps") && js["floatProps"].is_object()) {
+                    for (auto it = js["floatProps"].begin(); it != js["floatProps"].end(); ++it) {
+                        if (it.value().is_number()) sc.floatProps[it.key()] = it.value().get<float>();
+                    }
+                }
+                if (js.contains("boolProps") && js["boolProps"].is_object()) {
+                    for (auto it = js["boolProps"].begin(); it != js["boolProps"].end(); ++it) {
+                        if (it.value().is_boolean()) sc.boolProps[it.key()] = it.value().get<bool>();
+                    }
+                }
                 reg.emplace<ScriptComponent>(entity, sc);
             }
 

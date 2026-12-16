@@ -155,15 +155,24 @@ TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
     const entt::entity eBare = reg3.create();
     reg3.emplace<Name>(eBare, "BareTypeName");
     reg3.emplace<Transform>(eBare);
-    reg3.emplace<ScriptComponent>(eBare, ScriptComponent{ "SampleGame.SpinnerBehaviour", true });
+    ScriptComponent bareSc;
+    bareSc.path = "SampleGame.SpinnerBehaviour";
+    bareSc.enabled = true;
+    bareSc.floatProps["SpinSpeed"] = -45.0f; // authored Edit-mode [SerializeField] override!
+    reg3.emplace<ScriptComponent>(eBare, bareSc);
 
     world3.SetScene(&scene3);
     world3.Build(reg3);
     ASSERT_EQ(world3.FailedCount(), 0u) << firstError(world3);
+    // Edit-mode [SerializeField] override is applied immediately on Build (before Start/Play!)
+    float prePlaySpeed = 0.0f;
+    ASSERT_TRUE(world3.GetEntityScriptFloat(eBare, "SpinSpeed", prePlaySpeed));
+    EXPECT_FLOAT_EQ(prePlaySpeed, -45.0f);
+
     world3.Start(reg3);
     world3.Update(reg3, 1.0f);
     EXPECT_NEAR(reg3.get<Transform>(eCs).rotation.y, 90.0f, 1e-3f);
-    EXPECT_NEAR(reg3.get<Transform>(eBare).rotation.y, 90.0f, 1e-3f);
+    EXPECT_NEAR(reg3.get<Transform>(eBare).rotation.y, -45.0f, 1e-3f);
 
     // 4. Verify neither CatSplat.SDK.dll nor CatSplat.SampleScripts.dll is locked
     //    on disk while CoreCLR is live (required for in-Editor `dotnet build` hot-reload).

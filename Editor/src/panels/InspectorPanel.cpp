@@ -689,27 +689,61 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                         break;
                     }
 
-                    // Live [SerializeField] properties for loaded C# / managed scripts
+                    // Live [SerializeField] properties for loaded C# / managed scripts.
+                    // Edits persist onto ScriptComponent::floatProps/boolProps so they
+                    // work in Edit mode, survive Play/Stop & Undo/Redo, and save in scene.json.
                     const auto fields = scripts->GetEntityScriptFields(selected);
                     if (!fields.empty()) {
                         ImGui::Separator();
                         ImGui::TextDisabled("Serialized Fields");
+                        if (!sc->floatProps.empty() || !sc->boolProps.empty()) {
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Reset")) {
+                                undo.record(reg, selected, "Reset script fields", [&] {
+                                    auto& s = reg.get<MyCoreEngine::ScriptComponent>(selected);
+                                    s.floatProps.clear();
+                                    s.boolProps.clear();
+                                });
+                                scripts->Rebuild(reg);
+                            }
+                        }
                         for (const auto& f : fields) {
                             const std::string label = f.displayName + "##cs_" + f.name;
+                            const std::string undoLabel = "Edit " + f.displayName;
                             if (f.type == "float") {
                                 float val = 0.0f;
                                 if (scripts->GetEntityScriptFloat(selected, f.name, val)) {
+                                    const bool hadOverride = (sc->floatProps.find(f.name) != sc->floatProps.end());
+                                    const float preVal = val;
                                     bool changed = (f.minVal < f.maxVal)
                                         ? ImGui::SliderFloat(label.c_str(), &val, f.minVal, f.maxVal)
                                         : ImGui::DragFloat(label.c_str(), &val, 0.1f);
+                                    if (ImGui::IsItemActivated()) {
+                                        // Snapshot BEFORE the slider click jump so Ctrl+Z restores pre-edit state.
+                                        undo.beginEdit(reg, selected, undoLabel.c_str());
+                                    } else if (ImGui::IsItemActive()) {
+                                        undo.touchEdit(undoLabel.c_str());
+                                    }
                                     if (changed) {
                                         scripts->SetEntityScriptFloat(selected, f.name, val);
+                                        sc->floatProps[f.name] = val;
+                                    }
+                                    if (ImGui::IsItemDeactivated()) {
+                                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                            undo.endEditIf(reg, undoLabel.c_str());
+                                        } else {
+                                            if (!hadOverride && val == preVal) sc->floatProps.erase(f.name);
+                                            undo.cancelEditIf(undoLabel.c_str());
+                                        }
                                     }
                                 }
                             } else if (f.type == "bool") {
                                 bool val = false;
                                 if (scripts->GetEntityScriptBool(selected, f.name, val)) {
                                     if (ImGui::Checkbox(label.c_str(), &val)) {
+                                        undo.record(reg, selected, undoLabel, [&] {
+                                            reg.get<MyCoreEngine::ScriptComponent>(selected).boolProps[f.name] = val;
+                                        });
                                         scripts->SetEntityScriptBool(selected, f.name, val);
                                     }
                                 }

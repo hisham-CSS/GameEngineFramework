@@ -849,6 +849,11 @@ void EditorApplication::Run() {
             // flow: the old scene's shadows would stay baked into cascades the
             // new content never touches.
             forceAllCSMUpdate_();
+            // Rebuild script reflection instances in Edit mode so [SerializeField]
+            // values appear immediately in the Inspector without entering Play mode.
+            if (!playing_) {
+                scripts_.Rebuild(s.registry);
+            }
         });
     // Report what a swap did, wherever it came from — including the ones the
     // editor did not initiate.
@@ -3921,6 +3926,9 @@ void EditorApplication::stopPlay_(MyCoreEngine::Scene& scene)
     // keep shadows baked where things stood when Stop was pressed. A full
     // rebuild on a user action is imperceptible.
     forceAllCSMUpdate_();
+    // Re-instantiate edit-mode script reflection (no OnStart/OnUpdate runs) so
+    // [SerializeField] controls remain visible & editable immediately after Stop.
+    scripts_.Rebuild(scene.registry);
 }
 
 void EditorApplication::doUndo_(MyCoreEngine::Scene& scene)
@@ -3934,6 +3942,7 @@ void EditorApplication::doUndo_(MyCoreEngine::Scene& scene)
     // snapshot restores overwrite the live matrix, so the departure pose
     // never reaches the dirty-caster flow — rebuild shadows outright
     forceAllCSMUpdate_();
+    scripts_.Rebuild(scene.registry);
 }
 
 void EditorApplication::doRedo_(MyCoreEngine::Scene& scene)
@@ -3942,6 +3951,7 @@ void EditorApplication::doRedo_(MyCoreEngine::Scene& scene)
     undo_.redo(scene.registry, assets_.get());
     if (!scene.registry.valid(selected_)) selected_ = entt::null;
     forceAllCSMUpdate_();
+    scripts_.Rebuild(scene.registry);
 }
 
 void EditorApplication::DrawEditHistory(MyCoreEngine::Scene& scene)
@@ -4006,6 +4016,7 @@ void EditorApplication::DrawEditHistory(MyCoreEngine::Scene& scene)
                 undo_.jumpTo(scene.registry, assets_.get(), target);
                 if (!scene.registry.valid(selected_)) selected_ = entt::null;
                 forceAllCSMUpdate_(); // see doUndo_
+                scripts_.Rebuild(scene.registry);
             }
         }
     }

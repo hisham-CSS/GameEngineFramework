@@ -439,6 +439,14 @@ namespace MyCoreEngine {
             }
 
             inst.id = id;
+            // Apply any authored [SerializeField] overrides from Edit mode / scene.json
+            // before OnStart runs so gameplay starts with the exact Inspector values.
+            for (const auto& [fieldName, fieldVal] : sc.floatProps) {
+                backend_->setFloatField(id, fieldName, fieldVal);
+            }
+            for (const auto& [fieldName, fieldVal] : sc.boolProps) {
+                backend_->setBoolField(id, fieldName, fieldVal);
+            }
             // Resolve hook presence ONCE, not per frame per entity.
             inst.has[int(ScriptCallback::Start)]       = backend_->hasCallback(id, ScriptCallback::Start);
             inst.has[int(ScriptCallback::Update)]      = backend_->hasCallback(id, ScriptCallback::Update);
