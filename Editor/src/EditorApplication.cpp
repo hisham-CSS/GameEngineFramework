@@ -404,6 +404,27 @@ void EditorApplication::Run() {
                                               " script(s) on " + scripts_.BackendName();
                             CSE_LOG_INFO("Editor", engineV2Status_);
                         }
+                        ImGui::SameLine();
+                        const bool csBusy = csBuildRunning_.load();
+                        ImGui::BeginDisabled(csBusy);
+                        if (ImGui::Button(csBusy ? "Building C#..." : "Rebuild C# Scripts")) {
+                            startCSharpBuild_();
+                        }
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                            ImGui::SetTooltip("Runs `dotnet build Scripting/CatSplat.SampleScripts -c Release` in the background and reloads scripts.");
+                        }
+
+                        ImGui::Spacing();
+                        ImGui::SetNextItemWidth(160.f);
+                        ImGui::InputText("##newcs", newCSharpNameBuf_, sizeof(newCSharpNameBuf_));
+                        ImGui::SameLine();
+                        if (ImGui::Button("Create C# Behaviour")) {
+                            createCSharpBehaviour_(newCSharpNameBuf_);
+                        }
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Generates a [ScriptComponent] EntityBehaviour .cs file and Exported/Scripts/<Name>.csscript descriptor.");
+                        }
                     }
 
                     // ---- RHI Backend & Hardware Ray Tracing Probe ----
@@ -478,6 +499,7 @@ void EditorApplication::Run() {
             // Cancel button that is no longer being drawn. Same reason the
             // AssetCooker collection above sits outside `if (panels_.assets)`.
             pollBuild_();
+            pollCSharpBuild_(scene);
 
             assetIndex_.tick(dt, &jobs()); // throttled; the walk runs on a worker
             // gated off during play: an edit-mode drop landing mid-play
@@ -2998,6 +3020,153 @@ void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
     if (preferredBackend != "Vulkan" && tryBackend("Vulkan")) return;
     if (preferredBackend != "OpenGL" && tryBackend("OpenGL")) return;
     tryBackend("Null");
+}
+
+void EditorApplication::startCSharpBuild_()
+{
+    if (csBuildRunning_.load()) return;
+    if (csBuildThread_.joinable()) csBuildThread_.join();
+
+#ifdef CSE_BUILD_SOURCE_DIR
+    const std::filesystem::path csproj =
+        std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" / "CatSplat.SampleScripts.csproj";
+#else
+    const std::filesystem::path csproj = "Scripting/CatSplat.SampleScripts/CatSplat.SampleScripts.csproj";
+#endif
+    if (!std::filesystem::exists(csproj)) {
+        engineV2Status_ = "C# project not found: " + csproj.string();
+        CSE_LOG_ERROR("Editor", engineV2Status_);
+        return;
+    }
+
+    csBuildRunning_.store(true);
+    csBuildDone_.store(false);
+    csBuildExitCode_.store(0);
+    {
+        std::lock_guard<std::mutex> lk(csBuildMutex_);
+        csBuildOutput_.clear();
+    }
+    engineV2Status_ = "Building C# scripts...";
+    CSE_LOG_INFO("Editor", "Running dotnet build on " + csproj.string());
+
+    const std::string csprojStr = csproj.string();
+    csBuildThread_ = std::thread([this, csprojStr]() {
+        editor::Subprocess proc = editor::Subprocess::SpawnProgram(
+            { "dotnet", "build", csprojStr, "-c", "Release" });
+        std::string captured;
+        int rc = -1;
+        if (!proc.ok()) {
+            captured = "Failed to launch dotnet: " + proc.error();
+        } else {
+            while (proc.readChunk(captured)) {}
+            rc = proc.wait();
+        }
+        {
+            std::lock_guard<std::mutex> lk(csBuildMutex_);
+            csBuildOutput_ = std::move(captured);
+        }
+        csBuildExitCode_.store(rc);
+        csBuildDone_.store(true);
+        csBuildRunning_.store(false);
+    });
+}
+
+void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
+{
+    if (!csBuildDone_.exchange(false)) return;
+    if (csBuildThread_.joinable()) csBuildThread_.join();
+
+    const int rc = csBuildExitCode_.load();
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(csBuildMutex_);
+        out = csBuildOutput_;
+    }
+
+    if (rc == 0) {
+        engineV2Status_ = "C# scripts built cleanly (0 errors).";
+        CSE_LOG_INFO("Editor", engineV2Status_);
+        if (scripts_.BackendName() == "CSharp") {
+            scripts_.Rebuild(scene.registry);
+            if (playing_) scripts_.Start(scene.registry);
+        }
+    } else {
+        engineV2Status_ = "C# build failed (exit " + std::to_string(rc) + ") — see Console.";
+        CSE_LOG_ERROR("Editor", engineV2Status_ + "\n" + out);
+    }
+}
+
+void EditorApplication::createCSharpBehaviour_(const std::string& rawName)
+{
+    // Strict C# identifier validation (prevents invalid code & path traversal)
+    if (rawName.empty() || !(std::isalpha(static_cast<unsigned char>(rawName[0])) || rawName[0] == '_')) {
+        engineV2Status_ = "Invalid C# class name (must start with a letter or '_').";
+        return;
+    }
+    for (char c : rawName) {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+            engineV2Status_ = "Invalid C# class name (use letters, digits, or '_').";
+            return;
+        }
+    }
+
+#ifdef CSE_BUILD_SOURCE_DIR
+    const std::filesystem::path srcRoot(CSE_BUILD_SOURCE_DIR);
+#else
+    const std::filesystem::path srcRoot = std::filesystem::current_path();
+#endif
+    const std::filesystem::path projDir = srcRoot / "Scripting" / "CatSplat.SampleScripts";
+    const std::filesystem::path csFile  = projDir / (rawName + ".cs");
+    const std::filesystem::path dllPath = projDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+    const std::filesystem::path descDir = "Exported/Scripts";
+    const std::filesystem::path descFile = descDir / (rawName + ".csscript");
+
+    if (std::filesystem::exists(csFile)) {
+        engineV2Status_ = "C# script already exists: " + csFile.filename().string();
+        return;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(projDir, ec);
+    std::filesystem::create_directories(descDir, ec);
+
+    {
+        std::ofstream f(csFile);
+        if (!f.is_open()) {
+            engineV2Status_ = "Failed to write " + csFile.string();
+            return;
+        }
+        f << "using System.Numerics;\n"
+          << "using CatSplat.SDK;\n\n"
+          << "namespace SampleGame;\n\n"
+          << "[ScriptComponent(DisplayName = \"" << rawName << "\")]\n"
+          << "public sealed class " << rawName << " : EntityBehaviour\n"
+          << "{\n"
+          << "    [SerializeField(DisplayName = \"Speed\", Min = -100f, Max = 100f)]\n"
+          << "    public float Speed = 10.0f;\n\n"
+          << "    public override void OnStart()\n"
+          << "    {\n"
+          << "        Self.Log(\"" << rawName << " started!\");\n"
+          << "    }\n\n"
+          << "    public override void OnUpdate(float dt)\n"
+          << "    {\n"
+          << "        var rot = Self.EulerDegrees;\n"
+          << "        rot.Y += Speed * dt;\n"
+          << "        Self.EulerDegrees = rot;\n"
+          << "    }\n"
+          << "}\n";
+    }
+    {
+        std::ofstream d(descFile);
+        if (d.is_open()) {
+            d << "assembly=" << dllPath.string() << "\n"
+              << "type=SampleGame." << rawName << "\n";
+        }
+    }
+
+    engineV2Status_ = "Created " + csFile.filename().string() + " + " + descFile.string() +
+                      " (click Rebuild C# Scripts)";
+    CSE_LOG_INFO("Editor", engineV2Status_);
 }
 
 void EditorApplication::spawnModelEntity_(MyCoreEngine::Scene& scene,

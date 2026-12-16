@@ -31,6 +31,7 @@ public:
     ~EditorApplication() {
         cancelValidate_();
         cancelBuild_();
+        if (csBuildThread_.joinable()) csBuildThread_.join();
         vkRtRenderer_.Shutdown();
         if (rhiProbe_) rhiProbe_->Shutdown();
     }
@@ -111,6 +112,9 @@ private:
     void saveMasterVolume_();
     void saveEngineV2Settings_();
     void initRhiProbe_(const std::string& preferredBackend);
+    void startCSharpBuild_();
+    void pollCSharpBuild_(MyCoreEngine::Scene& scene);
+    void createCSharpBehaviour_(const std::string& className);
     // Shadow rebuilds must hit BOTH renderers — the Game view keeps its own
     // CSM state and would otherwise hold stale baked shadows.
     void forceAllCSMUpdate_() {
@@ -517,4 +521,13 @@ private:
     std::string activeRenderBackend_ = "Vulkan";
     bool        enableRayTracing_ = true;
     std::string engineV2Status_;
+
+    // Background `dotnet build` runner for C# game scripts (Settings -> Engine v2)
+    std::thread       csBuildThread_;
+    std::atomic<bool> csBuildRunning_{ false };
+    std::atomic<bool> csBuildDone_{ false };
+    std::atomic<int>  csBuildExitCode_{ 0 };
+    std::mutex        csBuildMutex_;
+    std::string       csBuildOutput_;
+    char              newCSharpNameBuf_[64] = "NewBehaviour";
 };
