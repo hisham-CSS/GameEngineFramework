@@ -33,7 +33,7 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
     VulkanRayTracingRenderer rt;
     ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string())) << rt.LastError();
 
-    // Author a small ECS scene with 3 distinct cubes above the studio ground plane
+    // Author a small ECS scene with an explicit ground slab + 3 cubes (no fake hardcoded floor!)
     Scene scene;
     auto& reg = scene.registry;
     auto addCube = [&](const char* name, glm::vec3 pos, glm::vec3 scale) {
@@ -44,9 +44,10 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
         xf.scale = scale;
         reg.emplace<Transform>(e, xf);
     };
-    addCube("PillarA", { -1.5f, 1.0f,  0.0f }, { 1.0f, 2.0f, 1.0f });
-    addCube("PillarB", {  1.5f, 1.5f,  1.0f }, { 1.2f, 3.0f, 1.2f });
-    addCube("ArchTop", {  0.0f, 2.6f,  0.5f }, { 4.0f, 0.5f, 1.2f });
+    addCube("Ground",  {  0.0f, -0.5f,  0.0f }, { 40.0f, 1.0f, 40.0f });
+    addCube("PillarA", { -1.5f,  1.0f,  0.0f }, {  1.0f, 2.0f,  1.0f });
+    addCube("PillarB", {  1.5f,  1.5f,  1.0f }, {  1.2f, 3.0f,  1.2f });
+    addCube("ArchTop", {  0.0f,  2.6f,  0.5f }, {  4.0f, 0.5f,  1.2f });
 
     // Frame 1: front-angle view
     RTCameraParams camA;

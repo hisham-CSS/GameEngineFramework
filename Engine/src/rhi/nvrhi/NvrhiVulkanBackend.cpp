@@ -392,11 +392,13 @@ namespace MyCoreEngine {
         if (!impl_->initialized || desc.sizeBytes == 0) return {};
         nvrhi::BufferDesc bd;
         bd.byteSize = desc.sizeBytes;
+        bd.structStride = desc.structStride;
         bd.debugName = desc.debugName;
         bd.isVertexBuffer   = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Vertex)) != 0;
         bd.isIndexBuffer    = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Index)) != 0;
         bd.isConstantBuffer = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Uniform)) != 0;
         bd.canHaveUAVs      = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Storage)) != 0;
+        bd.canHaveRawViews  = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Storage)) != 0;
         bd.isDrawIndirectArgs = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::Indirect)) != 0;
         bd.isAccelStructBuildInput = (desc.usageFlags & static_cast<uint32_t>(BufferUsage::AccelInput)) != 0;
         bd.initialState = nvrhi::ResourceStates::Common;
@@ -678,6 +680,18 @@ namespace MyCoreEngine {
             if (ubIt == impl_->buffers.end()) return false;
             ubo = ubIt->second;
         }
+        nvrhi::IBuffer* sb0 = nullptr;
+        if (desc.storageBuffer0.IsValid()) {
+            auto it = impl_->buffers.find(desc.storageBuffer0.id);
+            if (it == impl_->buffers.end()) return false;
+            sb0 = it->second;
+        }
+        nvrhi::IBuffer* sb1 = nullptr;
+        if (desc.storageBuffer1.IsValid()) {
+            auto it = impl_->buffers.find(desc.storageBuffer1.id);
+            if (it == impl_->buffers.end()) return false;
+            sb1 = it->second;
+        }
 
         nvrhi::VulkanBindingOffsets zeroOffsets{};
         zeroOffsets.shaderResource = 0;
@@ -690,9 +704,9 @@ namespace MyCoreEngine {
         layoutDesc.bindingOffsets = zeroOffsets;
         layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
         layoutDesc.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(1));
-        if (ubo) {
-            layoutDesc.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
-        }
+        if (ubo) layoutDesc.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
+        if (sb0) layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3));
+        if (sb1) layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4));
 
         nvrhi::BindingLayoutHandle layout = impl_->nvrhiDevice->createBindingLayout(layoutDesc);
         if (!layout) {
@@ -713,9 +727,9 @@ namespace MyCoreEngine {
         nvrhi::BindingSetDesc setDesc;
         setDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(0, txIt->second));
         setDesc.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(1, asIt->second));
-        if (ubo) {
-            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
-        }
+        if (ubo) setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
+        if (sb0) setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, sb0));
+        if (sb1) setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, sb1));
         nvrhi::BindingSetHandle bindingSet = impl_->nvrhiDevice->createBindingSet(setDesc, layout);
         if (!bindingSet) {
             CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createBindingSet failed");

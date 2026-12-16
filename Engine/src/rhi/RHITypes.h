@@ -120,6 +120,7 @@ namespace MyCoreEngine {
     struct RHIBufferDesc {
         std::size_t sizeBytes = 0;
         uint32_t    usageFlags = static_cast<uint32_t>(BufferUsage::Vertex);
+        uint32_t    structStride = 0; // non-zero for StructuredBuffer SRV/UAV
         bool        dynamic = false;
         const void* initialData = nullptr;
         std::string debugName;
@@ -176,9 +177,11 @@ namespace MyCoreEngine {
 
     struct RHIRayQueryDispatchDesc {
         RHIShaderHandle      computeShader{};
-        RHITextureHandle     outputTexture{};  // binding 0 (Texture_UAV)
-        RHIAccelStructHandle tlas{};           // binding 1 (RayTracingAccelStruct)
-        RHIBufferHandle      uniformBuffer{};  // binding 2 (ConstantBuffer, optional)
+        RHITextureHandle     outputTexture{};   // binding 0 (Texture_UAV)
+        RHIAccelStructHandle tlas{};            // binding 1 (RayTracingAccelStruct)
+        RHIBufferHandle      uniformBuffer{};   // binding 2 (ConstantBuffer, optional)
+        RHIBufferHandle      storageBuffer0{};  // binding 3 (StructuredBuffer_SRV, optional)
+        RHIBufferHandle      storageBuffer1{};  // binding 4 (StructuredBuffer_SRV, optional)
         uint32_t             groupsX = 1;
         uint32_t             groupsY = 1;
         uint32_t             groupsZ = 1;

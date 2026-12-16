@@ -25,42 +25,73 @@ namespace MyCoreEngine {
             float    cameraRight[4];
             float    cameraUp[4];
             float    sunDir[4];
+            float    sunColor[4];
+        };
+
+        struct alignas(16) RTInstanceInfoGPU {
+            uint32_t normalOffset;
+            float    metallic;
+            float    roughness;
+            uint32_t flags;
+            float    baseColor[4];
         };
 
         void mat4ToRowMajor3x4(const glm::mat4& m, float out[12]) {
-            // GLM is column-major: m[col][row]
             out[0] = m[0][0]; out[1] = m[1][0]; out[2]  = m[2][0]; out[3]  = m[3][0];
             out[4] = m[0][1]; out[5] = m[1][1]; out[6]  = m[2][1]; out[7]  = m[3][1];
             out[8] = m[0][2]; out[9] = m[1][2]; out[10] = m[2][2]; out[11] = m[3][2];
         }
 
-        // Unit cube centered at origin [-0.5, 0.5]^3 (12 triangles = 36 float3 vertices)
-        std::vector<float> makeUnitCubeVertices() {
+        // Unit cube centered at origin [-0.5, 0.5]^3 (12 triangles = 36 vertices)
+        void makeUnitCubeGeometry(std::vector<float>& outPos, std::vector<float>& outNormals4) {
             const float v[8][3] = {
                 {-0.5f,-0.5f,-0.5f}, { 0.5f,-0.5f,-0.5f}, { 0.5f, 0.5f,-0.5f}, {-0.5f, 0.5f,-0.5f},
                 {-0.5f,-0.5f, 0.5f}, { 0.5f,-0.5f, 0.5f}, { 0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f}
             };
-            const int idx[36] = {
-                0,1,2, 0,2,3,  4,6,5, 4,7,6,
-                0,4,5, 0,5,1,  3,2,6, 3,6,7,
-                0,3,7, 0,7,4,  1,5,6, 1,6,2
+            const int faces[6][6] = {
+                {0,1,2, 0,2,3}, // -Z
+                {4,6,5, 4,7,6}, // +Z
+                {0,4,5, 0,5,1}, // -Y
+                {3,2,6, 3,6,7}, // +Y
+                {0,3,7, 0,7,4}, // -X
+                {1,5,6, 1,6,2}, // +X
             };
-            std::vector<float> out;
-            out.reserve(36 * 3);
-            for (int i : idx) {
-                out.push_back(v[i][0]);
-                out.push_back(v[i][1]);
-                out.push_back(v[i][2]);
+            const float fn[6][3] = {
+                {0,0,-1}, {0,0,1}, {0,-1,0}, {0,1,0}, {-1,0,0}, {1,0,0}
+            };
+            outPos.reserve(36 * 3);
+            outNormals4.reserve(36 * 4);
+            for (int f = 0; f < 6; ++f) {
+                for (int k = 0; k < 6; ++k) {
+                    const int i = faces[f][k];
+                    outPos.push_back(v[i][0]);
+                    outPos.push_back(v[i][1]);
+                    outPos.push_back(v[i][2]);
+                    outNormals4.push_back(fn[f][0]);
+                    outNormals4.push_back(fn[f][1]);
+                    outNormals4.push_back(fn[f][2]);
+                    outNormals4.push_back(0.0f);
+                }
             }
-            return out;
         }
 
-        // Large studio ground plane at y = 0 ([-100, 100]^2)
-        std::vector<float> makeGroundPlaneVertices() {
-            return {
-                -100.f, 0.f, -100.f,   100.f, 0.f, -100.f,   100.f, 0.f,  100.f,
-                -100.f, 0.f, -100.f,   100.f, 0.f,  100.f,  -100.f, 0.f,  100.f
+        void pushTriangleNormals(const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2,
+                                 const glm::vec3& n0, const glm::vec3& n1, const glm::vec3& n2,
+                                 std::vector<float>& outNormals4) {
+            glm::vec3 faceN = glm::cross(p1 - p0, p2 - p0);
+            const float fl = glm::length(faceN);
+            faceN = (fl > 1e-6f) ? (faceN / fl) : glm::vec3(0.f, 1.f, 0.f);
+            auto emit = [&](const glm::vec3& n) {
+                const float l = glm::length(n);
+                const glm::vec3 nn = (l > 1e-4f) ? (n / l) : faceN;
+                outNormals4.push_back(nn.x);
+                outNormals4.push_back(nn.y);
+                outNormals4.push_back(nn.z);
+                outNormals4.push_back(0.0f);
             };
+            emit(n0);
+            emit(n1);
+            emit(n2);
         }
 
     } // namespace
@@ -69,6 +100,7 @@ namespace MyCoreEngine {
         struct CachedBlas {
             RHIBufferHandle      vb{};
             RHIAccelStructHandle blas{};
+            uint32_t             normalOffset = 0; // in float4 elements inside allNormals
         };
 
         IRHIBackend*     rhi = nullptr;
@@ -79,9 +111,17 @@ namespace MyCoreEngine {
         uint32_t         outputW = 0;
         uint32_t         outputH = 0;
 
-        CachedBlas       groundBlas{};
         CachedBlas       cubeBlas{};
         std::unordered_map<const Model*, CachedBlas> modelBlasCache;
+
+        // Global packed float4 vertex normals across all cached BLASes
+        std::vector<float> allNormals4;
+        RHIBufferHandle    normalsBuf{};
+        bool               normalsDirty = true;
+
+        // Per-frame instance material & normal-offset table
+        RHIBufferHandle    instancesBuf{};
+        size_t             instancesBufBytes = 0;
 
         RHIAccelStructHandle tlas{};
         uint32_t             tlasCapacity = 0;
@@ -90,7 +130,9 @@ namespace MyCoreEngine {
         float            lastGpuMs = 0.0f;
         std::string      lastError;
 
-        CachedBlas buildBlasFromPositions(const std::vector<float>& positions, const char* name) {
+        CachedBlas buildBlas(const std::vector<float>& positions,
+                             const std::vector<float>& normals4,
+                             const char* name) {
             CachedBlas cb{};
             if (!rhi || positions.size() < 9) return cb;
             const uint32_t vertCount = static_cast<uint32_t>(positions.size() / 3);
@@ -115,44 +157,102 @@ namespace MyCoreEngine {
                 rhi->DestroyBuffer(cb.vb);
                 return {};
             }
+
+            cb.normalOffset = static_cast<uint32_t>(allNormals4.size() / 4);
+            allNormals4.insert(allNormals4.end(), normals4.begin(), normals4.end());
+            normalsDirty = true;
             return cb;
         }
 
-        RHIAccelStructHandle getOrCreateModelBlas(const Model* model) {
-            if (!model) return cubeBlas.blas;
+        const CachedBlas& getOrCreateModelBlas(const Model* model) {
+            if (!model) return cubeBlas;
             auto it = modelBlasCache.find(model);
             if (it != modelBlasCache.end()) {
-                return it->second.blas.IsValid() ? it->second.blas : cubeBlas.blas;
+                return it->second.blas.IsValid() ? it->second : cubeBlas;
             }
-            // Flatten model meshes into a single float3 triangle soup for BLAS
+
             std::vector<float> tris;
+            std::vector<float> norms;
             for (const auto& mesh : model->Meshes()) {
                 const auto& verts = mesh.Vertices();
                 const auto& idxs = mesh.Indices();
                 if (!idxs.empty()) {
-                    tris.reserve(tris.size() + idxs.size() * 3);
-                    for (unsigned int idx : idxs) {
-                        if (idx < verts.size()) {
-                            const auto& p = verts[idx].Position;
-                            tris.push_back(p.x);
-                            tris.push_back(p.y);
-                            tris.push_back(p.z);
-                        }
+                    const size_t triNum = idxs.size() / 3;
+                    tris.reserve(tris.size() + triNum * 9);
+                    norms.reserve(norms.size() + triNum * 12);
+                    for (size_t t = 0; t + 2 < idxs.size(); t += 3) {
+                        const unsigned i0 = idxs[t], i1 = idxs[t + 1], i2 = idxs[t + 2];
+                        if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
+                        const auto& v0 = verts[i0];
+                        const auto& v1 = verts[i1];
+                        const auto& v2 = verts[i2];
+                        tris.push_back(v0.Position.x); tris.push_back(v0.Position.y); tris.push_back(v0.Position.z);
+                        tris.push_back(v1.Position.x); tris.push_back(v1.Position.y); tris.push_back(v1.Position.z);
+                        tris.push_back(v2.Position.x); tris.push_back(v2.Position.y); tris.push_back(v2.Position.z);
+                        pushTriangleNormals(v0.Position, v1.Position, v2.Position,
+                                            v0.Normal, v1.Normal, v2.Normal, norms);
                     }
                 } else {
-                    tris.reserve(tris.size() + verts.size() * 3);
-                    for (const auto& v : verts) {
-                        tris.push_back(v.Position.x);
-                        tris.push_back(v.Position.y);
-                        tris.push_back(v.Position.z);
+                    const size_t triNum = verts.size() / 3;
+                    tris.reserve(tris.size() + triNum * 9);
+                    norms.reserve(norms.size() + triNum * 12);
+                    for (size_t t = 0; t + 2 < verts.size(); t += 3) {
+                        const auto& v0 = verts[t];
+                        const auto& v1 = verts[t + 1];
+                        const auto& v2 = verts[t + 2];
+                        tris.push_back(v0.Position.x); tris.push_back(v0.Position.y); tris.push_back(v0.Position.z);
+                        tris.push_back(v1.Position.x); tris.push_back(v1.Position.y); tris.push_back(v1.Position.z);
+                        tris.push_back(v2.Position.x); tris.push_back(v2.Position.y); tris.push_back(v2.Position.z);
+                        pushTriangleNormals(v0.Position, v1.Position, v2.Position,
+                                            v0.Normal, v1.Normal, v2.Normal, norms);
                     }
                 }
             }
             CachedBlas cb = (tris.size() >= 9)
-                ? buildBlasFromPositions(tris, model->SourcePath().empty() ? "Model" : model->SourcePath().c_str())
+                ? buildBlas(tris, norms, model->SourcePath().empty() ? "Model" : model->SourcePath().c_str())
                 : CachedBlas{};
-            modelBlasCache[model] = cb;
-            return cb.blas.IsValid() ? cb.blas : cubeBlas.blas;
+            auto [ins, _] = modelBlasCache.emplace(model, cb);
+            return ins->second.blas.IsValid() ? ins->second : cubeBlas;
+        }
+
+        bool syncNormalsBuffer() {
+            if (!normalsDirty && normalsBuf.IsValid()) return true;
+            if (allNormals4.empty()) return false;
+            if (normalsBuf.IsValid()) {
+                rhi->DestroyBuffer(normalsBuf);
+                normalsBuf = {};
+            }
+            RHIBufferDesc bd;
+            bd.sizeBytes = allNormals4.size() * sizeof(float);
+            bd.structStride = sizeof(float) * 4;
+            bd.usageFlags = static_cast<uint32_t>(BufferUsage::Storage);
+            bd.initialData = allNormals4.data();
+            bd.debugName = "RTGlobalNormals";
+            normalsBuf = rhi->CreateBuffer(bd);
+            if (!normalsBuf.IsValid()) return false;
+            normalsDirty = false;
+            return true;
+        }
+
+        bool uploadInstancesBuffer(const std::vector<RTInstanceInfoGPU>& infos) {
+            if (infos.empty()) return false;
+            const size_t bytes = infos.size() * sizeof(RTInstanceInfoGPU);
+            if (!instancesBuf.IsValid() || bytes > instancesBufBytes) {
+                if (instancesBuf.IsValid()) {
+                    rhi->DestroyBuffer(instancesBuf);
+                    instancesBuf = {};
+                }
+                const size_t allocBytes = std::max<size_t>(bytes, 64 * sizeof(RTInstanceInfoGPU));
+                RHIBufferDesc bd;
+                bd.sizeBytes = allocBytes;
+                bd.structStride = sizeof(RTInstanceInfoGPU);
+                bd.usageFlags = static_cast<uint32_t>(BufferUsage::Storage);
+                bd.debugName = "RTInstanceMaterials";
+                instancesBuf = rhi->CreateBuffer(bd);
+                if (!instancesBuf.IsValid()) return false;
+                instancesBufBytes = allocBytes;
+            }
+            return rhi->UpdateBuffer(instancesBuf, 0, infos.data(), bytes);
         }
 
         bool ensureOutputTexture(uint32_t w, uint32_t h) {
@@ -244,10 +344,11 @@ namespace MyCoreEngine {
             return false;
         }
 
-        impl_->groundBlas = impl_->buildBlasFromPositions(makeGroundPlaneVertices(), "RTGroundPlane");
-        impl_->cubeBlas   = impl_->buildBlasFromPositions(makeUnitCubeVertices(),    "RTUnitCube");
-        if (!impl_->groundBlas.blas.IsValid() || !impl_->cubeBlas.blas.IsValid()) {
-            impl_->lastError = "Failed to build base primitive BLASes";
+        std::vector<float> cubePos, cubeNorm;
+        makeUnitCubeGeometry(cubePos, cubeNorm);
+        impl_->cubeBlas = impl_->buildBlas(cubePos, cubeNorm, "RTUnitCube");
+        if (!impl_->cubeBlas.blas.IsValid()) {
+            impl_->lastError = "Failed to build unit cube BLAS";
             Shutdown();
             return false;
         }
@@ -264,6 +365,8 @@ namespace MyCoreEngine {
 
         if (impl_->tlas.IsValid())          rhi->DestroyAccelerationStructure(impl_->tlas);
         if (impl_->outputTex.IsValid())     rhi->DestroyTexture(impl_->outputTex);
+        if (impl_->instancesBuf.IsValid())  rhi->DestroyBuffer(impl_->instancesBuf);
+        if (impl_->normalsBuf.IsValid())    rhi->DestroyBuffer(impl_->normalsBuf);
         if (impl_->ubo.IsValid())           rhi->DestroyBuffer(impl_->ubo);
         if (impl_->computeShader.IsValid()) rhi->DestroyShader(impl_->computeShader);
 
@@ -272,16 +375,20 @@ namespace MyCoreEngine {
             if (cb.vb.IsValid())   rhi->DestroyBuffer(cb.vb);
             cb = {};
         };
-        destroyBlas(impl_->groundBlas);
         destroyBlas(impl_->cubeBlas);
         for (auto& [ptr, cb] : impl_->modelBlasCache) destroyBlas(cb);
         impl_->modelBlasCache.clear();
+        impl_->allNormals4.clear();
 
         impl_->tlas = {};
         impl_->tlasCapacity = 0;
         impl_->outputTex = {};
         impl_->outputW = 0;
         impl_->outputH = 0;
+        impl_->instancesBuf = {};
+        impl_->instancesBufBytes = 0;
+        impl_->normalsBuf = {};
+        impl_->normalsDirty = true;
         impl_->ubo = {};
         impl_->computeShader = {};
         impl_->rhi = nullptr;
@@ -300,41 +407,89 @@ namespace MyCoreEngine {
 
         scene.UpdateTransforms();
 
-        // Collect TLAS instances: instance 0 = studio floor plane, 1..N = ECS entities
-        std::vector<RHIRayTracingInstance> instances;
-        {
-            RHIRayTracingInstance floorInst;
-            floorInst.blas = impl_->groundBlas.blas;
-            floorInst.instanceID = 0;
-            floorInst.instanceMask = 0xFF;
-            mat4ToRowMajor3x4(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.01f, 0.0f)),
-                              floorInst.transform3x4);
-            instances.push_back(floorInst);
+        // Check whether the scene has real ModelComponents; if so, render ONLY
+        // real ModelComponents (matching the OpenGL renderer 1-to-1 with zero
+        // synthetic floor or mystery cubes for empty/HUD entities). Only fall
+        // back to cube proxies for bare Transform-only scenes (headless tests).
+        auto& reg = scene.registry;
+        bool sceneHasModels = false;
+        for (auto e : reg.view<Transform, ModelComponent>()) {
+            if (reg.get<ModelComponent>(e).model != nullptr) {
+                sceneHasModels = true;
+                break;
+            }
         }
 
-        uint32_t nextInstanceId = 1;
-        auto& reg = scene.registry;
+        std::vector<RHIRayTracingInstance> instances;
+        std::vector<RTInstanceInfoGPU>     instanceInfos;
+
+        auto pickMaterial = [&](entt::entity e, const Model* model) -> Material {
+            Material m;
+            if (auto* ov = reg.try_get<MaterialOverrides>(e)) {
+                auto it = ov->byIndex.find(0);
+                if (it != ov->byIndex.end() && it->second) return *it->second;
+            }
+            if (model && !model->Materials().empty()) {
+                for (const auto& mh : model->Materials()) {
+                    if (mh) return *mh;
+                }
+            }
+            return m;
+        };
+
         for (auto e : reg.view<Transform>()) {
-            // Skip camera-only or light-only helper entities without geometry
-            const bool hasModel = reg.all_of<ModelComponent>(e) &&
-                                  reg.get<ModelComponent>(e).model != nullptr;
-            if (!hasModel && (reg.all_of<CameraComponent>(e) || reg.all_of<LightComponent>(e))) {
+            const Model* model = nullptr;
+            if (auto* mc = reg.try_get<ModelComponent>(e)) model = mc->model.get();
+            if (sceneHasModels && !model) continue;
+            if (!sceneHasModels && (reg.all_of<CameraComponent>(e) || reg.all_of<LightComponent>(e))) {
                 continue;
             }
+
             const auto& xf = reg.get<Transform>(e);
+            const Impl::CachedBlas& cb = model ? impl_->getOrCreateModelBlas(model) : impl_->cubeBlas;
+            if (!cb.blas.IsValid()) continue;
+
+            const Material mat = pickMaterial(e, model);
+            const uint32_t id = static_cast<uint32_t>(instances.size());
+
             RHIRayTracingInstance inst;
-            inst.blas = hasModel
-                ? impl_->getOrCreateModelBlas(reg.get<ModelComponent>(e).model.get())
-                : impl_->cubeBlas.blas;
-            inst.instanceID = nextInstanceId++;
+            inst.blas = cb.blas;
+            inst.instanceID = id;
             inst.instanceMask = 0xFF;
             mat4ToRowMajor3x4(xf.modelMatrix, inst.transform3x4);
             instances.push_back(inst);
+
+            RTInstanceInfoGPU info{};
+            info.normalOffset = cb.normalOffset;
+            info.metallic = mat.metallic;
+            info.roughness = std::clamp(mat.roughness, 0.05f, 1.0f);
+            info.flags = 0;
+            info.baseColor[0] = mat.baseColor.r;
+            info.baseColor[1] = mat.baseColor.g;
+            info.baseColor[2] = mat.baseColor.b;
+            info.baseColor[3] = 1.0f;
+            instanceInfos.push_back(info);
         }
 
-        if (!impl_->ensureTlasCapacity(static_cast<uint32_t>(instances.size())) ||
+        // Empty scene guard: keep a single invisible degenerate or sky-only dispatch safe
+        if (instances.empty()) {
+            RHIRayTracingInstance dummy;
+            dummy.blas = impl_->cubeBlas.blas;
+            dummy.instanceID = 0;
+            dummy.instanceMask = 0x00; // masked out so primary rays see pure sky
+            instances.push_back(dummy);
+            RTInstanceInfoGPU info{};
+            info.normalOffset = impl_->cubeBlas.normalOffset;
+            info.roughness = 0.5f;
+            info.baseColor[0] = info.baseColor[1] = info.baseColor[2] = info.baseColor[3] = 1.0f;
+            instanceInfos.push_back(info);
+        }
+
+        if (!impl_->syncNormalsBuffer() ||
+            !impl_->uploadInstancesBuffer(instanceInfos) ||
+            !impl_->ensureTlasCapacity(static_cast<uint32_t>(instances.size())) ||
             !impl_->ensureOutputTexture(width, height)) {
-            impl_->lastError = "Failed to allocate RT TLAS or output texture";
+            impl_->lastError = "Failed to allocate RT GPU buffers/TLAS/output texture";
             return false;
         }
 
@@ -350,11 +505,13 @@ namespace MyCoreEngine {
         const glm::vec3 up = glm::length(camera.up) > 1e-4f
             ? glm::normalize(camera.up) : glm::cross(rgt, fwd);
 
-        // Scene::LightDir() points from the sun downward by default; normalize toward sun
         glm::vec3 sun = -scene.LightDir();
         if (glm::length(sun) < 1e-4f) sun = glm::vec3(0.45f, 0.85f, 0.35f);
         sun = glm::normalize(sun);
         if (sun.y < 0.05f) sun = -sun;
+
+        const glm::vec3 sunCol = scene.LightColor();
+        const float sunInt = std::max(scene.LightIntensity(), 0.5f);
 
         SceneRayParamsUBO params{};
         params.width = width;
@@ -369,6 +526,11 @@ namespace MyCoreEngine {
         params.cameraRight[0]   = rgt.x; params.cameraRight[1]   = rgt.y; params.cameraRight[2]   = rgt.z;
         params.cameraUp[0]      = up.x;  params.cameraUp[1]      = up.y;  params.cameraUp[2]      = up.z;
         params.sunDir[0]        = sun.x; params.sunDir[1]        = sun.y; params.sunDir[2]        = sun.z;
+        params.sunDir[3]        = sunInt;
+        params.sunColor[0]      = sunCol.r;
+        params.sunColor[1]      = sunCol.g;
+        params.sunColor[2]      = sunCol.b;
+        params.sunColor[3]      = 1.0f;
 
         if (!impl_->rhi->UpdateBuffer(impl_->ubo, 0, &params, sizeof(params))) {
             impl_->lastError = "Failed to update RTSceneParamsUBO";
@@ -376,10 +538,12 @@ namespace MyCoreEngine {
         }
 
         RHIRayQueryDispatchDesc disp;
-        disp.computeShader = impl_->computeShader;
-        disp.outputTexture = impl_->outputTex;
-        disp.tlas = impl_->tlas;
-        disp.uniformBuffer = impl_->ubo;
+        disp.computeShader  = impl_->computeShader;
+        disp.outputTexture  = impl_->outputTex;
+        disp.tlas           = impl_->tlas;
+        disp.uniformBuffer  = impl_->ubo;
+        disp.storageBuffer0 = impl_->instancesBuf;
+        disp.storageBuffer1 = impl_->normalsBuf;
         disp.groupsX = (width + 7u) / 8u;
         disp.groupsY = (height + 7u) / 8u;
         disp.groupsZ = 1u;
