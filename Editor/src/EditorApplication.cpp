@@ -456,10 +456,24 @@ void EditorApplication::Run() {
                                     activeRenderBackend_ = name;
                                     initRhiProbe_(name);
                                     saveEngineV2Settings_();
+                                    renderBackendRestartPrompt_ = true;
                                 }
                                 if (sel) ImGui::SetItemDefaultFocus();
                             }
                             ImGui::EndCombo();
+                        }
+
+                        if (renderBackendRestartPrompt_) {
+                            ImGui::TextColored(ImVec4(1.f, 0.8f, 0.3f, 1.f),
+                                               "Renderer changed to %s (saved to project.json). Restart recommended for a clean GPU context.",
+                                               activeRenderBackend_.c_str());
+                            if (ImGui::SmallButton("Restart Editor Now")) {
+                                restartEditorProcess_();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Dismiss")) {
+                                renderBackendRestartPrompt_ = false;
+                            }
                         }
 
                         if (ImGui::Checkbox("Enable Hardware Ray Tracing (RayQuery)", &enableRayTracing_)) {
@@ -473,8 +487,21 @@ void EditorApplication::Run() {
                                         c.supportsRayQuery ? "YES" : "No",
                                         c.supportsRayTracingPipeline ? "YES" : "No",
                                         c.supportsCompute ? "YES" : "No");
+                            if (rhiProbe_->IsDeviceLost()) {
+                                ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f), "GPU Device Lost (VK_ERROR_DEVICE_LOST / TDR)!");
+                            }
+                            if (ImGui::SmallButton("Reinitialize RHI Device")) {
+                                initRhiProbe_(activeRenderBackend_);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Restart Editor")) {
+                                restartEditorProcess_();
+                            }
                         } else {
                             ImGui::TextDisabled("No active RHI probe initialized.");
+                            if (ImGui::SmallButton("Initialize RHI")) {
+                                initRhiProbe_(activeRenderBackend_);
+                            }
                         }
                         ImGui::TextDisabled("Slang Shader Compiler: %s",
                                             MyCoreEngine::ShaderCompiler::IsAvailable() ? "Enabled (SPIR-V / HLSL / GLSL)" : "Unavailable");
@@ -788,6 +815,11 @@ void EditorApplication::Run() {
         }
 
         ui_.EndFrame();
+        // Drain NVRHI's retired command buffers and staging upload heaps every frame
+        // so Vulkan VRAM and command pool allocations stay strictly constant.
+        if (rhiProbe_ && rhiProbe_->IsInitialized() && !rhiProbe_->IsDeviceLost()) {
+            rhiProbe_->EndFrame();
+        }
     });
 
     // Edit mode by default: gameplay hooks (FixedUpdate/Update) only tick
@@ -1383,7 +1415,7 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     ImGui::BeginDisabled(!vkRegistered);
     if (ImGui::Checkbox("Vulkan RT", &vulkanRtViewport_)) {
         if (vulkanRtViewport_) {
-            if (!rhiProbe_ || !rhiProbe_->IsInitialized() ||
+            if (!rhiProbe_ || !rhiProbe_->IsInitialized() || rhiProbe_->IsDeviceLost() ||
                 rhiProbe_->API() != GraphicsAPI::Vulkan) {
                 initRhiProbe_("Vulkan");
                 vulkanRtViewport_ = true; // initRhiProbe_ resets the flag
@@ -1395,6 +1427,11 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
                 engineV2Status_ = "Vulkan RT init failed: " + vkRtRenderer_.LastError();
                 CSE_LOG_ERROR("Editor", engineV2Status_);
             }
+        } else {
+            // Release OpenGL interop handles cleanly before leaving RT mode
+            glFinish();
+            releaseRtInterop_();
+            rtLastW_ = rtLastH_ = 0;
         }
     }
     ImGui::EndDisabled();
@@ -1424,9 +1461,12 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             ImGui::Checkbox("2nd-Bounce Reflections", &enableRayTracing_);
             ImGui::SetNextItemWidth(140.f);
             ImGui::SliderFloat("Exposure", &rtExposure_, 0.25f, 3.0f, "%.2f");
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::SliderFloat("Res Scale", &rtResScale_, 0.50f, 1.0f, "%.0f%%");
             ImGui::Separator();
-            ImGui::TextDisabled("GPU Interop: %s | HDRI IBL: %s",
-                                (rtInteropSupported_ && rtInteropTex_ != 0) ? "Zero-Copy VRAM" : "CPU Readback",
+            ImGui::TextDisabled("RT Size: %ux%u | Interop: %s | HDRI: %s",
+                                rtLastW_, rtLastH_,
+                                (rtInteropSupported_ && rtInteropTex_ != 0) ? "Zero-Copy" : "Readback",
                                 vkRtRenderer_.HasHdrEnvironment() ? "Active" : "Procedural");
             ImGui::EndPopup();
         }
@@ -1441,12 +1481,41 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
 
     bool drewVulkanRt = false;
     if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized() &&
+        rhiProbe_ && !rhiProbe_->IsDeviceLost() &&
         imageSize.x >= 16.f && imageSize.y >= 16.f) {
-        // Zero-copy VRAM interop scales smoothly up to full 1080p; CPU readback caps at 960x540
-        const uint32_t maxW = (!rtInteropProbed_ || rtInteropSupported_) ? 1920u : 960u;
-        const uint32_t maxH = (!rtInteropProbed_ || rtInteropSupported_) ? 1080u : 540u;
-        const uint32_t rtW = std::min<uint32_t>(maxW, static_cast<uint32_t>(imageSize.x));
-        const uint32_t rtH = std::min<uint32_t>(maxH, static_cast<uint32_t>(imageSize.y));
+        // Compute scaled RT resolution rounded to 8px compute-group boundaries.
+        // Cap at 1280x720 below 95% scale (and 1920x1080 at 100%) to prevent
+        // Windows 2s TDR spikes on dense 400+ instance closeups.
+        const uint32_t maxW = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1920u : 1280u;
+        const uint32_t maxH = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1080u : 720u;
+        uint32_t rtW = std::clamp<uint32_t>(static_cast<uint32_t>(imageSize.x * rtResScale_), 16u, maxW);
+        uint32_t rtH = std::clamp<uint32_t>(static_cast<uint32_t>(imageSize.y * rtResScale_), 16u, maxH);
+        rtW = std::max(16u, (rtW / 8u) * 8u);
+        rtH = std::max(16u, (rtH / 8u) * 8u);
+
+        // Debounce reallocations while dragging a dock splitter (prevents 60x/s VkImage churn)
+        if (rtLastW_ != 0 && rtLastH_ != 0 && (rtW != rtLastW_ || rtH != rtLastH_) &&
+            ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            rtW = rtLastW_;
+            rtH = rtLastH_;
+        }
+
+        // CRITICAL CROSS-API SAFETY:
+        // 1. Before Vulkan resizes/frees outputTex, drain OpenGL (glFinish) and
+        //    delete OpenGL's imported memory object FIRST so Vulkan never frees
+        //    VkDeviceMemory while OpenGL still references it!
+        // 2. When Zero-Copy VRAM interop is active, glFinish() ensures OpenGL's
+        //    previous frame ImGui draw is done sampling rtInteropTex_ before
+        //    Vulkan overwrites it in VRAM.
+        if (rtW != rtLastW_ || rtH != rtLastH_) {
+            glFinish();
+            releaseRtInterop_();
+            rtLastW_ = rtW;
+            rtLastH_ = rtH;
+        } else if (rtInteropTex_ != 0) {
+            glFinish();
+        }
+
         RTCameraParams rtCam;
         const Camera& camRef = camera();
         rtCam.position              = camRef.Position;
@@ -1470,7 +1539,7 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
                 drewVulkanRt = true;
             }
         }
-        if (!drewVulkanRt &&
+        if (!drewVulkanRt && !rhiProbe_->IsDeviceLost() &&
             vkRtRenderer_.RenderScene(scene, rtCam, rtW, rtH, (float)glfwGetTime(), rtPixels_) &&
             rtPixels_.size() == static_cast<size_t>(rtW) * rtH * 4u) {
             if (rtDisplayTex_ == 0) {
@@ -1496,6 +1565,16 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             ImGui::Image((ImTextureID)(intptr_t)rtDisplayTex_,
                          imageSize, ImVec2(0, 0), ImVec2(1, 1));
             drewVulkanRt = true;
+        }
+
+        if (rhiProbe_->IsDeviceLost()) {
+            glFinish();
+            releaseRtInterop_();
+            vkRtRenderer_.Shutdown();
+            vulkanRtViewport_ = false;
+            rtLastW_ = rtLastH_ = 0;
+            engineV2Status_ = "Vulkan GPU device lost (TDR) — switched back to OpenGL. Click 'Reinitialize RHI Device' in Settings -> Engine v2 to recover.";
+            CSE_LOG_ERROR("Editor", engineV2Status_);
         }
     }
 
@@ -3118,7 +3197,9 @@ void EditorApplication::saveEngineV2Settings_()
 
 void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
 {
+    if (glfwGetCurrentContext() != nullptr) glFinish();
     releaseRtInterop_();
+    rtLastW_ = rtLastH_ = 0;
     vkRtRenderer_.Shutdown();
     vulkanRtViewport_ = false;
     if (rhiProbe_) {
@@ -3139,6 +3220,16 @@ void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
     if (preferredBackend != "Vulkan" && tryBackend("Vulkan")) return;
     if (preferredBackend != "OpenGL" && tryBackend("OpenGL")) return;
     tryBackend("Null");
+}
+
+void EditorApplication::restartEditorProcess_()
+{
+    saveEngineV2Settings_();
+    if (editor::RelaunchCurrentExecutable()) {
+        glfwSetWindowShouldClose(GetNativeWindow(), 1);
+        return;
+    }
+    engineV2Status_ = "Saved renderer setting — please close and relaunch Editor.exe to apply.";
 }
 
 namespace {

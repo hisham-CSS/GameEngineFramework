@@ -145,22 +145,36 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
         }
     }
 
-    // Frame 4: verify zero-readback Win32 shared VRAM handle export on Windows Vulkan GPUs
-#ifdef _WIN32
+    // Frame 4: 60-frame + multi-resize soak test (verifies NVRHI GC & zero device-lost/leaks)
     {
-        uint64_t handle = 0;
-        uint64_t allocBytes = 0;
-        uint32_t outW = 0, outH = 0;
-        if (rt.GetOutputSharedHandle(handle, allocBytes, outW, outH)) {
-            EXPECT_NE(handle, 0u);
-            EXPECT_GT(allocBytes, 0u);
-            EXPECT_EQ(outW, kW);
-            EXPECT_EQ(outH, kH);
-            ::CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
-            std::cout << "[VulkanRTScene] Zero-copy Win32 VRAM handle exported (" << allocBytes << " bytes)\n";
-        }
-    }
+        const std::size_t baselineResources = vk->LiveResourceCount();
+        const uint32_t sizes[3][2] = { { 128u, 96u }, { 256u, 144u }, { 192u, 108u } };
+        for (int s = 0; s < 3; ++s) {
+            const uint32_t rw = sizes[s][0];
+            const uint32_t rh = sizes[s][1];
+            for (int f = 0; f < 20; ++f) {
+                ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, rw, rh, 3.0f + (s * 20 + f) * 0.016f))
+                    << rt.LastError();
+                ASSERT_FALSE(vk->IsDeviceLost());
+                vk->EndFrame();
+            }
+#ifdef _WIN32
+            uint64_t handle = 0;
+            uint64_t allocBytes = 0;
+            uint32_t outW = 0, outH = 0;
+            if (rt.GetOutputSharedHandle(handle, allocBytes, outW, outH)) {
+                EXPECT_NE(handle, 0u);
+                EXPECT_GT(allocBytes, 0u);
+                EXPECT_EQ(outW, rw);
+                EXPECT_EQ(outH, rh);
+                ::CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
+            }
 #endif
+        }
+        EXPECT_EQ(vk->LiveResourceCount(), baselineResources);
+        std::cout << "[VulkanRTScene] 60-frame + 3-resize soak PASSED (deviceLost=NO, liveResources="
+                  << vk->LiveResourceCount() << ")\n";
+    }
 
     rt.Shutdown();
     vk->EndFrame();

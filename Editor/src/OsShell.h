@@ -22,4 +22,8 @@ namespace editor {
     std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path,
                                                   const std::filesystem::path& sourceRoot = {});
 
+    // Spawns a fresh detached instance of the currently running Editor executable
+    // (used when switching graphics backends requires a clean GPU context).
+    bool RelaunchCurrentExecutable();
+
 } // namespace editor

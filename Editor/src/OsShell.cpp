@@ -121,4 +121,25 @@ namespace editor {
         return path;
     }
 
+    bool RelaunchCurrentExecutable() {
+#ifdef _WIN32
+        wchar_t exePath[MAX_PATH] = {};
+        const DWORD len = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH) return false;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = std::wstring(L"\"") + exePath + L"\"";
+        if (::CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE,
+                             DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+            return true;
+        }
+        return false;
+#else
+        return false;
+#endif
+    }
+
 } // namespace editor

@@ -22,6 +22,7 @@
 #include <nvrhi/vulkan.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <unordered_map>
@@ -36,6 +37,8 @@ namespace MyCoreEngine {
     namespace {
         class NvrhiMessageBridge final : public nvrhi::IMessageCallback {
         public:
+            std::atomic<bool>* deviceLostFlag = nullptr;
+
             void message(nvrhi::MessageSeverity severity, const char* messageText) override {
                 if (!messageText) return;
                 LogLevel lvl = LogLevel::Info;
@@ -44,6 +47,13 @@ namespace MyCoreEngine {
                 case nvrhi::MessageSeverity::Warning: lvl = LogLevel::Warn;  break;
                 case nvrhi::MessageSeverity::Error:   lvl = LogLevel::Error; break;
                 case nvrhi::MessageSeverity::Fatal:   lvl = LogLevel::Fatal; break;
+                }
+                if (deviceLostFlag &&
+                    (severity == nvrhi::MessageSeverity::Fatal ||
+                     std::strstr(messageText, "DeviceLost") != nullptr ||
+                     std::strstr(messageText, "DEVICE_LOST") != nullptr ||
+                     std::strstr(messageText, "device lost") != nullptr)) {
+                    deviceLostFlag->store(true);
                 }
                 LogSystem::Instance().Log(lvl, "NVRHI", messageText);
             }
@@ -119,6 +129,7 @@ namespace MyCoreEngine {
         };
 
         bool                         initialized = false;
+        std::atomic<bool>            deviceLost{ false };
         RHICapabilities              caps{};
         NvrhiMessageBridge           msgCallback{};
         VkInstance                   vkInstance = VK_NULL_HANDLE;
@@ -443,6 +454,8 @@ namespace MyCoreEngine {
 #endif
 
         // Create NVRHI Vulkan Device
+        impl_->deviceLost.store(false);
+        impl_->msgCallback.deviceLostFlag = &impl_->deviceLost;
         nvrhi::vulkan::DeviceDesc nd{};
         nd.errorCB = &impl_->msgCallback;
         nd.instance = impl_->vkInstance;
@@ -504,7 +517,7 @@ namespace MyCoreEngine {
 
     void NvrhiVulkanBackend::Shutdown() {
         if (!impl_) return;
-        if (impl_->nvrhiDevice) {
+        if (impl_->nvrhiDevice && !impl_->deviceLost.load()) {
             impl_->nvrhiDevice->waitForIdle();
         }
         for (auto& c : impl_->rqCache) c.reset();
@@ -538,10 +551,12 @@ namespace MyCoreEngine {
         }
         impl_->vkPhysDev = VK_NULL_HANDLE;
         impl_->vkGraphicsQueue = VK_NULL_HANDLE;
+        impl_->deviceLost.store(false);
         impl_->initialized = false;
     }
 
     bool NvrhiVulkanBackend::IsInitialized() const { return impl_->initialized; }
+    bool NvrhiVulkanBackend::IsDeviceLost() const { return impl_ && impl_->deviceLost.load(); }
     const RHICapabilities& NvrhiVulkanBackend::Capabilities() const { return impl_->caps; }
 
     RHIBufferHandle NvrhiVulkanBackend::CreateBuffer(const RHIBufferDesc& desc) {
@@ -587,13 +602,14 @@ namespace MyCoreEngine {
 
     bool NvrhiVulkanBackend::UpdateBuffer(RHIBufferHandle handle, std::size_t offsetBytes,
                                           const void* data, std::size_t sizeBytes) {
+        if (impl_->deviceLost.load()) return false;
         auto it = impl_->buffers.find(handle.id);
         if (it == impl_->buffers.end() || !data || !impl_->uploadCmd) return false;
         impl_->uploadCmd->open();
         impl_->uploadCmd->writeBuffer(it->second, data, sizeBytes, offsetBytes);
         impl_->uploadCmd->close();
         impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
-        return true;
+        return !impl_->deviceLost.load();
     }
 
     RHITextureHandle NvrhiVulkanBackend::CreateTexture(const RHITextureDesc& desc) {
@@ -943,7 +959,7 @@ namespace MyCoreEngine {
     }
 
     bool NvrhiVulkanBackend::DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) {
-        if (!impl_->initialized || !impl_->uploadCmd || !impl_->caps.supportsRayQuery) return false;
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->uploadCmd || !impl_->caps.supportsRayQuery) return false;
 
         Impl::CachedRayQueryState* slot = nullptr;
         for (auto& c : impl_->rqCache) {
@@ -1109,7 +1125,7 @@ namespace MyCoreEngine {
     }
 
     bool NvrhiVulkanBackend::DispatchCompute(const RHIComputeDispatchDesc& desc) {
-        if (!impl_->initialized || !impl_->uploadCmd) return false;
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->uploadCmd) return false;
 
         Impl::CachedComputeState* slot = nullptr;
         for (auto& c : impl_->computeCache) {
@@ -1241,9 +1257,20 @@ namespace MyCoreEngine {
     }
 
     void NvrhiVulkanBackend::WaitIdle() {
-        if (!impl_->initialized || !impl_->nvrhiDevice) return;
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->nvrhiDevice) return;
         const auto t0 = std::chrono::steady_clock::now();
         impl_->nvrhiDevice->waitForIdle();
+        if (impl_->vkGraphicsQueue != VK_NULL_HANDLE) {
+            const VkResult qr = vkQueueWaitIdle(impl_->vkGraphicsQueue);
+            if (qr == VK_ERROR_DEVICE_LOST) {
+                impl_->deviceLost.store(true);
+                CSE_LOG_ERROR("RHI", "Vulkan GPU device lost (VK_ERROR_DEVICE_LOST / Windows TDR).");
+                return;
+            }
+        }
+        // Reclaim completed command buffers and NVRHI upload staging chunks every
+        // frame so long-running Vulkan RT sessions maintain constant VRAM usage.
+        impl_->nvrhiDevice->runGarbageCollection();
         const auto t1 = std::chrono::steady_clock::now();
         impl_->lastGpuFrameMs += std::chrono::duration<float, std::milli>(t1 - t0).count();
     }
@@ -1252,7 +1279,7 @@ namespace MyCoreEngine {
                                                   uint32_t width,
                                                   uint32_t height,
                                                   std::vector<uint8_t>& outRGBA) {
-        if (!impl_->initialized || !impl_->uploadCmd || width == 0 || height == 0) return false;
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->uploadCmd || width == 0 || height == 0) return false;
         auto txIt = impl_->textures.find(tex.id);
         if (txIt == impl_->textures.end()) return false;
 

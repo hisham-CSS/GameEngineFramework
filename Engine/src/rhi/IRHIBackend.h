@@ -84,6 +84,7 @@ namespace MyCoreEngine {
             return false;
         }
         virtual void WaitIdle() {}
+        virtual bool IsDeviceLost() const { return false; }
 
         // ---- Frame & Diagnostics ----
         virtual void   BeginFrame() {}

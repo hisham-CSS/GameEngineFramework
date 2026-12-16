@@ -113,6 +113,7 @@ private:
     void saveMasterVolume_();
     void saveEngineV2Settings_();
     void initRhiProbe_(const std::string& preferredBackend);
+    void restartEditorProcess_();
     void releaseRtInterop_();
     bool ensureRtInteropTexture_();
     MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
@@ -524,6 +525,10 @@ private:
     bool                                       rtEnableRtao_ = true;
     bool                                       rtEnableSoftShadows_ = true;
     float                                      rtExposure_ = 1.0f;
+    float                                      rtResScale_ = 0.75f;
+    uint32_t                                   rtLastW_ = 0;
+    uint32_t                                   rtLastH_ = 0;
+    bool                                       renderBackendRestartPrompt_ = false;
     bool                                       rtInteropProbed_ = false;
     bool                                       rtInteropSupported_ = false;
     unsigned int                               rtInteropTex_ = 0;

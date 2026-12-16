@@ -63,6 +63,7 @@ namespace MyCoreEngine {
                                        uint64_t& outHandle,
                                        uint64_t& outAllocationBytes) const override;
         void WaitIdle() override;
+        bool IsDeviceLost() const override;
 
         void        EndFrame() override;
         float       LastGpuFrameMs() const override;
