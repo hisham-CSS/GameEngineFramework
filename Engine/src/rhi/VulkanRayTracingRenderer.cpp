@@ -13,19 +13,17 @@
 #include <filesystem>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace MyCoreEngine {
 
     namespace {
 
-        constexpr uint32_t kAtlasGrid     = 4;
-        constexpr uint32_t kTileSize      = 512;
-        constexpr uint32_t kAtlasSize     = kAtlasGrid * kTileSize;    // 2048x2048 RGBA8 (16 tiles)
-        constexpr uint32_t kOrmTileSize   = 256;
-        constexpr uint32_t kOrmAtlasSize  = kAtlasGrid * kOrmTileSize; // 1024x1024 RGBA8 (16 tiles)
-        constexpr uint32_t kMaxEnvW       = 1024;
-        constexpr uint32_t kMaxEnvH       = 512;
-        constexpr uint32_t kMaxLights     = 64;
+        constexpr uint32_t kMaxBindlessAlbedoDim = 4096;
+        constexpr uint32_t kMaxBindlessOrmDim    = 2048;
+        constexpr uint32_t kMaxEnvW              = 1024;
+        constexpr uint32_t kMaxEnvH              = 512;
+        constexpr uint32_t kMaxLights            = 64;
 
         struct alignas(16) SceneRayParamsUBO {
             uint32_t width;
@@ -63,11 +61,9 @@ namespace MyCoreEngine {
             float    metallic;
             float    roughness;
             uint32_t flags;            // bit0=normalMap, bit1=roughMap, bit2=metalMap, bit3=aoMap,
-                                       // bit4=isToon, bit5=alphaMask, bit6=alphaBlend
+                                       // bit4=isToon, bit5=alphaMask, bit6=alphaBlend, bit7=emissiveMap
             float    baseColor[4];     // rgb = linear baseColor, a = scalar ao
-            float    albedoRect[4];    // u0, v0, uSpan, vSpan
-            float    normalRect[4];    // u0, v0, uSpan, vSpan
-            float    ormRect[4];       // u0, v0, uSpan, vSpan
+            uint32_t texIndices[4];    // x=albedoIdx, y=normalIdx, z=ormIdx, w=emissiveIdx
             float    emissive[4];      // rgb = linear emissive, a = opacity (Blend) or alphaCutoff (Mask)
             float    toonParams[4];    // x = bands, y = specStrength, z = specSize, w = rimStrength
         };
@@ -84,6 +80,15 @@ namespace MyCoreEngine {
             float dirAndType[4];
             float coneCos[4];
         };
+
+        uint64_t fnvMixBytes(uint64_t h, const void* ptr, size_t n) {
+            const auto* p = static_cast<const uint8_t*>(ptr);
+            for (size_t i = 0; i < n; ++i) {
+                h ^= p[i];
+                h *= 1099511628211ull;
+            }
+            return h;
+        }
 
         void mat4ToRowMajor3x4(const glm::mat4& m, float out[12]) {
             out[0] = m[0][0]; out[1] = m[1][0]; out[2]  = m[2][0]; out[3]  = m[3][0];
@@ -155,21 +160,21 @@ namespace MyCoreEngine {
             }
         }
 
-        void pushTriangleAttrs(const Vertex& v0, const Vertex& v1, const Vertex& v2,
+        void pushTriangleAttrs(const glm::vec3& p0, const glm::vec3& n0, const glm::vec2& uv0,
+                               const glm::vec3& p1, const glm::vec3& n1, const glm::vec2& uv1,
+                               const glm::vec3& p2, const glm::vec3& n2, const glm::vec2& uv2,
                                std::vector<RTVertexAttrGPU>& outAttrs) {
-            glm::vec3 faceN = glm::cross(v1.Position - v0.Position, v2.Position - v0.Position);
+            glm::vec3 faceN = glm::cross(p1 - p0, p2 - p0);
             const float fl = glm::length(faceN);
             faceN = (fl > 1e-6f) ? (faceN / fl) : glm::vec3(0.f, 1.f, 0.f);
 
             glm::vec3 triT(1.f, 0.f, 0.f);
             float triSign = 1.0f;
-            computeTriangleTangent(v0.Position, v1.Position, v2.Position,
-                                   v0.TexCoords, v1.TexCoords, v2.TexCoords,
-                                   faceN, triT, triSign);
+            computeTriangleTangent(p0, p1, p2, uv0, uv1, uv2, faceN, triT, triSign);
 
-            auto emit = [&](const Vertex& v) {
-                const float l = glm::length(v.Normal);
-                const glm::vec3 nn = (l > 1e-4f) ? (v.Normal / l) : faceN;
+            auto emit = [&](const glm::vec3& nIn, const glm::vec2& uv) {
+                const float l = glm::length(nIn);
+                const glm::vec3 nn = (l > 1e-4f) ? (nIn / l) : faceN;
                 glm::vec3 tt = triT - nn * glm::dot(nn, triT);
                 const float tl = glm::length(tt);
                 if (tl > 1e-5f) {
@@ -182,156 +187,105 @@ namespace MyCoreEngine {
                 a.normalAndU[0] = nn.x;
                 a.normalAndU[1] = nn.y;
                 a.normalAndU[2] = nn.z;
-                a.normalAndU[3] = v.TexCoords.x;
+                a.normalAndU[3] = uv.x;
                 a.tangentAndV[0] = tt.x;
                 a.tangentAndV[1] = tt.y;
                 a.tangentAndV[2] = tt.z;
-                a.tangentAndV[3] = v.TexCoords.y;
+                a.tangentAndV[3] = uv.y;
                 a.bitangentSign[0] = triSign;
                 outAttrs.push_back(a);
             };
-            emit(v0);
-            emit(v1);
-            emit(v2);
+            emit(n0, uv0);
+            emit(n1, uv1);
+            emit(n2, uv2);
         }
 
-        void tileRect(uint32_t tileIdx, uint32_t atlasSize, float outRect[4]) {
-            const uint32_t tx = tileIdx % kAtlasGrid;
-            const uint32_t ty = tileIdx / kAtlasGrid;
-            const float pad = 1.0f / static_cast<float>(atlasSize);
-            const float inv = 1.0f / static_cast<float>(kAtlasGrid);
-            outRect[0] = tx * inv + pad;
-            outRect[1] = ty * inv + pad;
-            outRect[2] = inv - 2.0f * pad;
-            outRect[3] = inv - 2.0f * pad;
+        void pushTriangleAttrs(const Vertex& v0, const Vertex& v1, const Vertex& v2,
+                               std::vector<RTVertexAttrGPU>& outAttrs) {
+            pushTriangleAttrs(v0.Position, v0.Normal, v0.TexCoords,
+                              v1.Position, v1.Normal, v1.TexCoords,
+                              v2.Position, v2.Normal, v2.TexCoords,
+                              outAttrs);
         }
 
-        // Reusable 4x4 RGBA8 tiled texture atlas (used for Albedo and Normal maps).
-        struct TiledAtlas {
-            uint32_t atlasSize = kAtlasSize;
-            uint32_t tileSize  = kTileSize;
-            std::vector<uint8_t> pixels;
-            std::unordered_map<std::string, uint32_t> tileByPath;
-            uint32_t nextTile = 1;
-            RHITextureHandle tex{};
-            bool dirty = true;
+        void bilinearResizeRGBA8(const uint8_t* src, int srcW, int srcH,
+                                 uint32_t dstW, uint32_t dstH,
+                                 std::vector<uint8_t>& outPixels) {
+            outPixels.resize(static_cast<size_t>(dstW) * dstH * 4u);
+            for (uint32_t y = 0; y < dstH; ++y) {
+                const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(dstH) - 0.5f;
+                const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, srcH - 1);
+                const int y1 = std::min(y0 + 1, srcH - 1);
+                const float wy = std::clamp(fy - y0, 0.0f, 1.0f);
+                for (uint32_t x = 0; x < dstW; ++x) {
+                    const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(dstW) - 0.5f;
+                    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, srcW - 1);
+                    const int x1 = std::min(x0 + 1, srcW - 1);
+                    const float wx = std::clamp(fx - x0, 0.0f, 1.0f);
 
-            void init(uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint32_t sz = kAtlasSize, uint32_t tsz = kTileSize) {
-                atlasSize = sz;
-                tileSize  = tsz;
-                pixels.resize(static_cast<size_t>(atlasSize) * atlasSize * 4u);
-                for (size_t i = 0; i < static_cast<size_t>(atlasSize) * atlasSize; ++i) {
-                    pixels[i * 4u + 0u] = r;
-                    pixels[i * 4u + 1u] = g;
-                    pixels[i * 4u + 2u] = b;
-                    pixels[i * 4u + 3u] = a;
-                }
-                tileByPath.clear();
-                nextTile = 1;
-                dirty = true;
-            }
+                    const uint8_t* p00 = src + (static_cast<size_t>(y0) * srcW + x0) * 4u;
+                    const uint8_t* p10 = src + (static_cast<size_t>(y0) * srcW + x1) * 4u;
+                    const uint8_t* p01 = src + (static_cast<size_t>(y1) * srcW + x0) * 4u;
+                    const uint8_t* p11 = src + (static_cast<size_t>(y1) * srcW + x1) * 4u;
 
-            uint32_t getOrLoad(const std::string& path, const char* tag) {
-                if (path.empty()) return 0;
-                auto it = tileByPath.find(path);
-                if (it != tileByPath.end()) return it->second;
-                if (nextTile >= kAtlasGrid * kAtlasGrid) return 0;
-
-                stbi_set_flip_vertically_on_load_thread(1);
-                int w = 0, h = 0, c = 0;
-                unsigned char* src = stbi_load(path.c_str(), &w, &h, &c, 4);
-                if (!src || w <= 0 || h <= 0) {
-                    if (src) stbi_image_free(src);
-                    tileByPath[path] = 0;
-                    return 0;
-                }
-
-                const uint32_t tileIdx = nextTile++;
-                const uint32_t tx = (tileIdx % kAtlasGrid) * tileSize;
-                const uint32_t ty = (tileIdx / kAtlasGrid) * tileSize;
-
-                for (uint32_t y = 0; y < tileSize; ++y) {
-                    const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(h) / static_cast<float>(tileSize) - 0.5f;
-                    const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, h - 1);
-                    const int y1 = std::min(y0 + 1, h - 1);
-                    const float wy = std::clamp(fy - y0, 0.0f, 1.0f);
-                    for (uint32_t x = 0; x < tileSize; ++x) {
-                        const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(w) / static_cast<float>(tileSize) - 0.5f;
-                        const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, w - 1);
-                        const int x1 = std::min(x0 + 1, w - 1);
-                        const float wx = std::clamp(fx - x0, 0.0f, 1.0f);
-
-                        const uint8_t* p00 = src + (static_cast<size_t>(y0) * w + x0) * 4u;
-                        const uint8_t* p10 = src + (static_cast<size_t>(y0) * w + x1) * 4u;
-                        const uint8_t* p01 = src + (static_cast<size_t>(y1) * w + x0) * 4u;
-                        const uint8_t* p11 = src + (static_cast<size_t>(y1) * w + x1) * 4u;
-
-                        uint8_t* dst = pixels.data() + (static_cast<size_t>(ty + y) * atlasSize + (tx + x)) * 4u;
-                        for (int ch = 0; ch < 4; ++ch) {
-                            const float top = p00[ch] * (1.f - wx) + p10[ch] * wx;
-                            const float bot = p01[ch] * (1.f - wx) + p11[ch] * wx;
-                            dst[ch] = static_cast<uint8_t>(std::clamp(top * (1.f - wy) + bot * wy + 0.5f, 0.0f, 255.0f));
-                        }
+                    uint8_t* dst = outPixels.data() + (static_cast<size_t>(y) * dstW + x) * 4u;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        const float top = p00[ch] * (1.f - wx) + p10[ch] * wx;
+                        const float bot = p01[ch] * (1.f - wx) + p11[ch] * wx;
+                        dst[ch] = static_cast<uint8_t>(std::clamp(top * (1.f - wy) + bot * wy + 0.5f, 0.0f, 255.0f));
                     }
                 }
-                stbi_image_free(src);
-                tileByPath[path] = tileIdx;
-                dirty = true;
-                CSE_LOG_INFO("RHI", std::string("Vulkan RT ") + tag + " Atlas: tile " +
-                                    std::to_string(tileIdx) + " <- " + path);
-                return tileIdx;
             }
+        }
 
-            bool sync(IRHIBackend* rhi, const char* debugName) {
-                if (!dirty && tex.IsValid()) return true;
-                if (tex.IsValid()) {
-                    rhi->DestroyTexture(tex);
-                    tex = {};
-                }
-                RHITextureDesc td;
-                td.width = atlasSize;
-                td.height = atlasSize;
-                td.format = TextureFormat::RGBA8_UNORM;
-                td.initialData = pixels.data();
-                td.debugName = debugName;
-                tex = rhi->CreateTexture(td);
-                if (!tex.IsValid()) return false;
-                dirty = false;
-                return true;
-            }
-
-            void destroy(IRHIBackend* rhi) {
-                if (tex.IsValid() && rhi) rhi->DestroyTexture(tex);
-                tex = {};
-                dirty = true;
-            }
-        };
-
-        void sampleChannelIntoTile(const uint8_t* src, int w, int h, int srcChannel,
-                                   uint8_t* atlasPixels, uint32_t atlasSize, uint32_t tileSize,
-                                   uint32_t tileIdx, int dstChannel) {
-            const uint32_t tx = (tileIdx % kAtlasGrid) * tileSize;
-            const uint32_t ty = (tileIdx / kAtlasGrid) * tileSize;
-            for (uint32_t y = 0; y < tileSize; ++y) {
-                const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(h) / static_cast<float>(tileSize) - 0.5f;
-                const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, h - 1);
-                const int y1 = std::min(y0 + 1, h - 1);
+        void sampleChannelIntoBuffer(const uint8_t* src, int srcW, int srcH, int srcChannel,
+                                     uint8_t* dstPixels, uint32_t dstW, uint32_t dstH,
+                                     int dstChannel) {
+            for (uint32_t y = 0; y < dstH; ++y) {
+                const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(dstH) - 0.5f;
+                const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, srcH - 1);
+                const int y1 = std::min(y0 + 1, srcH - 1);
                 const float wy = std::clamp(fy - y0, 0.0f, 1.0f);
-                for (uint32_t x = 0; x < tileSize; ++x) {
-                    const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(w) / static_cast<float>(tileSize) - 0.5f;
-                    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, w - 1);
-                    const int x1 = std::min(x0 + 1, w - 1);
+                for (uint32_t x = 0; x < dstW; ++x) {
+                    const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(dstW) - 0.5f;
+                    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, srcW - 1);
+                    const int x1 = std::min(x0 + 1, srcW - 1);
                     const float wx = std::clamp(fx - x0, 0.0f, 1.0f);
-                    const float p00 = src[(static_cast<size_t>(y0) * w + x0) * 4u + srcChannel];
-                    const float p10 = src[(static_cast<size_t>(y0) * w + x1) * 4u + srcChannel];
-                    const float p01 = src[(static_cast<size_t>(y1) * w + x0) * 4u + srcChannel];
-                    const float p11 = src[(static_cast<size_t>(y1) * w + x1) * 4u + srcChannel];
+
+                    const float p00 = src[(static_cast<size_t>(y0) * srcW + x0) * 4u + srcChannel];
+                    const float p10 = src[(static_cast<size_t>(y0) * srcW + x1) * 4u + srcChannel];
+                    const float p01 = src[(static_cast<size_t>(y1) * srcW + x0) * 4u + srcChannel];
+                    const float p11 = src[(static_cast<size_t>(y1) * srcW + x1) * 4u + srcChannel];
                     const float top = p00 * (1.f - wx) + p10 * wx;
                     const float bot = p01 * (1.f - wx) + p11 * wx;
-                    uint8_t* dst = atlasPixels + (static_cast<size_t>(ty + y) * atlasSize + (tx + x)) * 4u;
-                    dst[dstChannel] = static_cast<uint8_t>(std::clamp(top * (1.f - wy) + bot * wy + 0.5f, 0.0f, 255.0f));
+                    dstPixels[(static_cast<size_t>(y) * dstW + x) * 4u + dstChannel] =
+                        static_cast<uint8_t>(std::clamp(top * (1.f - wy) + bot * wy + 0.5f, 0.0f, 255.0f));
                 }
             }
+        }
+
+        bool modelHasSkinData(const Model* model) {
+            if (!model) return false;
+            for (const auto& m : model->Meshes()) {
+                if (m.HasSkinData()) return true;
+            }
+            return false;
+        }
+
+        glm::mat4 evalSkinMatrix(const std::vector<glm::mat4>& palette,
+                                 const glm::ivec4& j,
+                                 const glm::vec4& w) {
+            const size_t n = palette.size();
+            const float wSum = w.x + w.y + w.z + w.w;
+            if (wSum < 1e-5f || n == 0) return glm::mat4(1.0f);
+            const float inv = 1.0f / wSum;
+            glm::mat4 m(0.0f);
+            bool any = false;
+            if (w.x > 0.0f && j.x >= 0 && static_cast<size_t>(j.x) < n) { m += palette[j.x] * (w.x * inv); any = true; }
+            if (w.y > 0.0f && j.y >= 0 && static_cast<size_t>(j.y) < n) { m += palette[j.y] * (w.y * inv); any = true; }
+            if (w.z > 0.0f && j.z >= 0 && static_cast<size_t>(j.z) < n) { m += palette[j.z] * (w.z * inv); any = true; }
+            if (w.w > 0.0f && j.w >= 0 && static_cast<size_t>(j.w) < n) { m += palette[j.w] * (w.w * inv); any = true; }
+            return any ? m : glm::mat4(1.0f);
         }
 
     } // namespace
@@ -346,6 +300,39 @@ namespace MyCoreEngine {
 
         struct CachedModelBlas {
             std::vector<CachedBlas> groups;
+        };
+
+        struct SkinnedGroup {
+            size_t                       materialSlot = 0;
+            RHIBufferHandle              vb{};
+            RHIAccelStructHandle         blas{};
+            uint32_t                     vertexOffset = 0;
+            uint32_t                     vertexCount = 0;
+            bool                         blasBuiltOnce = false;
+            std::vector<glm::vec3>       restPos;
+            std::vector<glm::vec3>       restNrm;
+            std::vector<glm::vec2>       restUV;
+            std::vector<glm::ivec4>      restJoints;
+            std::vector<glm::vec4>       restWeights;
+            std::vector<float>           posedPos;
+            std::vector<RTVertexAttrGPU> posedAttrs;
+        };
+
+        struct CachedSkinnedEntity {
+            const Model*              model = nullptr;
+            uint64_t                  lastPoseHash = 0;
+            bool                      havePoseHash = false;
+            std::vector<SkinnedGroup> groups;
+        };
+
+        struct BindlessTexEntry {
+            RHITextureHandle tex{};
+            uint32_t         slot = UINT32_MAX;
+        };
+
+        struct OrmCacheEntry {
+            uint32_t slot = 0;
+            uint32_t flags = 0;
         };
 
         IRHIBackend*     rhi = nullptr;
@@ -369,23 +356,26 @@ namespace MyCoreEngine {
         uint64_t         outputTexVersion = 0;
 
         CachedBlas       cubeBlas{};
-        std::unordered_map<const Model*, CachedModelBlas> modelBlasCache;
+        std::unordered_map<const Model*, CachedModelBlas>      modelBlasCache;
+        std::unordered_map<uint64_t, CachedSkinnedEntity>      skinnedCache;
 
-        // Global packed vertex normals + tangents + UVs across all cached BLASes
+        // Global packed vertex normals + tangents + UVs across all cached & skinned BLASes
         std::vector<RTVertexAttrGPU> allAttrs;
         RHIBufferHandle              attrsBuf{};
         bool                         attrsDirty = true;
 
-        // Per-frame instance material/atlas table + dynamic lights buffer
+        // Per-frame instance material/bindless table + dynamic lights buffer
         RHIBufferHandle              instancesBuf{};
         size_t                       instancesBufBytes = 0;
         RHIBufferHandle              lightsBuf{};
 
-        // 3 PBR Atlases (Albedo, Tangent-Space Normal, Packed ORM: R=AO, G=Rough, B=Metal)
-        TiledAtlas albedoAtlas;
-        TiledAtlas normalAtlas;
-        TiledAtlas ormAtlas;
-        std::unordered_map<std::string, uint32_t> ormTileByKey;
+        // True Vulkan Bindless Texture Table (native 2K/4K PBR maps, set=1 binding=0)
+        std::vector<BindlessTexEntry>               ownedBindlessTextures;
+        std::unordered_map<std::string, uint32_t>   bindlessSlotByPath;
+        std::unordered_map<std::string, OrmCacheEntry> bindlessOrmByKey;
+        uint32_t                                    whiteSlot = 0;
+        uint32_t                                    flatNormalSlot = 0;
+        uint32_t                                    blackSlot = 0;
 
         // Equirectangular HDRI skybox (RGBA32F linear)
         RHITextureHandle envMapTex{};
@@ -400,6 +390,7 @@ namespace MyCoreEngine {
         uint64_t             lastLightsHash = 0;
         bool                 haveLightsHash = false;
         uint32_t             cachedInstanceCount = 0;
+        uint64_t             skinnedRefitEpoch = 0;
 
         // Temporal accumulation camera history
         uint32_t  frameIndex = 0;
@@ -414,76 +405,216 @@ namespace MyCoreEngine {
         float       lastGpuMs = 0.0f;
         std::string lastError;
 
-        uint32_t getOrPackOrmTile(const std::string& aoPath,
-                                  const std::string& roughPath,
-                                  const std::string& metalPath,
-                                  uint32_t& outFlags) {
-            if (aoPath.empty() && roughPath.empty() && metalPath.empty()) return 0;
-            const std::string key = aoPath + "|" + roughPath + "|" + metalPath;
-            auto it = ormTileByKey.find(key);
-            if (it != ormTileByKey.end()) {
-                if (!roughPath.empty()) outFlags |= 2u;
-                if (!metalPath.empty()) outFlags |= 4u;
-                if (!aoPath.empty())    outFlags |= 8u;
-                return it->second;
+        uint32_t createAndRegisterBindlessTex(uint32_t w, uint32_t h,
+                                              const uint8_t* rgba,
+                                              const char* debugName) {
+            if (!rhi || !rgba || w == 0 || h == 0) return UINT32_MAX;
+            RHITextureDesc td;
+            td.width = w;
+            td.height = h;
+            td.format = TextureFormat::RGBA8_UNORM;
+            td.initialData = rgba;
+            td.debugName = debugName;
+            const RHITextureHandle tex = rhi->CreateTexture(td);
+            if (!tex.IsValid()) return UINT32_MAX;
+
+            const uint32_t slot = rhi->RegisterBindlessTexture(tex);
+            if (slot == UINT32_MAX) {
+                rhi->DestroyTexture(tex);
+                return UINT32_MAX;
             }
-            if (ormAtlas.nextTile >= kAtlasGrid * kAtlasGrid) return 0;
+            ownedBindlessTextures.push_back({ tex, slot });
+            return slot;
+        }
 
-            const uint32_t tileIdx = ormAtlas.nextTile++;
-            const bool gltfCombinedMR = (!roughPath.empty() && roughPath == metalPath);
-            bool anyLoaded = false;
+        bool initDefaultBindlessTextures() {
+            const uint8_t whitePx[4]      = { 255u, 255u, 255u, 255u };
+            const uint8_t flatNormalPx[4] = { 128u, 128u, 255u, 255u };
+            const uint8_t blackPx[4]      = {   0u,   0u,   0u, 255u };
 
-            auto loadAndBlit = [&](const std::string& p, int srcCh, int dstCh, uint32_t bit) {
-                if (p.empty()) return;
-                stbi_set_flip_vertically_on_load_thread(1);
-                int w = 0, h = 0, c = 0;
-                unsigned char* src = stbi_load(p.c_str(), &w, &h, &c, 4);
-                if (!src || w <= 0 || h <= 0) {
-                    if (src) stbi_image_free(src);
-                    return;
+            whiteSlot      = createAndRegisterBindlessTex(1, 1, whitePx,      "RT_Bindless_White1x1");
+            flatNormalSlot = createAndRegisterBindlessTex(1, 1, flatNormalPx, "RT_Bindless_FlatNormal1x1");
+            blackSlot      = createAndRegisterBindlessTex(1, 1, blackPx,      "RT_Bindless_Black1x1");
+            return whiteSlot != UINT32_MAX && flatNormalSlot != UINT32_MAX && blackSlot != UINT32_MAX;
+        }
+
+        void destroyBindlessTextures() {
+            if (rhi && rhi->IsInitialized()) {
+                for (const auto& e : ownedBindlessTextures) {
+                    if (e.slot != UINT32_MAX) rhi->UnregisterBindlessTexture(e.slot);
+                    if (e.tex.IsValid())      rhi->DestroyTexture(e.tex);
                 }
-                sampleChannelIntoTile(src, w, h, srcCh,
-                                      ormAtlas.pixels.data(), ormAtlas.atlasSize, ormAtlas.tileSize,
-                                      tileIdx, dstCh);
-                stbi_image_free(src);
-                outFlags |= bit;
-                anyLoaded = true;
+            }
+            ownedBindlessTextures.clear();
+            bindlessSlotByPath.clear();
+            bindlessOrmByKey.clear();
+            whiteSlot = flatNormalSlot = blackSlot = 0;
+        }
+
+        uint32_t getOrLoadBindlessTexture(const std::string& path,
+                                          uint32_t fallbackSlot,
+                                          const char* tag,
+                                          bool* outLoaded = nullptr) {
+            if (outLoaded) *outLoaded = false;
+            if (path.empty()) return fallbackSlot;
+            auto it = bindlessSlotByPath.find(path);
+            if (it != bindlessSlotByPath.end()) {
+                if (outLoaded) *outLoaded = (it->second != UINT32_MAX);
+                return (it->second != UINT32_MAX) ? it->second : fallbackSlot;
+            }
+
+            stbi_set_flip_vertically_on_load_thread(1);
+            int w = 0, h = 0, c = 0;
+            unsigned char* src = stbi_load(path.c_str(), &w, &h, &c, 4);
+            if (!src || w <= 0 || h <= 0) {
+                if (src) stbi_image_free(src);
+                bindlessSlotByPath[path] = UINT32_MAX;
+                return fallbackSlot;
+            }
+
+            const uint32_t hwMax = rhi->Capabilities().maxTextureSize ? rhi->Capabilities().maxTextureSize : kMaxBindlessAlbedoDim;
+            const uint32_t maxDim = std::min<uint32_t>(kMaxBindlessAlbedoDim, hwMax);
+            uint32_t outW = static_cast<uint32_t>(w);
+            uint32_t outH = static_cast<uint32_t>(h);
+            std::vector<uint8_t> resized;
+            const uint8_t* uploadPtr = src;
+
+            if (outW > maxDim || outH > maxDim) {
+                const float scale = static_cast<float>(maxDim) / static_cast<float>(std::max(outW, outH));
+                outW = std::max(1u, static_cast<uint32_t>(std::round(outW * scale)));
+                outH = std::max(1u, static_cast<uint32_t>(std::round(outH * scale)));
+                bilinearResizeRGBA8(src, w, h, outW, outH, resized);
+                uploadPtr = resized.data();
+            }
+
+            const std::string dbg = std::string("RT_Bindless_") + tag + "_" +
+                                    std::filesystem::path(path).filename().string();
+            const uint32_t slot = createAndRegisterBindlessTex(outW, outH, uploadPtr, dbg.c_str());
+            stbi_image_free(src);
+
+            if (slot == UINT32_MAX) {
+                bindlessSlotByPath[path] = UINT32_MAX;
+                return fallbackSlot;
+            }
+            bindlessSlotByPath[path] = slot;
+            if (outLoaded) *outLoaded = true;
+            CSE_LOG_INFO("RHI", std::string("Vulkan RT Bindless ") + tag + ": slot " +
+                                std::to_string(slot) + " (" + std::to_string(outW) + "x" +
+                                std::to_string(outH) + ") <- " + path);
+            return slot;
+        }
+
+        uint32_t getOrPackBindlessOrm(const std::string& aoPath,
+                                      const std::string& roughPath,
+                                      const std::string& metalPath,
+                                      uint32_t& outFlags) {
+            if (aoPath.empty() && roughPath.empty() && metalPath.empty()) return whiteSlot;
+            const std::string key = aoPath + "|" + roughPath + "|" + metalPath;
+            auto it = bindlessOrmByKey.find(key);
+            if (it != bindlessOrmByKey.end()) {
+                outFlags |= it->second.flags;
+                return it->second.slot;
+            }
+
+            struct LoadedImg {
+                unsigned char* pixels = nullptr;
+                int w = 0;
+                int h = 0;
+                ~LoadedImg() { if (pixels) stbi_image_free(pixels); }
+            };
+            auto loadImg = [](const std::string& p) -> LoadedImg {
+                LoadedImg out;
+                if (p.empty()) return out;
+                stbi_set_flip_vertically_on_load_thread(1);
+                int c = 0;
+                out.pixels = stbi_load(p.c_str(), &out.w, &out.h, &c, 4);
+                if (!out.pixels || out.w <= 0 || out.h <= 0) {
+                    if (out.pixels) stbi_image_free(out.pixels);
+                    out.pixels = nullptr;
+                    out.w = out.h = 0;
+                }
+                return out;
             };
 
+            const bool gltfCombinedMR = (!roughPath.empty() && roughPath == metalPath);
+            LoadedImg aoImg, roughImg, metalImg;
             if (gltfCombinedMR) {
-                stbi_set_flip_vertically_on_load_thread(1);
-                int w = 0, h = 0, c = 0;
-                unsigned char* src = stbi_load(roughPath.c_str(), &w, &h, &c, 4);
-                if (src && w > 0 && h > 0) {
-                    if (aoPath == roughPath) {
-                        sampleChannelIntoTile(src, w, h, 0, ormAtlas.pixels.data(), ormAtlas.atlasSize, ormAtlas.tileSize, tileIdx, 0);
-                        outFlags |= 8u;
-                    }
-                    sampleChannelIntoTile(src, w, h, 1, ormAtlas.pixels.data(), ormAtlas.atlasSize, ormAtlas.tileSize, tileIdx, 1);
-                    sampleChannelIntoTile(src, w, h, 2, ormAtlas.pixels.data(), ormAtlas.atlasSize, ormAtlas.tileSize, tileIdx, 2);
-                    outFlags |= (2u | 4u);
-                    anyLoaded = true;
-                }
-                if (src) stbi_image_free(src);
+                roughImg = loadImg(roughPath);
                 if (!aoPath.empty() && aoPath != roughPath) {
-                    loadAndBlit(aoPath, 0, 0, 8u);
+                    aoImg = loadImg(aoPath);
                 }
             } else {
-                loadAndBlit(aoPath,    0, 0, 8u);
-                loadAndBlit(roughPath, 0, 1, 2u);
-                loadAndBlit(metalPath, 0, 2, 4u);
+                aoImg    = loadImg(aoPath);
+                roughImg = loadImg(roughPath);
+                metalImg = loadImg(metalPath);
             }
 
-            if (!anyLoaded) {
-                ormAtlas.nextTile--;
-                ormTileByKey[key] = 0;
-                return 0;
+            uint32_t maxW = 0, maxH = 0;
+            auto consider = [&](const LoadedImg& img) {
+                if (img.pixels) {
+                    maxW = std::max(maxW, static_cast<uint32_t>(img.w));
+                    maxH = std::max(maxH, static_cast<uint32_t>(img.h));
+                }
+            };
+            consider(aoImg);
+            consider(roughImg);
+            consider(metalImg);
+
+            if (maxW == 0 || maxH == 0) {
+                bindlessOrmByKey[key] = { whiteSlot, 0u };
+                return whiteSlot;
             }
-            ormTileByKey[key] = tileIdx;
-            ormAtlas.dirty = true;
-            CSE_LOG_INFO("RHI", "Vulkan RT ORM Atlas: packed tile " + std::to_string(tileIdx) +
-                                " (AO/Rough/Metal)");
-            return tileIdx;
+
+            const uint32_t hwMax = rhi->Capabilities().maxTextureSize ? rhi->Capabilities().maxTextureSize : kMaxBindlessOrmDim;
+            const uint32_t capDim = std::min<uint32_t>(kMaxBindlessOrmDim, hwMax);
+            uint32_t outW = maxW;
+            uint32_t outH = maxH;
+            if (outW > capDim || outH > capDim) {
+                const float scale = static_cast<float>(capDim) / static_cast<float>(std::max(outW, outH));
+                outW = std::max(1u, static_cast<uint32_t>(std::round(outW * scale)));
+                outH = std::max(1u, static_cast<uint32_t>(std::round(outH * scale)));
+            }
+
+            std::vector<uint8_t> packed(static_cast<size_t>(outW) * outH * 4u, 255u);
+            uint32_t packedFlags = 0;
+
+            if (gltfCombinedMR && roughImg.pixels) {
+                if (aoPath == roughPath) {
+                    sampleChannelIntoBuffer(roughImg.pixels, roughImg.w, roughImg.h, 0, packed.data(), outW, outH, 0);
+                    packedFlags |= 8u;
+                }
+                sampleChannelIntoBuffer(roughImg.pixels, roughImg.w, roughImg.h, 1, packed.data(), outW, outH, 1);
+                sampleChannelIntoBuffer(roughImg.pixels, roughImg.w, roughImg.h, 2, packed.data(), outW, outH, 2);
+                packedFlags |= (2u | 4u);
+                if (aoImg.pixels) {
+                    sampleChannelIntoBuffer(aoImg.pixels, aoImg.w, aoImg.h, 0, packed.data(), outW, outH, 0);
+                    packedFlags |= 8u;
+                }
+            } else {
+                if (aoImg.pixels) {
+                    sampleChannelIntoBuffer(aoImg.pixels, aoImg.w, aoImg.h, 0, packed.data(), outW, outH, 0);
+                    packedFlags |= 8u;
+                }
+                if (roughImg.pixels) {
+                    sampleChannelIntoBuffer(roughImg.pixels, roughImg.w, roughImg.h, 0, packed.data(), outW, outH, 1);
+                    packedFlags |= 2u;
+                }
+                if (metalImg.pixels) {
+                    sampleChannelIntoBuffer(metalImg.pixels, metalImg.w, metalImg.h, 0, packed.data(), outW, outH, 2);
+                    packedFlags |= 4u;
+                }
+            }
+
+            const uint32_t slot = createAndRegisterBindlessTex(outW, outH, packed.data(), "RT_Bindless_ORM");
+            if (slot == UINT32_MAX) {
+                bindlessOrmByKey[key] = { whiteSlot, 0u };
+                return whiteSlot;
+            }
+            bindlessOrmByKey[key] = { slot, packedFlags };
+            outFlags |= packedFlags;
+            CSE_LOG_INFO("RHI", "Vulkan RT Bindless ORM: slot " + std::to_string(slot) +
+                                " (" + std::to_string(outW) + "x" + std::to_string(outH) + ")");
+            return slot;
         }
 
         bool ensureEnvMap(const Scene& scene) {
@@ -541,7 +672,7 @@ namespace MyCoreEngine {
                 }
             }
 
-            // 1x1 neutral fallback texture so binding 10 is always valid
+            // 1x1 neutral fallback texture so binding 6 (gEnvMap) is always valid
             const float fallback[4] = { 0.4f, 0.5f, 0.65f, 1.0f };
             RHITextureDesc td;
             td.width = 1;
@@ -564,6 +695,7 @@ namespace MyCoreEngine {
             bd.sizeBytes = allAttrs.size() * sizeof(RTVertexAttrGPU);
             bd.usageFlags = static_cast<uint32_t>(BufferUsage::Storage);
             bd.structStride = sizeof(RTVertexAttrGPU);
+            bd.dynamic = true;
             bd.initialData = allAttrs.data();
             bd.debugName = "RTVertexAttrs";
             attrsBuf = rhi->CreateBuffer(bd);
@@ -671,6 +803,181 @@ namespace MyCoreEngine {
             }
             auto [insIt, _] = modelBlasCache.emplace(model, std::move(result));
             return insIt->second;
+        }
+
+        void destroySkinnedEntity(CachedSkinnedEntity& rec) {
+            if (rhi && rhi->IsInitialized()) {
+                for (auto& g : rec.groups) {
+                    if (g.blas.IsValid()) rhi->DestroyAccelerationStructure(g.blas);
+                    if (g.vb.IsValid())   rhi->DestroyBuffer(g.vb);
+                }
+            }
+            rec.groups.clear();
+        }
+
+        CachedSkinnedEntity* getOrUpdateSkinnedEntity(uint64_t entityKey,
+                                                      const Model* model,
+                                                      const SkinnedPose& pose,
+                                                      bool& outRefitted) {
+            outRefitted = false;
+            auto it = skinnedCache.find(entityKey);
+            if (it != skinnedCache.end() && it->second.model != model) {
+                destroySkinnedEntity(it->second);
+                skinnedCache.erase(it);
+                it = skinnedCache.end();
+            }
+
+            if (it == skinnedCache.end()) {
+                struct SkinnedBucket {
+                    std::vector<glm::vec3>  restPos;
+                    std::vector<glm::vec3>  restNrm;
+                    std::vector<glm::vec2>  restUV;
+                    std::vector<glm::ivec4> restJoints;
+                    std::vector<glm::vec4>  restWeights;
+                };
+                std::map<size_t, SkinnedBucket> buckets;
+
+                auto appendVert = [](SkinnedBucket& b, const Vertex& v,
+                                     const SkinData& skin, size_t idx) {
+                    b.restPos.push_back(v.Position);
+                    b.restNrm.push_back(v.Normal);
+                    b.restUV.push_back(v.TexCoords);
+                    if (idx < skin.joints.size() && idx < skin.weights.size()) {
+                        b.restJoints.push_back(skin.joints[idx]);
+                        b.restWeights.push_back(skin.weights[idx]);
+                    } else {
+                        b.restJoints.emplace_back(0, 0, 0, 0);
+                        b.restWeights.emplace_back(1.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                };
+
+                for (const auto& mesh : model->Meshes()) {
+                    const size_t slot = mesh.MaterialIndex();
+                    auto& b = buckets[slot];
+                    const auto& verts = mesh.Vertices();
+                    const auto& inds  = mesh.Indices();
+                    const auto& skin  = mesh.Skin();
+                    if (inds.size() >= 3) {
+                        for (size_t i = 0; i + 2 < inds.size(); i += 3) {
+                            const uint32_t i0 = inds[i + 0];
+                            const uint32_t i1 = inds[i + 1];
+                            const uint32_t i2 = inds[i + 2];
+                            if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
+                            appendVert(b, verts[i0], skin, i0);
+                            appendVert(b, verts[i1], skin, i1);
+                            appendVert(b, verts[i2], skin, i2);
+                        }
+                    } else if (verts.size() >= 3) {
+                        for (size_t i = 0; i + 2 < verts.size(); i += 3) {
+                            appendVert(b, verts[i + 0], skin, i + 0);
+                            appendVert(b, verts[i + 1], skin, i + 1);
+                            appendVert(b, verts[i + 2], skin, i + 2);
+                        }
+                    }
+                }
+
+                CachedSkinnedEntity rec;
+                rec.model = model;
+                for (auto& [slot, b] : buckets) {
+                    const uint32_t vCount = static_cast<uint32_t>(b.restPos.size());
+                    if (vCount < 3u) continue;
+
+                    SkinnedGroup g{};
+                    g.materialSlot = slot;
+                    g.vertexCount  = vCount;
+                    g.restPos      = std::move(b.restPos);
+                    g.restNrm      = std::move(b.restNrm);
+                    g.restUV       = std::move(b.restUV);
+                    g.restJoints   = std::move(b.restJoints);
+                    g.restWeights  = std::move(b.restWeights);
+                    g.posedPos.resize(static_cast<size_t>(vCount) * 3u);
+                    g.posedAttrs.reserve(vCount);
+
+                    RHIBufferDesc vbd;
+                    vbd.sizeBytes = static_cast<size_t>(vCount) * 3u * sizeof(float);
+                    vbd.usageFlags = static_cast<uint32_t>(BufferUsage::Vertex) |
+                                     static_cast<uint32_t>(BufferUsage::AccelInput);
+                    vbd.dynamic = true;
+                    vbd.debugName = "SkinnedE" + std::to_string(entityKey) + "_Slot" + std::to_string(slot) + "_VB";
+                    g.vb = rhi->CreateBuffer(vbd);
+                    if (!g.vb.IsValid()) continue;
+
+                    RHIAccelStructDesc bd;
+                    bd.type = AccelStructType::BottomLevel;
+                    bd.maxPrimitivesOrInstances = vCount / 3u;
+                    bd.allowUpdate = true; // enables fast Vulkan BLAS PerformUpdate refit!
+                    bd.debugName = "SkinnedE" + std::to_string(entityKey) + "_Slot" + std::to_string(slot) + "_BLAS";
+                    g.blas = rhi->CreateAccelerationStructure(bd);
+                    if (!g.blas.IsValid()) {
+                        rhi->DestroyBuffer(g.vb);
+                        continue;
+                    }
+
+                    g.vertexOffset = static_cast<uint32_t>(allAttrs.size());
+                    allAttrs.resize(allAttrs.size() + vCount);
+                    attrsDirty = true;
+                    rec.groups.push_back(std::move(g));
+                }
+
+                if (rec.groups.empty()) return nullptr;
+                auto [insIt, _] = skinnedCache.emplace(entityKey, std::move(rec));
+                it = insIt;
+            }
+
+            CachedSkinnedEntity& rec = it->second;
+            uint64_t poseHash = 1469598103934665603ull;
+            const size_t palCount = pose.palette.size();
+            poseHash = fnvMixBytes(poseHash, &palCount, sizeof(palCount));
+            if (palCount > 0) {
+                poseHash = fnvMixBytes(poseHash, pose.palette.data(), palCount * sizeof(glm::mat4));
+            }
+            if (rec.havePoseHash && rec.lastPoseHash == poseHash) {
+                return &rec;
+            }
+
+            // CPU linear-blend skinning + Vulkan BLAS PerformUpdate refit
+            for (auto& g : rec.groups) {
+                g.posedAttrs.clear();
+                std::vector<glm::vec3> tmpPos(g.vertexCount);
+                std::vector<glm::vec3> tmpNrm(g.vertexCount);
+
+                for (uint32_t i = 0; i < g.vertexCount; ++i) {
+                    const glm::mat4 m = evalSkinMatrix(pose.palette, g.restJoints[i], g.restWeights[i]);
+                    const glm::vec3 p = glm::vec3(m * glm::vec4(g.restPos[i], 1.0f));
+                    const glm::vec3 n = glm::mat3(m) * g.restNrm[i];
+                    tmpPos[i] = p;
+                    tmpNrm[i] = n;
+                    g.posedPos[static_cast<size_t>(i) * 3u + 0u] = p.x;
+                    g.posedPos[static_cast<size_t>(i) * 3u + 1u] = p.y;
+                    g.posedPos[static_cast<size_t>(i) * 3u + 2u] = p.z;
+                }
+                for (uint32_t i = 0; i + 2u < g.vertexCount; i += 3u) {
+                    pushTriangleAttrs(tmpPos[i + 0], tmpNrm[i + 0], g.restUV[i + 0],
+                                      tmpPos[i + 1], tmpNrm[i + 1], g.restUV[i + 1],
+                                      tmpPos[i + 2], tmpNrm[i + 2], g.restUV[i + 2],
+                                      g.posedAttrs);
+                }
+
+                rhi->UpdateBuffer(g.vb, 0, g.posedPos.data(), g.posedPos.size() * sizeof(float));
+                rhi->BuildBottomLevelAS(g.blas, g.vb, g.vertexCount, sizeof(float) * 3u,
+                                        {}, 0, /*performUpdate=*/g.blasBuiltOnce);
+                g.blasBuiltOnce = true;
+
+                std::memcpy(allAttrs.data() + g.vertexOffset,
+                            g.posedAttrs.data(),
+                            g.posedAttrs.size() * sizeof(RTVertexAttrGPU));
+                if (!attrsDirty && attrsBuf.IsValid()) {
+                    rhi->UpdateBuffer(attrsBuf,
+                                      static_cast<size_t>(g.vertexOffset) * sizeof(RTVertexAttrGPU),
+                                      g.posedAttrs.data(),
+                                      g.posedAttrs.size() * sizeof(RTVertexAttrGPU));
+                }
+            }
+
+            rec.lastPoseHash = poseHash;
+            rec.havePoseHash = true;
+            outRefitted = true;
+            return &rec;
         }
 
         void destroyResolutionTargets() {
@@ -809,7 +1116,7 @@ namespace MyCoreEngine {
         sd1.format = ShaderBytecodeFormat::SPIRV;
         sd1.entryPoint = "CSMain";
         sd1.bytecode = compiledRt.bytecode;
-        sd1.debugName = "RTSceneV2_Pass1_PBR_IBL";
+        sd1.debugName = "RTSceneV2_Pass1_Bindless_Skinned";
         impl_->rtShader = rhi->CreateShader(sd1);
 
         RHIShaderDesc sd2;
@@ -854,12 +1161,14 @@ namespace MyCoreEngine {
             return false;
         }
 
+        if (!impl_->initDefaultBindlessTextures()) {
+            impl_->lastError = "Failed to initialize Vulkan bindless fallback textures";
+            Shutdown();
+            return false;
+        }
+
         impl_->allAttrs.clear();
         impl_->attrsDirty = true;
-        impl_->albedoAtlas.init(255u, 255u, 255u, 255u, kAtlasSize, kTileSize);
-        impl_->normalAtlas.init(128u, 128u, 255u, 255u, kAtlasSize, kTileSize);
-        impl_->ormAtlas.init(255u, 255u, 255u, 255u, kOrmAtlasSize, kOrmTileSize);
-        impl_->ormTileByKey.clear();
 
         std::vector<float> cubePos;
         std::vector<RTVertexAttrGPU> cubeAttrs;
@@ -871,7 +1180,7 @@ namespace MyCoreEngine {
         }
 
         impl_->initialized = true;
-        CSE_LOG_INFO("RHI", "VulkanRayTracingRenderer (RE9 PBR + Normal/ORM + HDR IBL + Temporal Denoiser) initialized on " +
+        CSE_LOG_INFO("RHI", "VulkanRayTracingRenderer (Bindless 4K PBR + Skinned BLAS Refit + HDR IBL + Temporal Denoiser) initialized on " +
                             rhi->Capabilities().deviceName);
         return true;
     }
@@ -879,6 +1188,9 @@ namespace MyCoreEngine {
     void VulkanRayTracingRenderer::Shutdown() {
         if (!impl_) return;
         if (impl_->rhi && impl_->rhi->IsInitialized()) {
+            for (auto& [k, sk] : impl_->skinnedCache) {
+                impl_->destroySkinnedEntity(sk);
+            }
             for (auto& [m, cmb] : impl_->modelBlasCache) {
                 for (auto& cb : cmb.groups) {
                     if (cb.blas.IsValid() && cb.blas != impl_->cubeBlas.blas) {
@@ -893,9 +1205,7 @@ namespace MyCoreEngine {
             if (impl_->cubeBlas.vb.IsValid())   impl_->rhi->DestroyBuffer(impl_->cubeBlas.vb);
             if (impl_->tlas.IsValid())          impl_->rhi->DestroyAccelerationStructure(impl_->tlas);
             impl_->destroyResolutionTargets();
-            impl_->albedoAtlas.destroy(impl_->rhi);
-            impl_->normalAtlas.destroy(impl_->rhi);
-            impl_->ormAtlas.destroy(impl_->rhi);
+            impl_->destroyBindlessTextures();
             if (impl_->envMapTex.IsValid())     impl_->rhi->DestroyTexture(impl_->envMapTex);
             if (impl_->lightsBuf.IsValid())     impl_->rhi->DestroyBuffer(impl_->lightsBuf);
             if (impl_->instancesBuf.IsValid())  impl_->rhi->DestroyBuffer(impl_->instancesBuf);
@@ -904,10 +1214,12 @@ namespace MyCoreEngine {
             if (impl_->denoiseUbo.IsValid())    impl_->rhi->DestroyBuffer(impl_->denoiseUbo);
             if (impl_->rtShader.IsValid())      impl_->rhi->DestroyShader(impl_->rtShader);
             if (impl_->denoiseShader.IsValid()) impl_->rhi->DestroyShader(impl_->denoiseShader);
+        } else {
+            impl_->destroyBindlessTextures();
         }
+        impl_->skinnedCache.clear();
         impl_->modelBlasCache.clear();
         impl_->allAttrs.clear();
-        impl_->ormTileByKey.clear();
         impl_->cubeBlas = {};
         impl_->tlas = {};
         impl_->tlasCapacity = 0;
@@ -916,6 +1228,7 @@ namespace MyCoreEngine {
         impl_->lastLightsHash = 0;
         impl_->haveLightsHash = false;
         impl_->cachedInstanceCount = 0;
+        impl_->skinnedRefitEpoch = 0;
         impl_->envMapTex = {};
         impl_->loadedHdriPath.clear();
         impl_->hasHdrEnv = false;
@@ -960,6 +1273,8 @@ namespace MyCoreEngine {
 
         std::vector<RHIRayTracingInstance> instances;
         std::vector<RTInstanceInfoGPU>     instanceInfos;
+        std::unordered_set<uint64_t>       activeSkinnedKeys;
+        bool                               anySkinnedRefit = false;
 
         auto pickMaterialForSlot = [&](entt::entity e, const Model* model, size_t slot) -> Material {
             if (auto* ov = reg.try_get<MaterialOverrides>(e)) {
@@ -979,23 +1294,28 @@ namespace MyCoreEngine {
             return Material{};
         };
 
-        auto emitInstance = [&](entt::entity e, const Transform& xf, const Impl::CachedBlas& cb,
+        auto emitInstance = [&](entt::entity e, const Transform& xf,
+                                RHIAccelStructHandle blas, uint32_t vertexOffset,
                                 const Material& mat) {
-            if (!cb.blas.IsValid()) return;
+            if (!blas.IsValid()) return;
             uint32_t matFlags = 0;
-            const uint32_t albTile = impl_->albedoAtlas.getOrLoad(mat.albedoPath, "Albedo");
-            const uint32_t nrmTile = impl_->normalAtlas.getOrLoad(mat.normalPath, "Normal");
-            if (nrmTile != 0) matFlags |= 1u;
-            const uint32_t ormTile = impl_->getOrPackOrmTile(
-                mat.aoPath, mat.roughnessPath, mat.metallicPath, matFlags);
+            bool loadedNormal = false;
+            bool loadedEmissive = false;
+            const uint32_t albSlot = impl_->getOrLoadBindlessTexture(mat.albedoPath,   impl_->whiteSlot,      "Albedo");
+            const uint32_t nrmSlot = impl_->getOrLoadBindlessTexture(mat.normalPath,   impl_->flatNormalSlot, "Normal", &loadedNormal);
+            const uint32_t emSlot  = impl_->getOrLoadBindlessTexture(mat.emissivePath, impl_->blackSlot,      "Emissive", &loadedEmissive);
+            const uint32_t ormSlot = impl_->getOrPackBindlessOrm(mat.aoPath, mat.roughnessPath, mat.metallicPath, matFlags);
+
+            if (loadedNormal)                           matFlags |= 1u;
             if (mat.shadingModel == ShadingModel::Toon) matFlags |= 16u;
             if (mat.alphaMode == AlphaMode::Mask)       matFlags |= 32u;
             if (mat.alphaMode == AlphaMode::Blend)      matFlags |= 64u;
+            if (loadedEmissive)                         matFlags |= 128u;
 
             const uint32_t id = static_cast<uint32_t>(instances.size());
 
             RHIRayTracingInstance inst;
-            inst.blas = cb.blas;
+            inst.blas = blas;
             inst.instanceID = id;
             // Honor Casts Shadows (NoShadow tag): bit 0 = primary/refl, bit 1 = shadow caster
             inst.instanceMask = reg.any_of<NoShadow>(e) ? 0x01u : 0xFFu;
@@ -1003,21 +1323,22 @@ namespace MyCoreEngine {
             instances.push_back(inst);
 
             RTInstanceInfoGPU info{};
-            info.vertexOffset = cb.vertexOffset;
-            info.metallic     = std::clamp(mat.metallic, 0.0f, 1.0f);
-            info.roughness    = std::clamp(mat.roughness, 0.045f, 1.0f);
-            info.flags        = matFlags;
-            info.baseColor[0] = mat.baseColor.r;
-            info.baseColor[1] = mat.baseColor.g;
-            info.baseColor[2] = mat.baseColor.b;
-            info.baseColor[3] = std::clamp(mat.ao, 0.0f, 1.0f);
-            tileRect(albTile, kAtlasSize, info.albedoRect);
-            tileRect(nrmTile, kAtlasSize, info.normalRect);
-            tileRect(ormTile, kOrmAtlasSize, info.ormRect);
-            info.emissive[0] = mat.emissive.r;
-            info.emissive[1] = mat.emissive.g;
-            info.emissive[2] = mat.emissive.b;
-            info.emissive[3] = (mat.alphaMode == AlphaMode::Mask)
+            info.vertexOffset  = vertexOffset;
+            info.metallic      = std::clamp(mat.metallic, 0.0f, 1.0f);
+            info.roughness     = std::clamp(mat.roughness, 0.045f, 1.0f);
+            info.flags         = matFlags;
+            info.baseColor[0]  = mat.baseColor.r;
+            info.baseColor[1]  = mat.baseColor.g;
+            info.baseColor[2]  = mat.baseColor.b;
+            info.baseColor[3]  = std::clamp(mat.ao, 0.0f, 1.0f);
+            info.texIndices[0] = albSlot;
+            info.texIndices[1] = nrmSlot;
+            info.texIndices[2] = ormSlot;
+            info.texIndices[3] = emSlot;
+            info.emissive[0]   = mat.emissive.r;
+            info.emissive[1]   = mat.emissive.g;
+            info.emissive[2]   = mat.emissive.b;
+            info.emissive[3]   = (mat.alphaMode == AlphaMode::Mask)
                 ? std::clamp(mat.alphaCutoff, 0.0f, 1.0f)
                 : std::clamp(mat.opacity, 0.0f, 1.0f);
             info.toonParams[0] = static_cast<float>(std::clamp(mat.toonBands, 2, 8));
@@ -1037,13 +1358,43 @@ namespace MyCoreEngine {
 
             const auto& xf = reg.get<Transform>(e);
             if (model) {
+                const auto* pose = reg.try_get<SkinnedPose>(e);
+                if (pose && pose->valid && !pose->palette.empty() && modelHasSkinData(model)) {
+                    const uint64_t entityKey = static_cast<uint64_t>(entt::to_integral(e));
+                    bool refitted = false;
+                    if (auto* sk = impl_->getOrUpdateSkinnedEntity(entityKey, model, *pose, refitted)) {
+                        activeSkinnedKeys.insert(entityKey);
+                        if (refitted) anySkinnedRefit = true;
+                        for (const auto& g : sk->groups) {
+                            emitInstance(e, xf, g.blas, g.vertexOffset,
+                                         pickMaterialForSlot(e, model, g.materialSlot));
+                        }
+                        continue;
+                    }
+                }
                 const Impl::CachedModelBlas& cmb = impl_->getOrCreateModelBlas(model);
                 for (const auto& cb : cmb.groups) {
-                    emitInstance(e, xf, cb, pickMaterialForSlot(e, model, cb.materialSlot));
+                    emitInstance(e, xf, cb.blas, cb.vertexOffset,
+                                 pickMaterialForSlot(e, model, cb.materialSlot));
                 }
             } else {
-                emitInstance(e, xf, impl_->cubeBlas, pickMaterialForSlot(e, nullptr, 0));
+                emitInstance(e, xf, impl_->cubeBlas.blas, impl_->cubeBlas.vertexOffset,
+                             pickMaterialForSlot(e, nullptr, 0));
             }
+        }
+
+        // Prune deleted or unposed skinned entities so VRAM never leaks across scenes.
+        for (auto it = impl_->skinnedCache.begin(); it != impl_->skinnedCache.end(); ) {
+            if (activeSkinnedKeys.find(it->first) == activeSkinnedKeys.end()) {
+                impl_->destroySkinnedEntity(it->second);
+                it = impl_->skinnedCache.erase(it);
+                anySkinnedRefit = true;
+            } else {
+                ++it;
+            }
+        }
+        if (anySkinnedRefit) {
+            impl_->skinnedRefitEpoch++;
         }
 
         if (instances.empty()) {
@@ -1053,31 +1404,25 @@ namespace MyCoreEngine {
             dummy.instanceMask = 0x00;
             instances.push_back(dummy);
             RTInstanceInfoGPU info{};
-            info.vertexOffset = impl_->cubeBlas.vertexOffset;
-            info.roughness = 0.5f;
-            info.baseColor[0] = info.baseColor[1] = info.baseColor[2] = info.baseColor[3] = 1.0f;
-            tileRect(0, kAtlasSize, info.albedoRect);
-            tileRect(0, kAtlasSize, info.normalRect);
-            tileRect(0, kOrmAtlasSize, info.ormRect);
+            info.vertexOffset  = impl_->cubeBlas.vertexOffset;
+            info.roughness     = 0.5f;
+            info.baseColor[0]  = info.baseColor[1] = info.baseColor[2] = info.baseColor[3] = 1.0f;
+            info.texIndices[0] = impl_->whiteSlot;
+            info.texIndices[1] = impl_->flatNormalSlot;
+            info.texIndices[2] = impl_->whiteSlot;
+            info.texIndices[3] = impl_->blackSlot;
             instanceInfos.push_back(info);
         }
 
-        auto mixBytes = [](uint64_t h, const void* ptr, size_t n) -> uint64_t {
-            const auto* p = static_cast<const uint8_t*>(ptr);
-            for (size_t i = 0; i < n; ++i) {
-                h ^= p[i];
-                h *= 1099511628211ull;
-            }
-            return h;
-        };
         uint64_t sceneHash = 1469598103934665603ull;
         const size_t instCount = instances.size();
-        sceneHash = mixBytes(sceneHash, &instCount, sizeof(instCount));
+        sceneHash = fnvMixBytes(sceneHash, &instCount, sizeof(instCount));
+        sceneHash = fnvMixBytes(sceneHash, &impl_->skinnedRefitEpoch, sizeof(impl_->skinnedRefitEpoch));
         for (size_t i = 0; i < instCount; ++i) {
-            sceneHash = mixBytes(sceneHash, &instances[i].blas.id, sizeof(uint64_t));
-            sceneHash = mixBytes(sceneHash, &instances[i].instanceMask, sizeof(uint8_t));
-            sceneHash = mixBytes(sceneHash, instances[i].transform3x4, sizeof(float) * 12);
-            sceneHash = mixBytes(sceneHash, &instanceInfos[i], sizeof(RTInstanceInfoGPU));
+            sceneHash = fnvMixBytes(sceneHash, &instances[i].blas.id, sizeof(uint64_t));
+            sceneHash = fnvMixBytes(sceneHash, &instances[i].instanceMask, sizeof(uint8_t));
+            sceneHash = fnvMixBytes(sceneHash, instances[i].transform3x4, sizeof(float) * 12);
+            sceneHash = fnvMixBytes(sceneHash, &instanceInfos[i], sizeof(RTInstanceInfoGPU));
         }
 
         std::vector<RTLightGPU> lights;
@@ -1107,9 +1452,9 @@ namespace MyCoreEngine {
         }
         const uint32_t activeLights = static_cast<uint32_t>(lights.size());
         uint64_t lightsHash = 1469598103934665603ull;
-        lightsHash = mixBytes(lightsHash, &activeLights, sizeof(activeLights));
+        lightsHash = fnvMixBytes(lightsHash, &activeLights, sizeof(activeLights));
         if (!lights.empty()) {
-            lightsHash = mixBytes(lightsHash, lights.data(), lights.size() * sizeof(RTLightGPU));
+            lightsHash = fnvMixBytes(lightsHash, lights.data(), lights.size() * sizeof(RTLightGPU));
         }
         if (!impl_->haveLightsHash || lightsHash != impl_->lastLightsHash) {
             if (!lights.empty()) {
@@ -1121,12 +1466,9 @@ namespace MyCoreEngine {
         }
 
         if (!impl_->syncAttrsBuffer() ||
-            !impl_->albedoAtlas.sync(impl_->rhi, "RT_AlbedoAtlas") ||
-            !impl_->normalAtlas.sync(impl_->rhi, "RT_NormalAtlas") ||
-            !impl_->ormAtlas.sync(impl_->rhi, "RT_OrmAtlas") ||
             !impl_->ensureEnvMap(scene) ||
             !impl_->ensureResolutionTargets(width, height)) {
-            impl_->lastError = "Failed to allocate RT GPU buffers/atlases/envMap/targets";
+            impl_->lastError = "Failed to allocate RT GPU buffers/envMap/targets";
             return false;
         }
 
@@ -1144,7 +1486,7 @@ namespace MyCoreEngine {
             impl_->lastSceneHash = sceneHash;
             impl_->haveSceneHash = true;
             impl_->cachedInstanceCount = static_cast<uint32_t>(instances.size());
-            impl_->historyValid = false; // immediate visual feedback when materials/transforms change
+            impl_->historyValid = false; // immediate visual feedback when geometry/materials/poses change
         }
 
         const glm::vec3 fwd = glm::length(camera.forward) > 1e-4f
@@ -1174,7 +1516,7 @@ namespace MyCoreEngine {
         const uint32_t writeIdx = impl_->frameIndex & 1u;
         const uint32_t readIdx  = 1u - writeIdx;
 
-        // ---- Pass 1: Hardware RayQuery PBR + Normal/ORM + HDR IBL -> currHdrTex + gbufTex[writeIdx] ----
+        // ---- Pass 1: Hardware RayQuery PBR + Bindless 4K Maps + HDR IBL -> currHdrTex + gbufTex[writeIdx] ----
         SceneRayParamsUBO rtParams{};
         rtParams.width      = width;
         rtParams.height     = height;
@@ -1197,21 +1539,19 @@ namespace MyCoreEngine {
         }
 
         RHIRayQueryDispatchDesc rqDisp;
-        rqDisp.computeShader   = impl_->rtShader;
-        rqDisp.outputTexture   = impl_->currHdrTex;
-        rqDisp.outputTexture1  = impl_->gbufTex[writeIdx];
-        rqDisp.tlas            = impl_->tlas;
-        rqDisp.uniformBuffer   = impl_->rtUbo;
-        rqDisp.storageBuffer0  = impl_->instancesBuf;
-        rqDisp.storageBuffer1  = impl_->attrsBuf;
-        rqDisp.storageBuffer2  = impl_->lightsBuf;
-        rqDisp.sampledTexture0 = impl_->albedoAtlas.tex;
-        rqDisp.sampledTexture1 = impl_->normalAtlas.tex;
-        rqDisp.sampledTexture2 = impl_->ormAtlas.tex;
-        rqDisp.sampledTexture3 = impl_->envMapTex;
-        rqDisp.groupsX = (width + 7u) / 8u;
-        rqDisp.groupsY = (height + 7u) / 8u;
-        rqDisp.groupsZ = 1u;
+        rqDisp.computeShader       = impl_->rtShader;
+        rqDisp.outputTexture       = impl_->currHdrTex;
+        rqDisp.outputTexture1      = impl_->gbufTex[writeIdx];
+        rqDisp.tlas                = impl_->tlas;
+        rqDisp.uniformBuffer       = impl_->rtUbo;
+        rqDisp.storageBuffer0      = impl_->instancesBuf;
+        rqDisp.storageBuffer1      = impl_->attrsBuf;
+        rqDisp.storageBuffer2      = impl_->lightsBuf;
+        rqDisp.sampledTexture0     = impl_->envMapTex; // binding 6 = gEnvMap, binding 7 = gSampler (repeat)
+        rqDisp.useBindlessTextures = true;             // set 1 binding 0 = gBindlessTextures[]
+        rqDisp.groupsX             = (width + 7u) / 8u;
+        rqDisp.groupsY             = (height + 7u) / 8u;
+        rqDisp.groupsZ             = 1u;
 
         if (!impl_->rhi->DispatchRayQueryCompute(rqDisp)) {
             impl_->lastError = "DispatchRayQueryCompute failed";
@@ -1312,6 +1652,12 @@ namespace MyCoreEngine {
     }
 
     uint32_t VulkanRayTracingRenderer::LastInstanceCount() const { return impl_->lastInstanceCount; }
+    uint32_t VulkanRayTracingRenderer::BindlessTextureCount() const {
+        return impl_ ? static_cast<uint32_t>(impl_->ownedBindlessTextures.size()) : 0u;
+    }
+    uint32_t VulkanRayTracingRenderer::SkinnedEntityCount() const {
+        return impl_ ? static_cast<uint32_t>(impl_->skinnedCache.size()) : 0u;
+    }
     float    VulkanRayTracingRenderer::LastGpuMs() const { return impl_->lastGpuMs; }
     bool     VulkanRayTracingRenderer::HasHdrEnvironment() const { return impl_ && impl_->hasHdrEnv; }
     const std::string& VulkanRayTracingRenderer::LastError() const { return impl_->lastError; }

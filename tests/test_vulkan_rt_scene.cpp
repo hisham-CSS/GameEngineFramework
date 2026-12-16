@@ -44,6 +44,7 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
 
     VulkanRayTracingRenderer rt;
     ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) << rt.LastError();
+    EXPECT_GE(rt.BindlessTextureCount(), 3u); // 3 default bindless 1x1 fallbacks (white, flat normal, black)
 
     // Author a small ECS scene with an explicit ground slab + 3 cubes (no fake hardcoded floor!)
     Scene scene;
@@ -185,15 +186,124 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
         EXPECT_GT(greenBoostPixels, 100u);
     }
 
-    // Frame 4: 60-frame + multi-resize soak test (verifies NVRHI GC & zero device-lost/leaks)
+    // Frame 4: Bindless texture loading + Skinned Mesh BLAS Refit + Dual Viewport (Scene + Game) test
     {
+        // 4a. Verify native bindless texture registration on a real disk texture
+        const std::filesystem::path texPath =
+            std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Model" / "diffuse.jpg";
+        const uint32_t beforeBindlessCount = rt.BindlessTextureCount();
+        if (std::filesystem::exists(texPath)) {
+            for (auto e : reg.view<Name>()) {
+                if (reg.get<Name>(e).value == "PillarB") {
+                    auto mat = std::make_shared<Material>();
+                    mat->baseColor = { 1.0f, 1.0f, 1.0f };
+                    mat->albedoPath = texPath.string();
+                    MaterialOverrides ov;
+                    ov.byIndex[0] = mat;
+                    reg.emplace_or_replace<MaterialOverrides>(e, ov);
+                }
+            }
+            std::vector<uint8_t> frameTex;
+            ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.7f, frameTex)) << rt.LastError();
+            EXPECT_GT(rt.BindlessTextureCount(), beforeBindlessCount);
+        }
+
+        // 4b. Verify Skinned Mesh BLAS Refit (allowUpdate + PerformUpdate):
+        //     Create a 2-bone skinned quad Model headless, render at rest pose, then move bone 1 ->
+        //     assert SkinnedEntityCount() == 1 and pixels visibly change!
+        ModelCPUData skinCpu;
+        skinCpu.valid = true;
+        skinCpu.sourcePath = "synthetic_skinned_quad";
+        Skeleton::Joint j0{}; j0.name = "Root"; j0.parent = -1;
+        Skeleton::Joint j1{}; j1.name = "Tip";  j1.parent = 0;
+        skinCpu.skeleton.joints.push_back(j0);
+        skinCpu.skeleton.joints.push_back(j1);
+        ModelCPUData::MaterialData smat;
+        smat.base.baseColor = { 1.0f, 0.2f, 0.9f };
+        smat.base.emissive  = { 0.8f, 0.1f, 0.6f };
+        skinCpu.materials.push_back(smat);
+
+        ModelCPUData::MeshData smesh;
+        smesh.materialIndex = 0;
+        const glm::vec3 pos[4] = {
+            { -1.2f, 0.2f, -1.5f },
+            {  1.2f, 0.2f, -1.5f },
+            {  1.2f, 2.4f, -1.5f },
+            { -1.2f, 2.4f, -1.5f },
+        };
+        const glm::vec2 uvs[4] = { {0,0}, {1,0}, {1,1}, {0,1} };
+        for (int i = 0; i < 4; ++i) {
+            Vertex v{};
+            v.Position  = pos[i];
+            v.Normal    = { 0.f, 0.f, -1.f };
+            v.TexCoords = uvs[i];
+            smesh.vertices.push_back(v);
+            smesh.skin.joints.emplace_back(i >= 2 ? 1 : 0, 0, 0, 0);
+            smesh.skin.weights.emplace_back(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        smesh.indices = { 0, 1, 2, 0, 2, 3 };
+        skinCpu.meshes.push_back(std::move(smesh));
+        auto skinnedModel = std::make_shared<Model>(std::move(skinCpu));
+        ASSERT_EQ(skinnedModel->Meshes().size(), 1u);
+        ASSERT_TRUE(skinnedModel->Meshes()[0].HasSkinData());
+
+        const entt::entity skEnt = reg.create();
+        reg.emplace<Name>(skEnt, "SkinnedBanner");
+        reg.emplace<Transform>(skEnt, Transform{});
+        reg.emplace<ModelComponent>(skEnt, ModelComponent{ skinnedModel });
+        SkinnedPose pose;
+        pose.valid = true;
+        pose.palette = { glm::mat4(1.0f), glm::mat4(1.0f) };
+        reg.emplace<SkinnedPose>(skEnt, pose);
+
+        // Render Frame 1 at identity pose
+        std::vector<uint8_t> frameSkinA;
+        ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.8f, frameSkinA)) << rt.LastError();
+        EXPECT_EQ(rt.SkinnedEntityCount(), 1u);
+
+        // Move bone 1 by (+2.5, +1.0, 0.0) and trigger BLAS PerformUpdate refit
+        reg.get<SkinnedPose>(skEnt).palette[1] =
+            glm::translate(glm::mat4(1.0f), glm::vec3(2.5f, 1.0f, 0.0f));
+        std::vector<uint8_t> frameSkinB;
+        ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.9f, frameSkinB)) << rt.LastError();
+        EXPECT_EQ(rt.SkinnedEntityCount(), 1u);
+
+        uint32_t skinDiffPixels = 0;
+        for (size_t i = 0; i < frameSkinA.size(); i += 4) {
+            const int d = std::abs(int(frameSkinA[i]) - int(frameSkinB[i])) +
+                          std::abs(int(frameSkinA[i + 1]) - int(frameSkinB[i + 1])) +
+                          std::abs(int(frameSkinA[i + 2]) - int(frameSkinB[i + 2]));
+            if (d > 20) ++skinDiffPixels;
+        }
+        std::cout << "[VulkanRTScene] BindlessTex=" << rt.BindlessTextureCount()
+                  << " SkinnedBLASRefit diffPixels=" << skinDiffPixels << "\n";
+        EXPECT_GT(skinDiffPixels, 150u);
+
+        // 4c. Verify Dual Viewport (Scene + Game sharing the same Vulkan RHI device)
+        VulkanRayTracingRenderer gameRt;
+        ASSERT_TRUE(gameRt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) << gameRt.LastError();
+        for (int f = 0; f < 4; ++f) {
+            ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, 128, 96, 3.0f + f * 0.016f)) << rt.LastError();
+            ASSERT_TRUE(gameRt.RenderSceneToGpu(scene, camB, 160, 96, 3.0f + f * 0.016f)) << gameRt.LastError();
+            ASSERT_FALSE(vk->IsDeviceLost());
+            vk->EndFrame();
+        }
+        gameRt.Shutdown();
+        reg.destroy(skEnt);
+    }
+
+    // Frame 5: 60-frame + multi-resize soak test (verifies NVRHI GC & zero device-lost/leaks)
+    {
+        // One render after deleting skEnt so skinnedCache prunes its BLAS before snapshotting baseline
+        ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, 128, 96, 3.1f)) << rt.LastError();
+        EXPECT_EQ(rt.SkinnedEntityCount(), 0u);
         const std::size_t baselineResources = vk->LiveResourceCount();
         const uint32_t sizes[3][2] = { { 128u, 96u }, { 256u, 144u }, { 192u, 108u } };
         for (int s = 0; s < 3; ++s) {
             const uint32_t rw = sizes[s][0];
             const uint32_t rh = sizes[s][1];
             for (int f = 0; f < 20; ++f) {
-                ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, rw, rh, 3.0f + (s * 20 + f) * 0.016f))
+                ASSERT_TRUE(rt.RenderSceneToGpu(scene, camA, rw, rh, 3.2f + (s * 20 + f) * 0.016f))
                     << rt.LastError();
                 ASSERT_FALSE(vk->IsDeviceLost());
                 vk->EndFrame();

@@ -1,13 +1,13 @@
 // Cat Splat Engine v2 — Unified RE9-Grade Vulkan 1.3 Hardware Ray-Traced Shader.
-// Pass 1 (Linear HDR Radiance + Geometric G-Buffer) with full cross-renderer parity:
+// Pass 1 (Linear HDR Radiance + Geometric G-Buffer):
+//  - True Vulkan Bindless 2K/4K Textures (VK_EXT_descriptor_indexing, set=1 binding=0)
+//  - Skinned Mesh BLAS Refit support (real-time animated characters & fighters!)
 //  - Per-submesh MaterialOverrides (Base Color, Emissive, Metallic, Roughness, AO)
 //  - Smooth vertex normals + Gram-Schmidt TBN tangent-space normal mapping
-//  - Full PBR texture atlases: Albedo (sRGB), Normal (linear), ORM (AO/Roughness/Metallic)
 //  - Per-material ShadingModel: PBR (Cook-Torrance GGX) AND Toon (cel bands/spec/rim)
 //  - Per-material AlphaMode: Opaque, Mask (alphaCutoff), Blend (ray-traced translucency)
 //  - Per-entity Casts Shadows (NoShadow via TLAS instanceMask 0x01 vs 0xFF)
-//  - Scene Environment parity: HDR equirectangular IBL skybox OR Procedural sky colors + Draw Skybox
-//  - Soft area-light sun shadows + dynamic Point & Spot lights + RTAO + glossy reflections
+//  - Scene Environment parity: HDR equirectangular IBL skybox OR Procedural sky colors
 
 struct SceneRayParams
 {
@@ -32,11 +32,9 @@ struct RTInstanceInfo
     float  metallic;
     float  roughness;
     uint   flags;         // bit0=normalMap, bit1=roughMap, bit2=metalMap, bit3=aoMap,
-                          // bit4=isToon, bit5=alphaMask, bit6=alphaBlend
+                          // bit4=isToon, bit5=alphaMask, bit6=alphaBlend, bit7=emissiveMap
     float4 baseColor;     // rgb = linear baseColor, a = scalar AO
-    float4 albedoRect;    // xy = tile UV origin, zw = tile UV size
-    float4 normalRect;    // xy = tile UV origin, zw = tile UV size
-    float4 ormRect;       // xy = tile UV origin, zw = tile UV size
+    uint4  texIndices;    // x = albedoIdx, y = normalIdx, z = ormIdx, w = emissiveIdx
     float4 emissive;      // rgb = linear emissive, a = opacity (Blend) or alphaCutoff (Mask)
     float4 toonParams;    // x = bands, y = specStrength, z = specSize, w = rimStrength
 };
@@ -62,12 +60,12 @@ struct RTLight
 [[vk::binding(3, 0)]] StructuredBuffer<RTInstanceInfo> gInstances;
 [[vk::binding(4, 0)]] StructuredBuffer<RTVertexAttr> gVertexAttrs;
 [[vk::binding(5, 0)]] StructuredBuffer<RTLight> gLights;
-[[vk::binding(6, 0)]] Texture2D<float4> gAlbedoAtlas;
+[[vk::binding(6, 0)]] Texture2D<float4> gEnvMap;
 [[vk::binding(7, 0)]] SamplerState gSampler;
-[[vk::binding(8, 0)]] Texture2D<float4> gNormalAtlas;
-[[vk::binding(9, 0)]] Texture2D<float4> gOrmAtlas;
-[[vk::binding(10, 0)]] Texture2D<float4> gEnvMap;
 [[vk::binding(11, 0)]] RWTexture2D<float4> gOutGBuf;
+
+// Global Vulkan Bindless Texture Table (up to 1024 full-resolution 2K/4K PBR maps!)
+[[vk::binding(0, 1)]] Texture2D<float4> gBindlessTextures[];
 
 static const float kPi = 3.14159265;
 
@@ -118,7 +116,7 @@ float3 sampleSky(float3 dir, uint featureFlags, float skyScale)
     {
         float3 d = normalize(dir);
         float u = atan2(d.z, d.x) / (2.0 * kPi) + 0.5;
-        float v = acos(clamp(d.y, -1.0, 1.0)) / kPi;
+        float v = clamp(acos(clamp(d.y, -1.0, 1.0)) / kPi, 0.001, 0.999);
         float3 hdr = gEnvMap.SampleLevel(gSampler, float2(u, v), 0.0).rgb;
         return min(hdr, float3(16.0, 16.0, 16.0)) * max(skyScale, 0.05);
     }
@@ -182,19 +180,26 @@ void fetchSurfaceAttr(uint instId, uint primIdx, float2 bary, float3x4 o2w, floa
 
 float4 sampleAlbedoRGBA(RTInstanceInfo info, float2 uv)
 {
-    float2 wrapped = frac(uv);
-    float2 atlasUV = info.albedoRect.xy + wrapped * info.albedoRect.zw;
-    float4 texRGBA = gAlbedoAtlas.SampleLevel(gSampler, atlasUV, 0.0);
+    float4 texRGBA = gBindlessTextures[NonUniformResourceIndex(info.texIndices.x)].SampleLevel(gSampler, uv, 0.0);
     float3 texLin  = pow(max(texRGBA.rgb, 0.0001), 2.2);
     return float4(texLin * info.baseColor.xyz, texRGBA.a);
+}
+
+float3 sampleEmissive(RTInstanceInfo info, float2 uv)
+{
+    float3 em = info.emissive.xyz;
+    if ((info.flags & 128u) != 0u)
+    {
+        float3 emTex = gBindlessTextures[NonUniformResourceIndex(info.texIndices.w)].SampleLevel(gSampler, uv, 0.0).rgb;
+        em += pow(max(emTex, 0.0), 2.2);
+    }
+    return em;
 }
 
 float3 applyNormalMap(RTInstanceInfo info, float2 uv, float3 geomN, float3 worldT, float bitangentSign)
 {
     if ((info.flags & 1u) == 0u) return geomN;
-    float2 wrapped = frac(uv);
-    float2 atlasUV = info.normalRect.xy + wrapped * info.normalRect.zw;
-    float3 nTex = gNormalAtlas.SampleLevel(gSampler, atlasUV, 0.0).xyz * 2.0 - 1.0;
+    float3 nTex = gBindlessTextures[NonUniformResourceIndex(info.texIndices.y)].SampleLevel(gSampler, uv, 0.0).xyz * 2.0 - 1.0;
     float3 B = cross(geomN, worldT) * bitangentSign;
     return normalize(worldT * nTex.x + B * nTex.y + geomN * max(nTex.z, 0.05));
 }
@@ -207,16 +212,13 @@ void sampleMaterialORM(RTInstanceInfo info, float2 uv, out float outAO, out floa
 
     if ((info.flags & (2u | 4u | 8u)) != 0u)
     {
-        float2 wrapped = frac(uv);
-        float2 atlasUV = info.ormRect.xy + wrapped * info.ormRect.zw;
-        float3 orm = gOrmAtlas.SampleLevel(gSampler, atlasUV, 0.0).rgb;
+        float3 orm = gBindlessTextures[NonUniformResourceIndex(info.texIndices.z)].SampleLevel(gSampler, uv, 0.0).rgb;
         if ((info.flags & 8u) != 0u) outAO    *= orm.r;
         if ((info.flags & 2u) != 0u) outRough  = clamp(orm.g * max(info.roughness, 0.045), 0.045, 1.0);
         if ((info.flags & 4u) != 0u) outMetal  = saturate(orm.b * info.metallic);
     }
 }
 
-// Shadow rays use mask 0x02 so entities with Casts Shadows OFF (NoShadow -> mask 0x01) don't occlude!
 bool traceShadowSegment(float3 origin, float3 dir, float maxDist)
 {
     RayDesc shadowRay;
@@ -231,7 +233,6 @@ bool traceShadowSegment(float3 origin, float3 dir, float maxDist)
     return (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 }
 
-// Cook-Torrance GGX + Smith-GGX Geometry + Schlick Fresnel
 float3 evalDirectPBR(float3 albedo, float metallic, float roughness,
                      float3 N, float3 V, float3 L, float3 radiance)
 {
@@ -261,7 +262,6 @@ float3 evalDirectPBR(float3 albedo, float metallic, float roughness,
     return (kD * albedo / kPi + spec) * radiance * ndotl;
 }
 
-// Cel / Toon direct lighting matching OpenGL ShadingModel::Toon
 float3 evalDirectToon(float3 albedo, float4 toonParams,
                       float3 N, float3 V, float3 L, float3 radiance)
 {
@@ -316,7 +316,7 @@ float3 shadeSurfaceSimple(uint instId, uint primIdx, float2 bary, float3x4 o2w, 
         ? evalDirectToon(albedo, info.toonParams, N, V, sunDir, sunRad)
         : evalDirectPBR(albedo, metal, rough, N, V, sunDir, sunRad);
     return evalIBLAmbient(albedo, metal, rough, ao, N, V, featureFlags, iblIntensity) +
-           direct + info.emissive.xyz;
+           direct + sampleEmissive(info, uv);
 }
 
 [shader("compute")]
@@ -349,7 +349,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     primaryRay.TMin      = 0.01;
     primaryRay.TMax      = 1000.0;
 
-    // Trace primary ray (supports up to 2 alpha-mask cutout skips)
     bool   hitFound = false;
     float  tHit     = 0.0;
     uint   instId   = 0u;
@@ -379,7 +378,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         fetchSurfaceAttr(instId, primIdx, bary, o2w, rayDir, geomN, worldT, bitangentSign, surfUV);
         albedoRGBA = sampleAlbedoRGBA(info, surfUV);
 
-        // Alpha Mask cutout: skip hit if alpha < alphaCutoff
         if ((info.flags & 32u) != 0u && albedoRGBA.a < info.emissive.w)
         {
             primaryRay.Origin = primaryRay.Origin + rayDir * (tHit + 0.02);
@@ -421,9 +419,8 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
         float3 accum = evalIBLAmbient(albedo, metallic, roughness, matAO * rtao,
                                       N, V, featureFlags, iblIntensity) +
-                       info.emissive.xyz;
+                       sampleEmissive(info, surfUV);
 
-        // Directional sun with optional soft area-light penumbra jitter
         float3 sunSampleDir = sunDir;
         if ((featureFlags & 4u) != 0u)
         {
@@ -436,7 +433,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
                 : evalDirectPBR(albedo, metallic, roughness, N, V, sunDir, sunRad);
         }
 
-        // Toon Fresnel rim light
         if (isToon && info.toonParams.w > 0.001)
         {
             float rim = pow(1.0 - saturate(dot(V, N)), 3.0);
@@ -444,7 +440,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             accum += gParams.sunColor.xyz * rimMask * info.toonParams.w * 0.85;
         }
 
-        // Dynamic Point & Spot lights with per-light hardware ray-traced shadows
         for (uint li = 0u; li < gParams.lightCount; ++li)
         {
             RTLight lt = gLights[li];
@@ -479,7 +474,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
         finalHDR = accum;
 
-        // 2nd-bounce hardware reflection for glossy/metallic PBR surfaces
         float reflStrength = saturate((1.0 - roughness) * 0.65 + metallic * 0.55);
         if (!isToon && (featureFlags & 1u) != 0u && reflStrength > 0.12)
         {
@@ -510,7 +504,6 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             finalHDR = lerp(finalHDR, reflCol, saturate(fresnel * reflStrength));
         }
 
-        // Alpha Blend (ray-traced translucency / glass)
         if ((info.flags & 64u) != 0u)
         {
             float alpha = saturate(info.emissive.w * albedoRGBA.a);

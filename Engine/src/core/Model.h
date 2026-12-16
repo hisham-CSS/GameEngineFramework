@@ -95,7 +95,9 @@ namespace MyCoreEngine {
         // vertex buffer, at attributes 5 (ivec4) and 6 (vec4) -- the layout
         // the SKINNED shader variants read (ROADMAP M3.2e). MAIN THREAD.
         void UploadSkin(const SkinData& skin);
-        bool Skinned() const { return skinVBO_ != 0; }
+        bool Skinned() const { return skinVBO_ != 0 || !skin_.Empty(); }
+        bool HasSkinData() const { return !skin_.Empty(); }
+        const SkinData& Skin() const { return skin_; }
 
         // split draw into bind vs issue
         void BindForDraw(MyCoreEngine::Shader& shader) const; // bind textures + VAO (no draw)
@@ -124,6 +126,7 @@ namespace MyCoreEngine {
         size_t materialIndex_ = 0;
         unsigned int VAO_ = 0, VBO_ = 0, EBO_ = 0;
         unsigned int skinVBO_ = 0;   // 0 for an unskinned mesh
+        SkinData skin_;              // CPU copy for Vulkan RT skinned BLAS refit
         LodRange lods_[kLodCount]{};
 
         void setupBuffers_();                       // VAO/VBO/EBO upload (GL)

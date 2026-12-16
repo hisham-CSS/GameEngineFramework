@@ -155,24 +155,26 @@ namespace MyCoreEngine {
             uint64_t srvTex1Id = 0;
             uint64_t srvTex2Id = 0;
             uint64_t srvTex3Id = 0;
+            bool     useBindless = false;
             nvrhi::BindingLayoutHandle   layout;
             nvrhi::ComputePipelineHandle pso;
             nvrhi::BindingSetHandle      bindingSet;
 
             bool matches(const RHIRayQueryDispatchDesc& d) const {
                 return pso && bindingSet &&
-                       shaderId  == d.computeShader.id &&
-                       outTexId  == d.outputTexture.id &&
-                       outTex1Id == d.outputTexture1.id &&
-                       tlasId    == d.tlas.id &&
-                       uboId     == d.uniformBuffer.id &&
-                       sb0Id     == d.storageBuffer0.id &&
-                       sb1Id     == d.storageBuffer1.id &&
-                       sb2Id     == d.storageBuffer2.id &&
-                       srvTex0Id == d.sampledTexture0.id &&
-                       srvTex1Id == d.sampledTexture1.id &&
-                       srvTex2Id == d.sampledTexture2.id &&
-                       srvTex3Id == d.sampledTexture3.id;
+                       shaderId    == d.computeShader.id &&
+                       outTexId    == d.outputTexture.id &&
+                       outTex1Id   == d.outputTexture1.id &&
+                       tlasId      == d.tlas.id &&
+                       uboId       == d.uniformBuffer.id &&
+                       sb0Id       == d.storageBuffer0.id &&
+                       sb1Id       == d.storageBuffer1.id &&
+                       sb2Id       == d.storageBuffer2.id &&
+                       srvTex0Id   == d.sampledTexture0.id &&
+                       srvTex1Id   == d.sampledTexture1.id &&
+                       srvTex2Id   == d.sampledTexture2.id &&
+                       srvTex3Id   == d.sampledTexture3.id &&
+                       useBindless == d.useBindlessTextures;
             }
             bool referencesTexture(uint64_t id) const {
                 return id && (id == outTexId || id == outTex1Id ||
@@ -186,6 +188,7 @@ namespace MyCoreEngine {
                 shaderId = outTexId = outTex1Id = tlasId = uboId = 0;
                 sb0Id = sb1Id = sb2Id = 0;
                 srvTex0Id = srvTex1Id = srvTex2Id = srvTex3Id = 0;
+                useBindless = false;
             }
         };
 
@@ -216,12 +219,19 @@ namespace MyCoreEngine {
             }
         };
 
+        static constexpr uint32_t kMaxBindlessTextures = 1024;
+
         nvrhi::vulkan::DeviceHandle  nvrhiDevice;
         nvrhi::CommandListHandle     uploadCmd;
         nvrhi::SamplerHandle         linearSampler;
-        CachedRayQueryState          rqCache[2];
+        nvrhi::SamplerHandle         repeatSampler;
+        nvrhi::BindingLayoutHandle   bindlessTexLayout;
+        nvrhi::DescriptorTableHandle bindlessTexTable;
+        uint32_t                     bindlessNextSlot = 0;
+        std::vector<uint32_t>        bindlessFreeSlots;
+        CachedRayQueryState          rqCache[8];
         size_t                       rqCacheNextEvict = 0;
-        CachedComputeState           computeCache[2];
+        CachedComputeState           computeCache[8];
         size_t                       computeCacheNextEvict = 0;
         nvrhi::StagingTextureHandle  readbackStaging;
         uint32_t                     readbackW = 0;
@@ -381,6 +391,8 @@ namespace MyCoreEngine {
         vk12.runtimeDescriptorArray = VK_TRUE;
         vk12.descriptorBindingPartiallyBound = VK_TRUE;
         vk12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+        vk12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        vk12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         vk12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         vk12.scalarBlockLayout = VK_TRUE;
 
@@ -479,6 +491,29 @@ namespace MyCoreEngine {
             sampDesc.setAllAddressModes(nvrhi::SamplerAddressMode::ClampToEdge);
             sampDesc.setAllFilters(true);
             impl_->linearSampler = impl_->nvrhiDevice->createSampler(sampDesc);
+
+            nvrhi::SamplerDesc repDesc;
+            repDesc.setAllAddressModes(nvrhi::SamplerAddressMode::Repeat);
+            repDesc.setAllFilters(true);
+            impl_->repeatSampler = impl_->nvrhiDevice->createSampler(repDesc);
+        }
+        {
+            nvrhi::BindlessLayoutDesc bld;
+            bld.visibility = nvrhi::ShaderType::Compute;
+            bld.firstSlot = 0;
+            bld.maxCapacity = Impl::kMaxBindlessTextures;
+            bld.layoutType = nvrhi::BindlessLayoutDesc::LayoutType::Immutable;
+            bld.addRegisterSpace(nvrhi::BindingLayoutItem::Texture_SRV(0));
+            impl_->bindlessTexLayout = impl_->nvrhiDevice->createBindlessLayout(bld);
+            if (impl_->bindlessTexLayout) {
+                impl_->bindlessTexTable = impl_->nvrhiDevice->createDescriptorTable(impl_->bindlessTexLayout);
+                if (impl_->bindlessTexTable) {
+                    impl_->nvrhiDevice->resizeDescriptorTable(
+                        impl_->bindlessTexTable, Impl::kMaxBindlessTextures, false);
+                }
+            }
+            impl_->bindlessNextSlot = 0;
+            impl_->bindlessFreeSlots.clear();
         }
 
         // Populate real hardware capabilities
@@ -535,6 +570,11 @@ namespace MyCoreEngine {
         }
         impl_->externalTextures.clear();
         impl_->buffers.clear();
+        impl_->bindlessTexTable = nullptr;
+        impl_->bindlessTexLayout = nullptr;
+        impl_->bindlessNextSlot = 0;
+        impl_->bindlessFreeSlots.clear();
+        impl_->repeatSampler = nullptr;
         impl_->linearSampler = nullptr;
         impl_->uploadCmd = nullptr;
         if (impl_->nvrhiDevice) {
@@ -864,7 +904,8 @@ namespace MyCoreEngine {
         nvrhi::rt::AccelStructDesc ad;
         ad.debugName = desc.debugName;
         if (desc.allowUpdate) {
-            ad.buildFlags = nvrhi::rt::AccelStructBuildFlags::AllowUpdate;
+            ad.buildFlags = nvrhi::rt::AccelStructBuildFlags::AllowUpdate |
+                            nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
         }
         if (desc.type == AccelStructType::TopLevel) {
             ad.isTopLevel = true;
@@ -897,8 +938,9 @@ namespace MyCoreEngine {
                                                 uint32_t vertexCount,
                                                 uint32_t vertexStrideBytes,
                                                 RHIBufferHandle indexBuffer,
-                                                uint32_t indexCount) {
-        if (!impl_->initialized || !impl_->uploadCmd) return false;
+                                                uint32_t indexCount,
+                                                bool performUpdate) {
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->uploadCmd) return false;
         auto asIt = impl_->accelStructs.find(blas.id);
         auto vbIt = impl_->buffers.find(vertexBuffer.id);
         if (asIt == impl_->accelStructs.end() || vbIt == impl_->buffers.end() || vertexCount < 3) {
@@ -921,12 +963,20 @@ namespace MyCoreEngine {
             geom.geometryData.triangles.indexCount = indexCount;
         }
 
+        nvrhi::rt::AccelStructBuildFlags flags = asIt->second->getDesc().buildFlags;
+        if (performUpdate) {
+            flags = flags | nvrhi::rt::AccelStructBuildFlags::AllowUpdate |
+                            nvrhi::rt::AccelStructBuildFlags::PerformUpdate;
+        }
+
         impl_->uploadCmd->open();
-        impl_->uploadCmd->buildBottomLevelAccelStruct(asIt->second, &geom, 1);
+        impl_->uploadCmd->buildBottomLevelAccelStruct(asIt->second, &geom, 1, flags);
         impl_->uploadCmd->close();
         impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
-        impl_->nvrhiDevice->waitForIdle();
-        return true;
+        if (!performUpdate) {
+            impl_->nvrhiDevice->waitForIdle();
+        }
+        return !impl_->deviceLost.load();
     }
 
     bool NvrhiVulkanBackend::BuildTopLevelAS(RHIAccelStructHandle tlas,
@@ -1058,9 +1108,15 @@ namespace MyCoreEngine {
                 return false;
             }
 
+            const bool bindlessActive = desc.useBindlessTextures &&
+                                        impl_->bindlessTexLayout && impl_->bindlessTexTable;
+
             nvrhi::ComputePipelineDesc psoDesc;
             psoDesc.CS = shIt->second;
             psoDesc.addBindingLayout(layout);
+            if (bindlessActive) {
+                psoDesc.addBindingLayout(impl_->bindlessTexLayout);
+            }
             nvrhi::ComputePipelineHandle pso = impl_->nvrhiDevice->createComputePipeline(psoDesc);
             if (!pso) {
                 CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createComputePipeline failed (entry=" +
@@ -1077,7 +1133,7 @@ namespace MyCoreEngine {
             if (sb2)     setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, sb2));
             if (srvTex0) {
                 setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(6, srvTex0));
-                setDesc.addItem(nvrhi::BindingSetItem::Sampler(7, impl_->linearSampler));
+                setDesc.addItem(nvrhi::BindingSetItem::Sampler(7, impl_->repeatSampler ? impl_->repeatSampler : impl_->linearSampler));
             }
             if (srvTex1) setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(8, srvTex1));
             if (srvTex2) setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(9, srvTex2));
@@ -1090,22 +1146,23 @@ namespace MyCoreEngine {
             }
 
             slot = &impl_->rqCache[impl_->rqCacheNextEvict];
-            impl_->rqCacheNextEvict = (impl_->rqCacheNextEvict + 1u) % 2u;
-            slot->layout     = std::move(layout);
-            slot->pso        = std::move(pso);
-            slot->bindingSet = std::move(bindingSet);
-            slot->shaderId   = desc.computeShader.id;
-            slot->outTexId   = desc.outputTexture.id;
-            slot->outTex1Id  = desc.outputTexture1.id;
-            slot->tlasId     = desc.tlas.id;
-            slot->uboId      = desc.uniformBuffer.id;
-            slot->sb0Id      = desc.storageBuffer0.id;
-            slot->sb1Id      = desc.storageBuffer1.id;
-            slot->sb2Id      = desc.storageBuffer2.id;
-            slot->srvTex0Id  = desc.sampledTexture0.id;
-            slot->srvTex1Id  = desc.sampledTexture1.id;
-            slot->srvTex2Id  = desc.sampledTexture2.id;
-            slot->srvTex3Id  = desc.sampledTexture3.id;
+            impl_->rqCacheNextEvict = (impl_->rqCacheNextEvict + 1u) % 8u;
+            slot->layout      = std::move(layout);
+            slot->pso         = std::move(pso);
+            slot->bindingSet  = std::move(bindingSet);
+            slot->shaderId    = desc.computeShader.id;
+            slot->outTexId    = desc.outputTexture.id;
+            slot->outTex1Id   = desc.outputTexture1.id;
+            slot->tlasId      = desc.tlas.id;
+            slot->uboId       = desc.uniformBuffer.id;
+            slot->sb0Id       = desc.storageBuffer0.id;
+            slot->sb1Id       = desc.storageBuffer1.id;
+            slot->sb2Id       = desc.storageBuffer2.id;
+            slot->srvTex0Id   = desc.sampledTexture0.id;
+            slot->srvTex1Id   = desc.sampledTexture1.id;
+            slot->srvTex2Id   = desc.sampledTexture2.id;
+            slot->srvTex3Id   = desc.sampledTexture3.id;
+            slot->useBindless = desc.useBindlessTextures;
         }
 
         const auto t0 = std::chrono::steady_clock::now();
@@ -1113,6 +1170,9 @@ namespace MyCoreEngine {
         nvrhi::ComputeState state;
         state.pipeline = slot->pso;
         state.addBindingSet(slot->bindingSet);
+        if (slot->useBindless && impl_->bindlessTexTable) {
+            state.addBindingSet(impl_->bindlessTexTable);
+        }
         impl_->uploadCmd->setComputeState(state);
         impl_->uploadCmd->dispatch(std::max(1u, desc.groupsX),
                                    std::max(1u, desc.groupsY),
@@ -1197,7 +1257,7 @@ namespace MyCoreEngine {
             if (!bindingSet) return false;
 
             slot = &impl_->computeCache[impl_->computeCacheNextEvict];
-            impl_->computeCacheNextEvict = (impl_->computeCacheNextEvict + 1u) % 2u;
+            impl_->computeCacheNextEvict = (impl_->computeCacheNextEvict + 1u) % 8u;
             slot->layout     = std::move(layout);
             slot->pso        = std::move(pso);
             slot->bindingSet = std::move(bindingSet);
@@ -1331,6 +1391,41 @@ namespace MyCoreEngine {
         }
         impl_->nvrhiDevice->unmapStagingTexture(impl_->readbackStaging);
         return true;
+    }
+
+    uint32_t NvrhiVulkanBackend::RegisterBindlessTexture(RHITextureHandle tex) {
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->bindlessTexTable) {
+            return UINT32_MAX;
+        }
+        auto it = impl_->textures.find(tex.id);
+        if (it == impl_->textures.end()) return UINT32_MAX;
+
+        uint32_t slot = UINT32_MAX;
+        if (!impl_->bindlessFreeSlots.empty()) {
+            slot = impl_->bindlessFreeSlots.back();
+            impl_->bindlessFreeSlots.pop_back();
+        } else if (impl_->bindlessNextSlot < Impl::kMaxBindlessTextures) {
+            slot = impl_->bindlessNextSlot++;
+        } else {
+            return UINT32_MAX;
+        }
+
+        if (!impl_->nvrhiDevice->writeDescriptorTable(
+                impl_->bindlessTexTable,
+                nvrhi::BindingSetItem::Texture_SRV(slot, it->second))) {
+            impl_->bindlessFreeSlots.push_back(slot);
+            return UINT32_MAX;
+        }
+        return slot;
+    }
+
+    void NvrhiVulkanBackend::UnregisterBindlessTexture(uint32_t slot) {
+        if (!impl_ || slot >= Impl::kMaxBindlessTextures) return;
+        if (impl_->nvrhiDevice && impl_->bindlessTexTable && !impl_->deviceLost.load()) {
+            impl_->nvrhiDevice->writeDescriptorTable(
+                impl_->bindlessTexTable, nvrhi::BindingSetItem::None(slot));
+        }
+        impl_->bindlessFreeSlots.push_back(slot);
     }
 
     void NvrhiVulkanBackend::EndFrame() {

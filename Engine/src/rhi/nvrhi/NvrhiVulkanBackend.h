@@ -50,7 +50,8 @@ namespace MyCoreEngine {
                                 uint32_t vertexCount,
                                 uint32_t vertexStrideBytes,
                                 RHIBufferHandle indexBuffer = {},
-                                uint32_t indexCount = 0) override;
+                                uint32_t indexCount = 0,
+                                bool performUpdate = false) override;
         bool BuildTopLevelAS(RHIAccelStructHandle tlas,
                              const std::vector<RHIRayTracingInstance>& instances) override;
         bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) override;
@@ -64,6 +65,9 @@ namespace MyCoreEngine {
                                        uint64_t& outAllocationBytes) const override;
         void WaitIdle() override;
         bool IsDeviceLost() const override;
+
+        uint32_t RegisterBindlessTexture(RHITextureHandle tex) override;
+        void     UnregisterBindlessTexture(uint32_t slot) override;
 
         void        EndFrame() override;
         float       LastGpuFrameMs() const override;

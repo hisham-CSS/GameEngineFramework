@@ -56,7 +56,8 @@ namespace MyCoreEngine {
                                         uint32_t /*vertexCount*/,
                                         uint32_t /*vertexStrideBytes*/,
                                         RHIBufferHandle /*indexBuffer*/ = {},
-                                        uint32_t /*indexCount*/ = 0) {
+                                        uint32_t /*indexCount*/ = 0,
+                                        bool /*performUpdate*/ = false) {
             return false;
         }
         virtual bool BuildTopLevelAS(RHIAccelStructHandle /*tlas*/,
@@ -85,6 +86,12 @@ namespace MyCoreEngine {
         }
         virtual void WaitIdle() {}
         virtual bool IsDeviceLost() const { return false; }
+
+        // ---- Bindless Texture Descriptor Table (set=1, binding=0 in SPIR-V) ----
+        // Registers a Texture2D in the global bindless array and returns its slot index
+        // (UINT32_MAX when bindless is unavailable or table is full).
+        virtual uint32_t RegisterBindlessTexture(RHITextureHandle /*tex*/) { return UINT32_MAX; }
+        virtual void     UnregisterBindlessTexture(uint32_t /*slot*/) {}
 
         // ---- Frame & Diagnostics ----
         virtual void   BeginFrame() {}

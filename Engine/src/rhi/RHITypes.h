@@ -189,6 +189,7 @@ namespace MyCoreEngine {
         RHITextureHandle     sampledTexture2{};  // binding 9 (Texture_SRV, optional - e.g. OrmAtlas)
         RHITextureHandle     sampledTexture3{};  // binding 10 (Texture_SRV, optional - e.g. HDRI EnvMap)
         RHITextureHandle     outputTexture1{};   // binding 11 (Texture_UAV, optional - e.g. GBuffer)
+        bool                 useBindlessTextures = false; // binds global Texture2D[] table at set=1, binding=0
         uint32_t             groupsX = 1;
         uint32_t             groupsY = 1;
         uint32_t             groupsZ = 1;

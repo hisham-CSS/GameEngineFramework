@@ -86,6 +86,8 @@ namespace MyCoreEngine {
 
         // Diagnostic stats from the most recent render call.
         uint32_t LastInstanceCount() const;
+        uint32_t BindlessTextureCount() const;
+        uint32_t SkinnedEntityCount() const;
         float    LastGpuMs() const;
         bool     HasHdrEnvironment() const;
         const std::string& LastError() const;

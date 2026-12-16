@@ -78,6 +78,7 @@ namespace MyCoreEngine {
           textures_(std::move(other.textures_)),
           material_(std::move(other.material_)),
           materialIndex_(other.materialIndex_),
+          skin_(std::move(other.skin_)),
           VAO_(other.VAO_), VBO_(other.VBO_), EBO_(other.EBO_), skinVBO_(other.skinVBO_) {
         for (int l = 0; l < kLodCount; ++l) { lods_[l] = other.lods_[l]; other.lods_[l] = {}; }
         other.VAO_ = other.VBO_ = other.EBO_ = other.skinVBO_ = 0;
@@ -97,6 +98,7 @@ namespace MyCoreEngine {
             textures_ = std::move(other.textures_);
             material_ = std::move(other.material_);
             materialIndex_ = other.materialIndex_;
+            skin_ = std::move(other.skin_);
             VAO_ = other.VAO_; VBO_ = other.VBO_; EBO_ = other.EBO_; skinVBO_ = other.skinVBO_;
             for (int l = 0; l < kLodCount; ++l) { lods_[l] = other.lods_[l]; other.lods_[l] = {}; }
             other.VAO_ = other.VBO_ = other.EBO_ = other.skinVBO_ = 0;
@@ -105,7 +107,9 @@ namespace MyCoreEngine {
     }
 
     void Mesh::UploadSkin(const SkinData& skin) {
-        if (skin.Empty() || skin.joints.size() != vertices_.size() || !VAO_) return;
+        if (skin.Empty() || skin.joints.size() != vertices_.size()) return;
+        skin_ = skin; // keep CPU copy for Vulkan RT skinned BLAS refit (works headless too)
+        if (!VAO_) return;
         if (skinVBO_) glDeleteBuffers(1, &skinVBO_);
         // Interleaved {ivec4 joints, vec4 weights} = 32 bytes per vertex, in a
         // buffer of its own: the static VBO keeps its 56-byte Vertex stride,
@@ -128,6 +132,7 @@ namespace MyCoreEngine {
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
     void Mesh::setupBuffers_() {
+        if (!glfwGetCurrentContext() || !glad_glGenVertexArrays) return;
         glGenVertexArrays(1, &VAO_);
         glGenBuffers(1, &VBO_);
         glGenBuffers(1, &EBO_);
@@ -189,6 +194,10 @@ namespace MyCoreEngine {
 
     void Mesh::uploadLods_(const LodIndexArrays& lodIndices) {
         lods_[0] = { EBO_, static_cast<GLsizei>(indices_.size()) };
+        if (!glfwGetCurrentContext() || !glad_glGenBuffers) {
+            for (int l = 1; l < kLodCount; ++l) lods_[l] = lods_[0];
+            return;
+        }
         for (int l = 1; l < kLodCount; ++l) {
             const auto& src = lodIndices[l];
             if (!src.empty()) {

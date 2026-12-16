@@ -882,6 +882,7 @@ void EditorApplication::Run() {
             // new content never touches.
             forceAllCSMUpdate_();
             vkRtRenderer_.ResetTemporalHistory();
+            gameVkRtRenderer_.ResetTemporalHistory();
             // Rebuild script reflection instances in Edit mode so [SerializeField]
             // values appear immediately in the Inspector without entering Play mode.
             if (!playing_) {
@@ -1430,14 +1431,14 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
         } else {
             // Release OpenGL interop handles cleanly before leaving RT mode
             glFinish();
-            releaseRtInterop_();
-            rtLastW_ = rtLastH_ = 0;
+            releaseRtInterop_(sceneRtInterop_);
+            sceneRtInterop_.lastW = sceneRtInterop_.lastH = 0;
         }
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(vkRegistered
-            ? "Toggle live Vulkan 1.3 Hardware Ray-Traced Scene Viewport (RayQuery shadows + floor reflections)."
+            ? "Toggle live Vulkan 1.3 Hardware Ray-Traced Scene Viewport (Bindless 4K PBR + Skinned BLAS Refit)."
             : "Requires Slang shader compiler and Vulkan 1.3 RayQuery-capable GPU.");
     }
     if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized()) {
@@ -1445,14 +1446,14 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
         ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.f),
                            "%.2f ms%s (%u inst)",
                            vkRtRenderer_.LastGpuMs(),
-                           (rtInteropSupported_ && rtInteropTex_ != 0) ? " [Zero-Copy]" : "",
+                           (rtInteropSupported_ && sceneRtInterop_.interopTex != 0) ? " [Zero-Copy]" : "",
                            vkRtRenderer_.LastInstanceCount());
         ImGui::SameLine(0.f, 8.f);
         if (ImGui::SmallButton("RT Opts")) {
             ImGui::OpenPopup("##rt_opts_popup");
         }
         if (ImGui::BeginPopup("##rt_opts_popup")) {
-            ImGui::TextDisabled("Vulkan 1.3 RE9 RT Pipeline");
+            ImGui::TextDisabled("Vulkan 1.3 Bindless RE9 RT Pipeline");
             ImGui::Separator();
             ImGui::Checkbox("Temporal Denoiser", &rtEnableTemporal_);
             ImGui::Checkbox("Spatial Edge Filter", &rtEnableSpatial_);
@@ -1465,9 +1466,12 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             ImGui::SliderFloat("Res Scale", &rtResScale_, 0.50f, 1.0f, "%.0f%%");
             ImGui::Separator();
             ImGui::TextDisabled("RT Size: %ux%u | Interop: %s | HDRI: %s",
-                                rtLastW_, rtLastH_,
-                                (rtInteropSupported_ && rtInteropTex_ != 0) ? "Zero-Copy" : "Readback",
+                                sceneRtInterop_.lastW, sceneRtInterop_.lastH,
+                                (rtInteropSupported_ && sceneRtInterop_.interopTex != 0) ? "Zero-Copy" : "Readback",
                                 vkRtRenderer_.HasHdrEnvironment() ? "Active" : "Procedural");
+            ImGui::TextDisabled("Bindless 4K Maps: %u | Skinned BLAS: %u",
+                                vkRtRenderer_.BindlessTextureCount(),
+                                vkRtRenderer_.SkinnedEntityCount());
             ImGui::EndPopup();
         }
     }
@@ -1483,39 +1487,6 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized() &&
         rhiProbe_ && !rhiProbe_->IsDeviceLost() &&
         imageSize.x >= 16.f && imageSize.y >= 16.f) {
-        // Compute scaled RT resolution rounded to 8px compute-group boundaries.
-        // Cap at 1280x720 below 95% scale (and 1920x1080 at 100%) to prevent
-        // Windows 2s TDR spikes on dense 400+ instance closeups.
-        const uint32_t maxW = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1920u : 1280u;
-        const uint32_t maxH = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1080u : 720u;
-        uint32_t rtW = std::clamp<uint32_t>(static_cast<uint32_t>(imageSize.x * rtResScale_), 16u, maxW);
-        uint32_t rtH = std::clamp<uint32_t>(static_cast<uint32_t>(imageSize.y * rtResScale_), 16u, maxH);
-        rtW = std::max(16u, (rtW / 8u) * 8u);
-        rtH = std::max(16u, (rtH / 8u) * 8u);
-
-        // Debounce reallocations while dragging a dock splitter (prevents 60x/s VkImage churn)
-        if (rtLastW_ != 0 && rtLastH_ != 0 && (rtW != rtLastW_ || rtH != rtLastH_) &&
-            ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            rtW = rtLastW_;
-            rtH = rtLastH_;
-        }
-
-        // CRITICAL CROSS-API SAFETY:
-        // 1. Before Vulkan resizes/frees outputTex, drain OpenGL (glFinish) and
-        //    delete OpenGL's imported memory object FIRST so Vulkan never frees
-        //    VkDeviceMemory while OpenGL still references it!
-        // 2. When Zero-Copy VRAM interop is active, glFinish() ensures OpenGL's
-        //    previous frame ImGui draw is done sampling rtInteropTex_ before
-        //    Vulkan overwrites it in VRAM.
-        if (rtW != rtLastW_ || rtH != rtLastH_) {
-            glFinish();
-            releaseRtInterop_();
-            rtLastW_ = rtW;
-            rtLastH_ = rtH;
-        } else if (rtInteropTex_ != 0) {
-            glFinish();
-        }
-
         RTCameraParams rtCam;
         const Camera& camRef = camera();
         rtCam.position              = camRef.Position;
@@ -1530,51 +1501,15 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
         rtCam.enableSpatialDenoise  = rtEnableSpatial_;
         rtCam.exposure              = rtExposure_;
 
-        if (!rtInteropProbed_ || rtInteropSupported_) {
-            if (vkRtRenderer_.RenderSceneToGpu(scene, rtCam, rtW, rtH, (float)glfwGetTime()) &&
-                ensureRtInteropTexture_() && rtInteropTex_ != 0) {
-                // Zero-readback GPU-to-GPU shared VRAM texture display!
-                ImGui::Image((ImTextureID)(intptr_t)rtInteropTex_,
-                             imageSize, ImVec2(0, 0), ImVec2(1, 1));
-                drewVulkanRt = true;
-            }
-        }
-        if (!drewVulkanRt && !rhiProbe_->IsDeviceLost() &&
-            vkRtRenderer_.RenderScene(scene, rtCam, rtW, rtH, (float)glfwGetTime(), rtPixels_) &&
-            rtPixels_.size() == static_cast<size_t>(rtW) * rtH * 4u) {
-            if (rtDisplayTex_ == 0) {
-                glGenTextures(1, &rtDisplayTex_);
-                glBindTexture(GL_TEXTURE_2D, rtDisplayTex_);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            } else {
-                glBindTexture(GL_TEXTURE_2D, rtDisplayTex_);
-            }
-            if (rtDisplayW_ != rtW || rtDisplayH_ != rtH) {
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)rtW, (GLsizei)rtH, 0,
-                             GL_RGBA, GL_UNSIGNED_BYTE, rtPixels_.data());
-                rtDisplayW_ = rtW;
-                rtDisplayH_ = rtH;
-            } else {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)rtW, (GLsizei)rtH,
-                                GL_RGBA, GL_UNSIGNED_BYTE, rtPixels_.data());
-            }
-            glBindTexture(GL_TEXTURE_2D, 0);
-            ImGui::Image((ImTextureID)(intptr_t)rtDisplayTex_,
-                         imageSize, ImVec2(0, 0), ImVec2(1, 1));
+        bool deviceLost = false;
+        const unsigned int glTex = renderVulkanRtViewport_(
+            scene, vkRtRenderer_, sceneRtInterop_, rtCam, imageSize.x, imageSize.y, deviceLost);
+        if (glTex != 0) {
+            ImGui::Image((ImTextureID)(intptr_t)glTex, imageSize, ImVec2(0, 0), ImVec2(1, 1));
             drewVulkanRt = true;
         }
-
-        if (rhiProbe_->IsDeviceLost()) {
-            glFinish();
-            releaseRtInterop_();
-            vkRtRenderer_.Shutdown();
-            vulkanRtViewport_ = false;
-            rtLastW_ = rtLastH_ = 0;
-            engineV2Status_ = "Vulkan GPU device lost (TDR) — switched back to OpenGL. Click 'Reinitialize RHI Device' in Settings -> Engine v2 to recover.";
-            CSE_LOG_ERROR("Editor", engineV2Status_);
+        if (deviceLost) {
+            handleVulkanDeviceLost_();
         }
     }
 
@@ -1892,6 +1827,51 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
         ImGui::SameLine();
         ImGui::TextDisabled("%dx%d", gameTarget_.width(), gameTarget_.height());
 
+        // Game View live Vulkan 1.3 Hardware Ray Tracing toggle (independent temporal history)
+        ImGui::SameLine();
+        ImGui::TextUnformatted("|");
+        ImGui::SameLine();
+        const bool gameVkAvail = MyCoreEngine::ShaderCompiler::IsAvailable() &&
+            [&]() {
+                const auto b = MyCoreEngine::RegisteredRHIBackends();
+                return std::find(b.begin(), b.end(), "Vulkan") != b.end();
+            }();
+        ImGui::BeginDisabled(!gameVkAvail);
+        if (ImGui::Checkbox("Vulkan RT##game", &gameVulkanRtViewport_)) {
+            if (gameVulkanRtViewport_) {
+                if (!rhiProbe_ || !rhiProbe_->IsInitialized() ||
+                    std::string(rhiProbe_->Name()) != "Vulkan" || rhiProbe_->IsDeviceLost()) {
+                    initRhiProbe_("Vulkan");
+                    gameVulkanRtViewport_ = true;
+                }
+                if (!rhiProbe_ || !rhiProbe_->IsInitialized() ||
+                    !rhiProbe_->Capabilities().supportsRayQuery ||
+                    !gameVkRtRenderer_.Initialize(rhiProbe_.get(), "Exported/Shaders/rt_scene_v2.slang")) {
+                    gameVulkanRtViewport_ = false;
+                    engineV2Status_ = "Game View Vulkan RT init failed: " + gameVkRtRenderer_.LastError();
+                    CSE_LOG_ERROR("Editor", engineV2Status_);
+                }
+            } else {
+                glFinish();
+                releaseRtInterop_(gameRtInterop_);
+                gameRtInterop_.lastW = gameRtInterop_.lastH = 0;
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(gameVkAvail
+                ? "Render Game View through Vulkan 1.3 Hardware Ray Tracing (Bindless 4K PBR + Skinned BLAS Refit).\n"
+                  "Shares the Vulkan RHI device with independent temporal denoiser history."
+                : "Requires Slang shader compiler and Vulkan 1.3 RayQuery-capable GPU.");
+        }
+        if (gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() && !modes_.activeOwnsScreen()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.f),
+                               "%.2f ms%s",
+                               gameVkRtRenderer_.LastGpuMs(),
+                               (rtInteropSupported_ && gameRtInterop_.interopTex != 0) ? " [Zero-Copy]" : "");
+        }
+
         // Say WHERE input is going. Silence here is what made a working jump
         // look broken: the key was fine, the panel just did not have focus.
         if (playing_) {
@@ -2117,7 +2097,37 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
     // showed better, longer-range shadows than the build itself.
     gameRenderer_.CopyShadowSettingsFrom(renderer());
 
-    if (gameTarget_.fbo() && gameTarget_.width() > 0) {
+    const ImVec2 imageSize(surface.x > 1.f ? surface.x : 1.f,
+                           surface.y > 1.f ? surface.y : 1.f);
+
+    unsigned int gameVulkanTex = 0;
+    if (gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() &&
+        !modes_.activeOwnsScreen() &&
+        rhiProbe_ && !rhiProbe_->IsDeviceLost() &&
+        imageSize.x >= 16.f && imageSize.y >= 16.f) {
+        RTCameraParams rtCam;
+        rtCam.position              = gameCamera_.Position;
+        rtCam.forward               = gameCamera_.Front;
+        rtCam.right                 = gameCamera_.Right;
+        rtCam.up                    = gameCamera_.Up;
+        rtCam.fovDeg                = gameCamera_.Zoom;
+        rtCam.enableReflections     = enableRayTracing_;
+        rtCam.enableRtao            = rtEnableRtao_;
+        rtCam.enableSoftShadows     = rtEnableSoftShadows_;
+        rtCam.enableTemporalDenoise = rtEnableTemporal_;
+        rtCam.enableSpatialDenoise  = rtEnableSpatial_;
+        rtCam.exposure              = rtExposure_;
+
+        bool deviceLost = false;
+        gameVulkanTex = renderVulkanRtViewport_(
+            scene, gameVkRtRenderer_, gameRtInterop_, rtCam, imageSize.x, imageSize.y, deviceLost);
+        if (deviceLost) {
+            handleVulkanDeviceLost_();
+            gameVulkanTex = 0;
+        }
+    }
+
+    if (gameVulkanTex == 0 && gameTarget_.fbo() && gameTarget_.width() > 0) {
         gameRenderer_.RenderFrame(scene, shader, gameCamera_,
                                   gameTarget_.width(), gameTarget_.height(), dt,
                                   gameTarget_.fbo());
@@ -2126,9 +2136,8 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
-    const ImVec2 imageSize(surface.x > 1.f ? surface.x : 1.f,
-                           surface.y > 1.f ? surface.y : 1.f);
-    if (gameTarget_.colorTexture()) {
+    const unsigned int finalGameTex = gameVulkanTex ? gameVulkanTex : gameTarget_.colorTexture();
+    if (finalGameTex) {
         // The bars are painted rather than left as panel background, so the
         // locked surface reads as a screen with a shape instead of as a game
         // that failed to fill its window.
@@ -2139,9 +2148,10 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
         }
         const ImVec2 imgMin(panelMin.x + pad.x, panelMin.y + pad.y);
         ImGui::SetCursorScreenPos(imgMin);
-        // GL textures are bottom-up: flip V
-        ImGui::Image((ImTextureID)(intptr_t)gameTarget_.colorTexture(),
-                     imageSize, ImVec2(0, 1), ImVec2(1, 0));
+        // Vulkan RT textures are top-down (0..1); GL textures are bottom-up (1..0).
+        const ImVec2 uv0 = gameVulkanTex ? ImVec2(0, 0) : ImVec2(0, 1);
+        const ImVec2 uv1 = gameVulkanTex ? ImVec2(1, 1) : ImVec2(1, 0);
+        ImGui::Image((ImTextureID)(intptr_t)finalGameTex, imageSize, uv0, uv1);
         // Who owns the keyboard has to be VISIBLE, or "why does Tab not reach my
         // HUD" is unanswerable. Same idea as the caret in a focused text field:
         // the border says the game is reading your keystrokes, and clicking the
@@ -3198,10 +3208,14 @@ void EditorApplication::saveEngineV2Settings_()
 void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
 {
     if (glfwGetCurrentContext() != nullptr) glFinish();
-    releaseRtInterop_();
-    rtLastW_ = rtLastH_ = 0;
+    releaseRtInterop_(sceneRtInterop_);
+    releaseRtInterop_(gameRtInterop_);
+    sceneRtInterop_.lastW = sceneRtInterop_.lastH = 0;
+    gameRtInterop_.lastW  = gameRtInterop_.lastH  = 0;
     vkRtRenderer_.Shutdown();
+    gameVkRtRenderer_.Shutdown();
     vulkanRtViewport_ = false;
+    gameVulkanRtViewport_ = false;
     if (rhiProbe_) {
         rhiProbe_->Shutdown();
         rhiProbe_.reset();
@@ -3268,26 +3282,27 @@ namespace {
     }
 } // namespace
 
-void EditorApplication::releaseRtInterop_()
+void EditorApplication::releaseRtInterop_(RtViewportInterop& vp)
 {
-    if (rtInteropTex_ != 0) {
+    if (vp.interopTex != 0) {
         if (glfwGetCurrentContext() != nullptr) {
-            GLuint t = rtInteropTex_;
+            GLuint t = vp.interopTex;
             glDeleteTextures(1, &t);
         }
-        rtInteropTex_ = 0;
+        vp.interopTex = 0;
     }
-    if (rtInteropMemObj_ != 0) {
+    if (vp.interopMemObj != 0) {
         if (glfwGetCurrentContext() != nullptr && glExtMem().deleteMem) {
-            GLuint m = rtInteropMemObj_;
+            GLuint m = vp.interopMemObj;
             glExtMem().deleteMem(1, &m);
         }
-        rtInteropMemObj_ = 0;
+        vp.interopMemObj = 0;
     }
-    rtImportedVersion_ = 0;
+    vp.importedVersion = 0;
 }
 
-bool EditorApplication::ensureRtInteropTexture_()
+bool EditorApplication::ensureRtInteropTexture_(MyCoreEngine::VulkanRayTracingRenderer& rt,
+                                                RtViewportInterop& vp)
 {
 #ifndef _WIN32
     rtInteropProbed_ = true;
@@ -3300,16 +3315,16 @@ bool EditorApplication::ensureRtInteropTexture_()
     }
     if (!rtInteropSupported_) return false;
 
-    const uint64_t ver = vkRtRenderer_.OutputTextureVersion();
+    const uint64_t ver = rt.OutputTextureVersion();
     if (ver == 0) return false;
-    if (ver == rtImportedVersion_ && rtInteropTex_ != 0) return true;
+    if (ver == vp.importedVersion && vp.interopTex != 0) return true;
 
-    releaseRtInterop_();
+    releaseRtInterop_(vp);
 
     uint64_t rawHandle = 0;
     uint64_t allocBytes = 0;
     uint32_t outW = 0, outH = 0;
-    if (!vkRtRenderer_.GetOutputSharedHandle(rawHandle, allocBytes, outW, outH) ||
+    if (!rt.GetOutputSharedHandle(rawHandle, allocBytes, outW, outH) ||
         rawHandle == 0 || allocBytes == 0 || outW == 0 || outH == 0) {
         rtInteropSupported_ = false;
         return false;
@@ -3348,13 +3363,108 @@ bool EditorApplication::ensureRtInteropTexture_()
         return false;
     }
 
-    rtInteropTex_ = tex;
-    rtInteropMemObj_ = memObj;
-    rtImportedVersion_ = ver;
+    vp.interopTex = tex;
+    vp.interopMemObj = memObj;
+    vp.importedVersion = ver;
     CSE_LOG_INFO("RHI", "Vulkan RT: Zero-copy Win32 VRAM interop active (" +
                         std::to_string(outW) + "x" + std::to_string(outH) + " RGBA8)");
     return true;
 #endif
+}
+
+unsigned int EditorApplication::renderVulkanRtViewport_(MyCoreEngine::Scene& scene,
+                                                        MyCoreEngine::VulkanRayTracingRenderer& rt,
+                                                        RtViewportInterop& vp,
+                                                        const MyCoreEngine::RTCameraParams& rtCam,
+                                                        float viewW, float viewH,
+                                                        bool& outDeviceLost)
+{
+    outDeviceLost = false;
+    if (!rt.IsInitialized() || !rhiProbe_ || rhiProbe_->IsDeviceLost() ||
+        viewW < 16.f || viewH < 16.f) {
+        return 0;
+    }
+
+    const uint32_t maxW = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1920u : 1280u;
+    const uint32_t maxH = (rtResScale_ >= 0.95f && (!rtInteropProbed_ || rtInteropSupported_)) ? 1080u : 720u;
+    uint32_t rtW = std::clamp<uint32_t>(static_cast<uint32_t>(viewW * rtResScale_), 16u, maxW);
+    uint32_t rtH = std::clamp<uint32_t>(static_cast<uint32_t>(viewH * rtResScale_), 16u, maxH);
+    rtW = std::max(16u, (rtW / 8u) * 8u);
+    rtH = std::max(16u, (rtH / 8u) * 8u);
+
+    // Debounce reallocations while dragging a dock splitter (prevents 60x/s VkImage churn)
+    if (vp.lastW != 0 && vp.lastH != 0 && (rtW != vp.lastW || rtH != vp.lastH) &&
+        ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        rtW = vp.lastW;
+        rtH = vp.lastH;
+    }
+
+    // CRITICAL CROSS-API SAFETY:
+    // Drain OpenGL before Vulkan frees/rewrites shared Win32 VRAM memory.
+    if (rtW != vp.lastW || rtH != vp.lastH) {
+        glFinish();
+        releaseRtInterop_(vp);
+        vp.lastW = rtW;
+        vp.lastH = rtH;
+    } else if (vp.interopTex != 0) {
+        glFinish();
+    }
+
+    const float nowSec = static_cast<float>(glfwGetTime());
+    if (!rtInteropProbed_ || rtInteropSupported_) {
+        if (rt.RenderSceneToGpu(scene, rtCam, rtW, rtH, nowSec) &&
+            ensureRtInteropTexture_(rt, vp) && vp.interopTex != 0) {
+            if (rhiProbe_->IsDeviceLost()) { outDeviceLost = true; return 0; }
+            return vp.interopTex;
+        }
+    }
+
+    if (!rhiProbe_->IsDeviceLost() &&
+        rt.RenderScene(scene, rtCam, rtW, rtH, nowSec, vp.pixels) &&
+        vp.pixels.size() == static_cast<size_t>(rtW) * rtH * 4u) {
+        if (vp.displayTex == 0) {
+            glGenTextures(1, &vp.displayTex);
+            glBindTexture(GL_TEXTURE_2D, vp.displayTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, vp.displayTex);
+        }
+        if (vp.displayW != rtW || vp.displayH != rtH) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)rtW, (GLsizei)rtH, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, vp.pixels.data());
+            vp.displayW = rtW;
+            vp.displayH = rtH;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)rtW, (GLsizei)rtH,
+                            GL_RGBA, GL_UNSIGNED_BYTE, vp.pixels.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (rhiProbe_->IsDeviceLost()) { outDeviceLost = true; return 0; }
+        return vp.displayTex;
+    }
+
+    if (rhiProbe_->IsDeviceLost()) {
+        outDeviceLost = true;
+    }
+    return 0;
+}
+
+void EditorApplication::handleVulkanDeviceLost_()
+{
+    if (glfwGetCurrentContext() != nullptr) glFinish();
+    releaseRtInterop_(sceneRtInterop_);
+    releaseRtInterop_(gameRtInterop_);
+    vkRtRenderer_.Shutdown();
+    gameVkRtRenderer_.Shutdown();
+    vulkanRtViewport_ = false;
+    gameVulkanRtViewport_ = false;
+    sceneRtInterop_.lastW = sceneRtInterop_.lastH = 0;
+    gameRtInterop_.lastW  = gameRtInterop_.lastH  = 0;
+    engineV2Status_ = "Vulkan GPU device lost (TDR) — switched back to OpenGL. Click 'Reinitialize RHI Device' in Settings -> Engine v2 to recover.";
+    CSE_LOG_ERROR("Editor", engineV2Status_);
 }
 
 MyCoreEngine::ScriptSettings EditorApplication::makeEditorScriptSettings_() const

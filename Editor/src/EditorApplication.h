@@ -32,8 +32,10 @@ public:
         cancelValidate_();
         cancelBuild_();
         if (csBuildThread_.joinable()) csBuildThread_.join();
-        releaseRtInterop_();
+        releaseRtInterop_(sceneRtInterop_);
+        releaseRtInterop_(gameRtInterop_);
         vkRtRenderer_.Shutdown();
+        gameVkRtRenderer_.Shutdown();
         if (rhiProbe_) rhiProbe_->Shutdown();
     }
 
@@ -112,10 +114,29 @@ private:
     // (load-modify-save, like setStartupScene_).
     void saveMasterVolume_();
     void saveEngineV2Settings_();
+    struct RtViewportInterop {
+        unsigned int         interopTex = 0;
+        unsigned int         interopMemObj = 0;
+        uint64_t             importedVersion = 0;
+        unsigned int         displayTex = 0;
+        uint32_t             displayW = 0;
+        uint32_t             displayH = 0;
+        uint32_t             lastW = 0;
+        uint32_t             lastH = 0;
+        std::vector<uint8_t> pixels;
+    };
+
     void initRhiProbe_(const std::string& preferredBackend);
     void restartEditorProcess_();
-    void releaseRtInterop_();
-    bool ensureRtInteropTexture_();
+    void releaseRtInterop_(RtViewportInterop& vp);
+    bool ensureRtInteropTexture_(MyCoreEngine::VulkanRayTracingRenderer& rt, RtViewportInterop& vp);
+    unsigned int renderVulkanRtViewport_(MyCoreEngine::Scene& scene,
+                                         MyCoreEngine::VulkanRayTracingRenderer& rt,
+                                         RtViewportInterop& vp,
+                                         const MyCoreEngine::RTCameraParams& rtCam,
+                                         float viewW, float viewH,
+                                         bool& outDeviceLost);
+    void handleVulkanDeviceLost_();
     MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
     bool ensureScriptBackendForPath_(MyCoreEngine::Scene& scene, const std::string& scriptPath);
     void attachScriptToEntity_(MyCoreEngine::Scene& scene, entt::entity target, const std::string& scriptPath);
@@ -519,25 +540,20 @@ private:
     // Profiler & Settings -> Engine v2) and persisted scripting / RHI preferences.
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
     MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
+    MyCoreEngine::VulkanRayTracingRenderer     gameVkRtRenderer_;
     bool                                       vulkanRtViewport_ = false;
+    bool                                       gameVulkanRtViewport_ = false;
     bool                                       rtEnableTemporal_ = true;
     bool                                       rtEnableSpatial_ = true;
     bool                                       rtEnableRtao_ = true;
     bool                                       rtEnableSoftShadows_ = true;
     float                                      rtExposure_ = 1.0f;
     float                                      rtResScale_ = 0.75f;
-    uint32_t                                   rtLastW_ = 0;
-    uint32_t                                   rtLastH_ = 0;
     bool                                       renderBackendRestartPrompt_ = false;
     bool                                       rtInteropProbed_ = false;
     bool                                       rtInteropSupported_ = false;
-    unsigned int                               rtInteropTex_ = 0;
-    unsigned int                               rtInteropMemObj_ = 0;
-    uint64_t                                   rtImportedVersion_ = 0;
-    unsigned int                               rtDisplayTex_ = 0;
-    uint32_t                                   rtDisplayW_ = 0;
-    uint32_t                                   rtDisplayH_ = 0;
-    std::vector<uint8_t>                       rtPixels_;
+    RtViewportInterop                          sceneRtInterop_;
+    RtViewportInterop                          gameRtInterop_;
     std::string activeScriptBackend_;
     std::string activeRenderBackend_ = "Vulkan";
     bool        enableRayTracing_ = true;
