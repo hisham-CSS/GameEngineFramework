@@ -628,17 +628,21 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 }
                 if (!sc->path.empty()) {
                     auto resolveScript = [&]() {
-                        std::filesystem::path scriptFull = std::filesystem::path("Exported/Scripts") / sc->path;
                         std::error_code ec;
-                        if (!std::filesystem::exists(scriptFull, ec)) {
+                        const std::filesystem::path csFileName =
+                            (std::filesystem::path(sc->path).extension() == ".cs")
+                                ? std::filesystem::path(sc->path).filename()
+                                : std::filesystem::path(sc->path.substr(sc->path.find_last_of('.') + 1) + ".cs");
 #ifdef CSE_BUILD_SOURCE_DIR
-                            const std::filesystem::path srcCs =
-                                std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" /
-                                (std::filesystem::path(sc->path).extension() == ".cs"
-                                     ? std::filesystem::path(sc->path).filename()
-                                     : std::filesystem::path(sc->path.substr(sc->path.find_last_of('.') + 1) + ".cs"));
-                            if (std::filesystem::exists(srcCs, ec)) return srcCs;
+                        const std::filesystem::path gameCs =
+                            std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Editor" / "src" / "Exported" / "Scripts" / csFileName;
+                        if (std::filesystem::exists(gameCs, ec)) return gameCs;
+                        const std::filesystem::path sampleCs =
+                            std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" / csFileName;
+                        if (std::filesystem::exists(sampleCs, ec)) return sampleCs;
 #endif
+                        std::filesystem::path scriptFull = std::filesystem::path("Exported/Scripts") / sc->path;
+                        if (!std::filesystem::exists(scriptFull, ec)) {
                             scriptFull = std::filesystem::path(sc->path);
                         }
 #ifdef CSE_BUILD_SOURCE_DIR

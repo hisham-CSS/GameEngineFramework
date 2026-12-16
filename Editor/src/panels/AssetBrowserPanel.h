@@ -18,9 +18,10 @@ struct AssetBrowserActions {
     std::string spawnModel;          // non-empty: spawn this model in front of the camera
     std::string assignModel;         // non-empty: assign this model to the selected entity
     std::string attachScript;        // non-empty: attach this .cs/.csscript/.lua script to selected entity
-    std::string createCSharpScript;  // non-empty: class name to generate in Scripting/
-    bool assetClicked = false;       // an asset row was selected this frame
+    std::string createCSharpScript;  // non-empty: class name to generate in Exported/Scripts/
+    bool assetClicked = false;       // an asset row was selected (on mouse-up, non-drag) this frame
     bool validateRequested = false;  // toolbar "Validate" pressed
+    bool rebuildCSharp = false;      // toolbar "Build C#" pressed
 };
 
 // Unity/Unreal-style Project & Asset Browser:
@@ -106,6 +107,7 @@ private:
 
     std::string selectedDir_;
     std::string selectedAsset_;
+    std::string pressedItemPath_;
     bool        revealSelection_ = false;
     float       treeWidth_ = 185.f;
     std::unordered_map<std::string, uintmax_t> fileSizeCache_;

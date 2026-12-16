@@ -71,6 +71,23 @@ namespace editor {
     std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path,
                                                   const std::filesystem::path& sourceRoot) {
         std::error_code ec;
+        const std::filesystem::path base = sourceRoot.empty()
+            ? std::filesystem::current_path(ec) : sourceRoot;
+
+        if (path.extension() == ".cs") {
+            const std::filesystem::path gameScript =
+                base / "Editor" / "src" / "Exported" / "Scripts" / path.filename();
+            if (std::filesystem::exists(gameScript, ec)) {
+                return gameScript;
+            }
+            const std::filesystem::path sampleScript =
+                base / "Scripting" / "CatSplat.SampleScripts" / path.filename();
+            if (std::filesystem::exists(sampleScript, ec)) {
+                return sampleScript;
+            }
+            return path;
+        }
+
         if (path.extension() == ".csscript") {
             std::ifstream in(path);
             if (in.is_open()) {
@@ -88,8 +105,11 @@ namespace editor {
                 if (!typeName.empty()) {
                     const size_t dot = typeName.find_last_of('.');
                     const std::string shortName = (dot == std::string::npos) ? typeName : typeName.substr(dot + 1);
-                    const std::filesystem::path base = sourceRoot.empty()
-                        ? std::filesystem::current_path(ec) : sourceRoot;
+                    const std::filesystem::path gameCandidate =
+                        base / "Editor" / "src" / "Exported" / "Scripts" / (shortName + ".cs");
+                    if (std::filesystem::exists(gameCandidate, ec)) {
+                        return gameCandidate;
+                    }
                     const std::filesystem::path candidate =
                         base / "Scripting" / "CatSplat.SampleScripts" / (shortName + ".cs");
                     if (std::filesystem::exists(candidate, ec)) {

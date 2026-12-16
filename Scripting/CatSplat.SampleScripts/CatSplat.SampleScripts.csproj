@@ -10,6 +10,11 @@
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\Editor\src\Exported\Scripts\**\*.cs"
+             Link="GameScripts\%(RecursiveDir)%(Filename)%(Extension)"
+             Condition="Exists('..\..\Editor\src\Exported\Scripts')" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\CatSplat.SDK\CatSplat.SDK.csproj" />
     <ProjectReference Include="..\CatSplat.Generators\CatSplat.Generators.csproj"
                       OutputItemType="Analyzer"

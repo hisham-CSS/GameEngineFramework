@@ -568,6 +568,9 @@ void EditorApplication::Run() {
                 if (!aba.createCSharpScript.empty()) {
                     createCSharpBehaviour_(aba.createCSharpScript, true);
                 }
+                if (aba.rebuildCSharp) {
+                    startCSharpBuild_();
+                }
                 if (!aba.attachScript.empty() && !playing_) {
                     attachScriptToEntity_(scene, selected_, aba.attachScript);
                 }
@@ -3262,66 +3265,77 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
 #else
     const std::filesystem::path srcRoot = std::filesystem::current_path();
 #endif
-    const std::filesystem::path projDir = srcRoot / "Scripting" / "CatSplat.SampleScripts";
-    const std::filesystem::path csFile  = projDir / (rawName + ".cs");
-    const std::filesystem::path dllPath = projDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
-    const std::filesystem::path descDir = "Exported/Scripts";
-    const std::filesystem::path descFile = descDir / (rawName + ".csscript");
+    const std::filesystem::path srcScriptsDir = srcRoot / "Editor" / "src" / "Exported" / "Scripts";
+    const std::filesystem::path runScriptsDir = std::filesystem::path("Exported") / "Scripts";
+    const std::filesystem::path sampleDir     = srcRoot / "Scripting" / "CatSplat.SampleScripts";
+    const std::filesystem::path srcCsFile     = srcScriptsDir / (rawName + ".cs");
+    const std::filesystem::path runCsFile     = runScriptsDir / (rawName + ".cs");
+    const std::filesystem::path sampleCsFile  = sampleDir / (rawName + ".cs");
 
-    if (std::filesystem::exists(csFile)) {
-        lastCreatedCSharpFile_ = csFile;
-        engineV2Status_ = "C# script already exists: " + csFile.filename().string();
-        if (openAfterCreate) editor::OpenInExternalEditor(csFile);
+    std::error_code ec;
+    if (std::filesystem::exists(srcCsFile, ec)) {
+        lastCreatedCSharpFile_ = srcCsFile;
+        engineV2Status_ = "C# script already exists: " + srcCsFile.filename().string();
+        if (openAfterCreate) editor::OpenInExternalEditor(srcCsFile);
+        return;
+    }
+    if (std::filesystem::exists(sampleCsFile, ec)) {
+        lastCreatedCSharpFile_ = sampleCsFile;
+        engineV2Status_ = "C# script already exists in samples: " + sampleCsFile.filename().string();
+        if (openAfterCreate) editor::OpenInExternalEditor(sampleCsFile);
         return;
     }
 
-    std::error_code ec;
-    std::filesystem::create_directories(projDir, ec);
-    std::filesystem::create_directories(descDir, ec);
+    std::filesystem::create_directories(srcScriptsDir, ec);
+    std::filesystem::create_directories(runScriptsDir, ec);
+
+    std::ostringstream code;
+    code << "using System.Numerics;\n"
+         << "using CatSplat.SDK;\n\n"
+         << "namespace SampleGame;\n\n"
+         << "[ScriptComponent(DisplayName = \"" << rawName << "\")]\n"
+         << "public sealed class " << rawName << " : EntityBehaviour\n"
+         << "{\n"
+         << "    [SerializeField(DisplayName = \"Speed\", Min = -100f, Max = 100f)]\n"
+         << "    public float Speed = 10.0f;\n\n"
+         << "    public override void OnStart()\n"
+         << "    {\n"
+         << "        Self.Log(\"" << rawName << " started!\");\n"
+         << "    }\n\n"
+         << "    public override void OnUpdate(float dt)\n"
+         << "    {\n"
+         << "        var rot = Self.EulerDegrees;\n"
+         << "        rot.Y += Speed * dt;\n"
+         << "        Self.EulerDegrees = rot;\n"
+         << "    }\n"
+         << "}\n";
+    const std::string codeStr = code.str();
 
     {
-        std::ofstream f(csFile);
+        std::ofstream f(srcCsFile);
         if (!f.is_open()) {
-            engineV2Status_ = "Failed to write " + csFile.string();
+            engineV2Status_ = "Failed to write " + srcCsFile.string();
             return;
         }
-        f << "using System.Numerics;\n"
-          << "using CatSplat.SDK;\n\n"
-          << "namespace SampleGame;\n\n"
-          << "[ScriptComponent(DisplayName = \"" << rawName << "\")]\n"
-          << "public sealed class " << rawName << " : EntityBehaviour\n"
-          << "{\n"
-          << "    [SerializeField(DisplayName = \"Speed\", Min = -100f, Max = 100f)]\n"
-          << "    public float Speed = 10.0f;\n\n"
-          << "    public override void OnStart()\n"
-          << "    {\n"
-          << "        Self.Log(\"" << rawName << " started!\");\n"
-          << "    }\n\n"
-          << "    public override void OnUpdate(float dt)\n"
-          << "    {\n"
-          << "        var rot = Self.EulerDegrees;\n"
-          << "        rot.Y += Speed * dt;\n"
-          << "        Self.EulerDegrees = rot;\n"
-          << "    }\n"
-          << "}\n";
+        f << codeStr;
     }
-    {
-        std::ofstream d(descFile);
-        if (d.is_open()) {
-            d << "assembly=" << dllPath.string() << "\n"
-              << "type=SampleGame." << rawName << "\n";
-        }
+    // Mirror into runtime Exported/Scripts/ immediately so the Project View
+    // shows the new .cs file without waiting for a CMake asset-staging pass.
+    if (std::filesystem::weakly_canonical(srcCsFile, ec) !=
+        std::filesystem::weakly_canonical(runCsFile, ec)) {
+        std::ofstream rf(runCsFile);
+        if (rf.is_open()) rf << codeStr;
     }
 
-    lastCreatedCSharpFile_ = csFile;
+    lastCreatedCSharpFile_ = srcCsFile;
     assetBrowser_.RefreshScriptTree();
     assetIndex_.forceRescan();
     if (openAfterCreate) {
-        editor::OpenInExternalEditor(csFile);
+        editor::OpenInExternalEditor(srcCsFile);
     }
-    engineV2Status_ = "Created " + csFile.filename().string() + " + " + descFile.string() +
-                      " (click Rebuild C# Scripts)";
+    engineV2Status_ = "Created Exported/Scripts/" + srcCsFile.filename().string() + " — compiling C# scripts...";
     CSE_LOG_INFO("Editor", engineV2Status_);
+    startCSharpBuild_();
 }
 
 void EditorApplication::spawnModelEntity_(MyCoreEngine::Scene& scene,

@@ -349,8 +349,9 @@ void AssetBrowserPanel::drawEntryContextMenu_(const FileEntry& entry,
         }
     }
     if (isTextOrScriptExt(entry.extLower)) {
+        const auto resolved = editor::ResolveScriptSourcePath(entry.fullPath, sourceRoot_);
         if (ImGui::MenuItem("Open in Code Editor")) {
-            editor::OpenInExternalEditor(entry.fullPath);
+            editor::OpenInExternalEditor(resolved);
         }
     } else {
         if (ImGui::MenuItem("Open with Default App")) {
@@ -358,7 +359,10 @@ void AssetBrowserPanel::drawEntryContextMenu_(const FileEntry& entry,
         }
     }
     if (ImGui::MenuItem("Show in File Explorer")) {
-        editor::RevealInFileExplorer(entry.fullPath);
+        const auto resolved = isTextOrScriptExt(entry.extLower)
+            ? editor::ResolveScriptSourcePath(entry.fullPath, sourceRoot_)
+            : entry.fullPath;
+        editor::RevealInFileExplorer(resolved);
     }
 
     if (activeRoot_ == RootMode::Assets) {
@@ -417,8 +421,20 @@ void AssetBrowserPanel::drawContentsList_(const std::vector<FileEntry>& entries,
             ImGui::Selectable(e.name.c_str(), isSelected,
                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick);
 
-            const bool dbl = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-            if (!dbl && !e.isDir && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                pressedItemPath_ = e.relPath;
+            }
+            const bool hovered = ImGui::IsItemHovered();
+            const bool dbl = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            const float dragDistSq = ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left];
+            // Only switch the Inspector to the asset view on mouse-up when the
+            // user performed a clean click (not a drag-and-drop), so dragging a
+            // script or model onto the selected entity's Inspector works smoothly.
+            if (!dbl && !e.isDir && hovered &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                pressedItemPath_ == e.relPath &&
+                dragDistSq < 16.0f &&
+                ImGui::GetDragDropPayload() == nullptr) {
                 selectedAsset_ = e.relPath;
                 if (activeRoot_ == RootMode::Assets) actions.assetClicked = true;
             }
@@ -487,9 +503,19 @@ void AssetBrowserPanel::drawContentsIcons_(const std::vector<FileEntry>& entries
         const ImVec2 p1(p0.x + iconSize_, p0.y + cardH);
 
         ImGui::InvisibleButton("##tile", ImVec2(iconSize_, cardH));
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            pressedItemPath_ = e.relPath;
+        }
         const bool hovered = ImGui::IsItemHovered();
         const bool dbl = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        if (!dbl && !e.isDir && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        const float dragDistSq = ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left];
+        // Fire asset selection on mouse-up (clean click only, not drag-and-drop)
+        // so dragging a script onto the selected entity's Inspector never hijacks it.
+        if (!dbl && !e.isDir && hovered &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+            pressedItemPath_ == e.relPath &&
+            dragDistSq < 16.0f &&
+            ImGui::GetDragDropPayload() == nullptr) {
             selectedAsset_ = e.relPath;
             if (activeRoot_ == RootMode::Assets) actions.assetClicked = true;
         }
@@ -616,6 +642,12 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
             if (ImGui::MenuItem("New Folder..."))         openNewFolderPopup_ = true;
             ImGui::EndPopup();
         }
+
+        ImGui::SameLine(0.f, 4.f);
+        if (ImGui::SmallButton("Build C#")) {
+            actions.rebuildCSharp = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Compile & hot-reload C# scripts (dotnet build)");
 
         ImGui::SameLine(0.f, 4.f);
         if (ImGui::SmallButton("Refresh")) {
@@ -803,6 +835,9 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
             drawContentsList_(entries, reg, selected, playing, actions);
         } else {
             drawContentsIcons_(entries, reg, selected, playing, actions);
+        }
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            pressedItemPath_.clear();
         }
         ImGui::EndChild();
     }
