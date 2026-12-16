@@ -223,4 +223,19 @@ namespace MyCoreEngine {
         bool        supportsTimestamps = false;
     };
 
+    // Opaque Vulkan 1.3 handles exposed for native swapchain UI integration
+    // (e.g. imgui_impl_vulkan in Editor) without leaking vulkan.h into Engine.dll headers.
+    struct RHIVulkanNativeInfo {
+        void*    instance = nullptr;
+        void*    physicalDevice = nullptr;
+        void*    device = nullptr;
+        void*    graphicsQueue = nullptr;
+        uint32_t graphicsQueueFamily = 0;
+        void*    swapchainRenderPass = nullptr;
+        void*    uiSampler = nullptr;
+        uint32_t swapchainImageCount = 2;
+        uint32_t swapchainWidth = 0;
+        uint32_t swapchainHeight = 0;
+    };
+
 } // namespace MyCoreEngine

@@ -322,7 +322,7 @@ if (CSE_ENABLE_NVRHI AND EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/nvrhi/CMakeLists
     find_package(Vulkan QUIET)
     if (Vulkan_FOUND AND TARGET nvrhi_vk)
         add_library(EngineRHINvrhi STATIC src/rhi/nvrhi/NvrhiVulkanBackend.cpp)
-        target_link_libraries(EngineRHINvrhi PRIVATE nvrhi nvrhi_vk Vulkan::Vulkan)
+        target_link_libraries(EngineRHINvrhi PRIVATE nvrhi nvrhi_vk Vulkan::Vulkan glfw)
         # NVRHI_VK links Vulkan-Headers privately; inherit its header path only for EngineRHINvrhi
         if (TARGET Vulkan::Headers)
             target_link_libraries(EngineRHINvrhi PRIVATE Vulkan::Headers)

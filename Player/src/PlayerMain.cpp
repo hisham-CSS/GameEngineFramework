@@ -28,6 +28,9 @@
 #include <string>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 // Run on the discrete GPU on hybrid-GPU laptops (see EditorMain.cpp).
@@ -146,19 +149,50 @@ class PlayerApplication : public MyCoreEngine::Application {
     // destructor must not outlive the GL context -- hence a member of the app
     // rather than a local in Run().
     MyCoreEngine::GameModeRegistry modes_;
+    bool nativeVulkanMode_ = false;
 public:
-    PlayerApplication() : Application(1280, 720, "Cat Splat Player") {}
+    explicit PlayerApplication(bool nativeVulkan = false)
+        : Application(1280, 720,
+                      nativeVulkan ? "Cat Splat Player [Vulkan 1.3]" : "Cat Splat Player",
+                      nativeVulkan)
+        , nativeVulkanMode_(nativeVulkan) {}
 
     void Run() override {
         using namespace MyCoreEngine;
 
-        InitGL();
+        std::unique_ptr<IRHIBackend> vkRhi;
+        VulkanRayTracingRenderer vkRt;
+        uint32_t swapW = 0, swapH = 0;
+
+        if (nativeVulkanMode_) {
+            InitVulkanWindow();
+            RegisterBuiltinRHIBackends();
+            vkRhi = CreateRHIBackend("Vulkan");
+            int fbw = 1280, fbh = 720;
+            window().getFramebufferSize(fbw, fbh);
+            swapW = static_cast<uint32_t>(std::max(1, fbw));
+            swapH = static_cast<uint32_t>(std::max(1, fbh));
+            if (!vkRhi || !vkRhi->Initialize() ||
+                !vkRhi->CreateSwapchain(GetNativeWindow(), swapW, swapH, vsyncEnabled()) ||
+                !vkRt.Initialize(vkRhi.get(), "Exported/Shaders/rt_scene_v2.slang")) {
+                fatal("Vulkan 1.3 swapchain / RT renderer initialization failed.");
+                if (vkRhi) { vkRhi->DestroySwapchain(); vkRhi->Shutdown(); }
+                return;
+            }
+            std::cout << "PLAYER: Native Vulkan 1.3 Swapchain active on "
+                      << vkRhi->Capabilities().deviceName << std::endl;
+        } else {
+            InitGL();
+        }
 
         AssetManager assets;
-        Shader shader("Exported/Shaders/vertex.glsl", "Exported/Shaders/frag.glsl");
-        if (!shader.isValid()) {
-            fatal("shader failed to build — cannot render.");
-            return;
+        std::unique_ptr<Shader> shader;
+        if (!nativeVulkanMode_) {
+            shader = std::make_unique<Shader>("Exported/Shaders/vertex.glsl", "Exported/Shaders/frag.glsl");
+            if (!shader->isValid()) {
+                fatal("shader failed to build — cannot render.");
+                return;
+            }
         }
 
         // The asset root: where Exported/ was staged next to this executable.
@@ -325,15 +359,14 @@ public:
         // Nothing here names a file — swapping the HUD is a scene edit.
         // The atlas size is the unit `font-scale` multiplies, so it is a shared
         // constant rather than a literal here -- see Font.h.
-        if (!uiFont_.LoadFromFile("Exported/Fonts/Roboto.ttf",
-                                  MyCoreEngine::kUIFontAtlasPixels)) {
-            std::cerr << "PLAYER: UI font missing - drawing without text" << std::endl;
+        if (!nativeVulkanMode_) {
+            if (!uiFont_.LoadFromFile("Exported/Fonts/Roboto.ttf",
+                                      MyCoreEngine::kUIFontAtlasPixels)) {
+                std::cerr << "PLAYER: UI font missing - drawing without text" << std::endl;
+            }
+            uiWorld_.SetFont(&uiFont_);
+            uiWorld_.SetTextureCache(&uiTextures_);
         }
-        uiWorld_.SetFont(&uiFont_);
-        // The image cache lives with the host, one per GL context: the editor
-        // runs a SECOND renderer for its Game view, and a process-wide cache
-        // would hand one context's texture names to the other.
-        uiWorld_.SetTextureCache(&uiTextures_);
         // The real system clipboard, so Ctrl+C/V in a field talks to the rest
         // of the machine rather than a private buffer.
         if (GLFWwindow* w = GetNativeWindow()) {
@@ -662,7 +695,44 @@ public:
                   "debug camera for now.");
         }
 
-        RunLoop(scene, shader); // ESC or window close exits
+        if (nativeVulkanMode_) {
+            RunLoopVulkan(scene, [&](float /*dt*/) {
+                int fbw = 0, fbh = 0;
+                window().getFramebufferSize(fbw, fbh);
+                if (fbw <= 0 || fbh <= 0) return;
+                const uint32_t uw = static_cast<uint32_t>(fbw);
+                const uint32_t uh = static_cast<uint32_t>(fbh);
+                if (uw != swapW || uh != swapH) {
+                    if (vkRhi->ResizeSwapchain(uw, uh, vsyncEnabled())) {
+                        swapW = uw;
+                        swapH = uh;
+                    }
+                }
+                const uint32_t rtW = std::max(16u, (uw / 8u) * 8u);
+                const uint32_t rtH = std::max(16u, (uh / 8u) * 8u);
+                RTCameraParams rtCam;
+                rtCam.position              = camera().Position;
+                rtCam.forward               = camera().Front;
+                rtCam.right                 = camera().Right;
+                rtCam.up                    = camera().Up;
+                rtCam.fovDeg                = camera().Zoom;
+                rtCam.enableReflections     = settings.enableRayTracing;
+                rtCam.enableRtao            = true;
+                rtCam.enableSoftShadows     = true;
+                rtCam.enableTemporalDenoise = true;
+                rtCam.enableSpatialDenoise  = true;
+                rtCam.exposure              = 1.0f;
+                if (vkRt.RenderSceneToGpu(scene, rtCam, rtW, rtH, static_cast<float>(glfwGetTime()))) {
+                    vkRhi->PresentTextureToSwapchain(vkRt.OutputTexture());
+                }
+                vkRhi->EndFrame();
+            });
+            vkRt.Shutdown();
+            vkRhi->DestroySwapchain();
+            vkRhi->Shutdown();
+        } else {
+            RunLoop(scene, *shader); // ESC or window close exits
+        }
 
         // Leave whatever mode was live, HERE rather than leaving it to
         // ~GameModeRegistry. The registry is a member and would do it, but by
@@ -676,7 +746,33 @@ public:
 };
 
 MyCoreEngine::Application* MyCoreEngine::CreateApplication() {
-    return new PlayerApplication();
+    bool wantNativeVulkan = false;
+    bool cliOverride = false;
+    for (const auto& arg : Application::StartupCommandLine()) {
+        if (arg == "--vulkan") { wantNativeVulkan = true;  cliOverride = true; }
+        if (arg == "--opengl") { wantNativeVulkan = false; cliOverride = true; }
+    }
+    if (!cliOverride) {
+        ProjectSettings ps;
+        ps.Load();
+        // When a title front end is linked (e.g. UntitledFighter's 2D menu/fight),
+        // default to OpenGL unless --vulkan is passed or startupSceneFromBuild is set
+        // to a 3D scene with renderBackend == "Vulkan".
+#ifndef CSE_HOST_TITLE_FRONT_END
+        if (ps.renderBackend == "Vulkan") wantNativeVulkan = true;
+#else
+        if (ps.renderBackend == "Vulkan" && ps.startupSceneFromBuild) wantNativeVulkan = true;
+#endif
+    }
+    if (wantNativeVulkan) {
+        RegisterBuiltinRHIBackends();
+        const auto backends = RegisteredRHIBackends();
+        const bool hasVk = std::find(backends.begin(), backends.end(), "Vulkan") != backends.end();
+        if (!hasVk || !ShaderCompiler::IsAvailable()) {
+            wantNativeVulkan = false;
+        }
+    }
+    return new PlayerApplication(wantNativeVulkan);
 }
 
 #define MYCE_DEFINE_ENTRY

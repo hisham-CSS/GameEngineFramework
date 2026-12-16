@@ -69,6 +69,19 @@ namespace MyCoreEngine {
         uint32_t RegisterBindlessTexture(RHITextureHandle tex) override;
         void     UnregisterBindlessTexture(uint32_t slot) override;
 
+        bool  CreateSwapchain(void* glfwWindow, uint32_t width, uint32_t height, bool vsync) override;
+        bool  ResizeSwapchain(uint32_t width, uint32_t height, bool vsync) override;
+        void  DestroySwapchain() override;
+        bool  HasSwapchain() const override;
+        bool  PresentTextureToSwapchain(RHITextureHandle srcTexture) override;
+        bool  BeginSwapchainFrame(void*& outCmdBuf,
+                                  void*& outFramebuffer,
+                                  uint32_t& outWidth,
+                                  uint32_t& outHeight) override;
+        bool  EndSwapchainFrame() override;
+        bool  GetNativeVulkanInfo(RHIVulkanNativeInfo& outInfo) const override;
+        void* GetNativeVulkanImageView(RHITextureHandle tex) const override;
+
         void        EndFrame() override;
         float       LastGpuFrameMs() const override;
         std::size_t LiveResourceCount() const override;

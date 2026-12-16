@@ -79,6 +79,7 @@ namespace MyCoreEngine {
                                        uint64_t& outAllocBytes,
                                        uint32_t& outW,
                                        uint32_t& outH) const;
+        RHITextureHandle OutputTexture() const;
         uint64_t OutputTextureVersion() const;
 
         // Resets temporal accumulation history (e.g. after camera cut or scene swap).

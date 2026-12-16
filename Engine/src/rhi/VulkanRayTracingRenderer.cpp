@@ -1647,6 +1647,10 @@ namespace MyCoreEngine {
         return true;
     }
 
+    RHITextureHandle VulkanRayTracingRenderer::OutputTexture() const {
+        return impl_ ? impl_->outputTex : RHITextureHandle{};
+    }
+
     uint64_t VulkanRayTracingRenderer::OutputTextureVersion() const {
         return impl_ ? impl_->outputTexVersion : 0;
     }

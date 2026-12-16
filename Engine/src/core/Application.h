@@ -26,8 +26,15 @@ namespace MyCoreEngine
 	class ENGINE_API Application
 	{
 	public:
-		Application(int width, int height, const char* title);
+		Application(int width, int height, const char* title, bool noClientApi = false);
 		virtual ~Application();
+
+		// Process-level command line populated by Main.h BEFORE CreateApplication()
+		// so hosts can honor --vulkan / --opengl before constructing Window().
+		static void SetStartupCommandLine(int argc, char** argv);
+		static const std::vector<std::string>& StartupCommandLine();
+
+		bool isVulkanWindow() const { return window_.isVulkanWindow(); }
 
 		Application(const Application&) = delete;
 		Application& operator=(const Application&) = delete;
@@ -53,9 +60,18 @@ namespace MyCoreEngine
 		// and fires the OnContextReady hook. Call once before RunLoop().
 		void InitGL();
 
+		// Initializes window callbacks, icon, and OnContextReady for a native
+		// Vulkan (GLFW_NO_API) window without creating or loading OpenGL.
+		void InitVulkanWindow();
+
 		// The main loop: input -> fixed/variable game updates -> transforms ->
 		// render -> UI -> present. Returns when the window closes.
 		void RunLoop(Scene& scene, Shader& shader);
+
+		// Main loop for native Vulkan swapchain hosts (no OpenGL context/Shader):
+		// runs identical input, FrameGate, JobSystem, SceneLoader, and camera
+		// updates, then invokes `onRenderAndPresent(deltaTime)`.
+		void RunLoopVulkan(Scene& scene, const std::function<void(float /*dt*/)>& onRenderAndPresent);
 
 		// --- subsystem access ---
 		Renderer& renderer() { return renderer_; }
@@ -278,6 +294,8 @@ namespace MyCoreEngine
 		void updateDeltaTime_();
 		void handleMouseLook_();
 		void bindDefaultInput_();
+		void runLoopImpl_(Scene& scene, Shader* glShader,
+		                  const std::function<void(float /*dt*/)>& customRender);
 
 		static void ScrollThunk_(GLFWwindow* w, double xoff, double yoff);
 

@@ -48,11 +48,16 @@ cse_add_app_icon(Editor)
 
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
+find_package(Vulkan QUIET)
 
 # Link the Engine library to the Editor executable
 target_link_libraries(Editor PRIVATE Engine)
 target_link_libraries(Editor PRIVATE imgui::imgui)
 target_link_libraries(Editor PRIVATE imguizmo::imguizmo)
+if (Vulkan_FOUND)
+    target_link_libraries(Editor PRIVATE Vulkan::Vulkan)
+    target_compile_definitions(Editor PRIVATE CSE_WITH_VULKAN_IMGUI=1)
+endif()
 
 # NO GAME LIBRARIES HERE, and the absence is the point.
 #

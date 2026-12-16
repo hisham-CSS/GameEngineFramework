@@ -24,7 +24,11 @@
 class EditorApplication : public MyCoreEngine::Application
 {
 public:
-    EditorApplication() : Application(1280, 720, "Cat Splat Engine") {}
+    explicit EditorApplication(bool nativeVulkan = false)
+        : Application(1280, 720,
+                      nativeVulkan ? "Cat Splat Engine [Vulkan 1.3]" : "Cat Splat Engine",
+                      nativeVulkan)
+        , nativeVulkanMode_(nativeVulkan) {}
     // Kill a hung cooker child, and ask a running build to stop. Both are child
     // processes this editor holds a handle to; leaving either running past
     // shutdown leaves an orphan compiler writing into the tree.
@@ -34,9 +38,14 @@ public:
         if (csBuildThread_.joinable()) csBuildThread_.join();
         releaseRtInterop_(sceneRtInterop_);
         releaseRtInterop_(gameRtInterop_);
+        // CRITICAL: shut down Vulkan ImGui BEFORE tearing down Vulkan swapchain/device!
+        ui_.Shutdown();
         vkRtRenderer_.Shutdown();
         gameVkRtRenderer_.Shutdown();
-        if (rhiProbe_) rhiProbe_->Shutdown();
+        if (rhiProbe_) {
+            rhiProbe_->DestroySwapchain();
+            rhiProbe_->Shutdown();
+        }
     }
 
     void Initialize();
@@ -52,7 +61,7 @@ public:
     // blends, with a toolbar override picker) through a dedicated Renderer
     // (sharing the Scene view's renderer would thrash CSM cascades between
     // two frusta every frame). Skipped entirely while the panel is hidden.
-    void DrawGameViewport(MyCoreEngine::Scene& scene, MyCoreEngine::Shader& shader,
+    void DrawGameViewport(MyCoreEngine::Scene& scene, MyCoreEngine::Shader* shader,
                           float dt);
 
     void DrawInputPanel();
@@ -118,6 +127,8 @@ private:
         unsigned int         interopTex = 0;
         unsigned int         interopMemObj = 0;
         uint64_t             importedVersion = 0;
+        uint64_t             vkImGuiTex = 0;
+        uint64_t             vkImGuiVersion = 0;
         unsigned int         displayTex = 0;
         uint32_t             displayW = 0;
         uint32_t             displayH = 0;
@@ -130,12 +141,12 @@ private:
     void restartEditorProcess_();
     void releaseRtInterop_(RtViewportInterop& vp);
     bool ensureRtInteropTexture_(MyCoreEngine::VulkanRayTracingRenderer& rt, RtViewportInterop& vp);
-    unsigned int renderVulkanRtViewport_(MyCoreEngine::Scene& scene,
-                                         MyCoreEngine::VulkanRayTracingRenderer& rt,
-                                         RtViewportInterop& vp,
-                                         const MyCoreEngine::RTCameraParams& rtCam,
-                                         float viewW, float viewH,
-                                         bool& outDeviceLost);
+    uint64_t renderVulkanRtViewport_(MyCoreEngine::Scene& scene,
+                                     MyCoreEngine::VulkanRayTracingRenderer& rt,
+                                     RtViewportInterop& vp,
+                                     const MyCoreEngine::RTCameraParams& rtCam,
+                                     float viewW, float viewH,
+                                     bool& outDeviceLost);
     void handleVulkanDeviceLost_();
     MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
     bool ensureScriptBackendForPath_(MyCoreEngine::Scene& scene, const std::string& scriptPath);
@@ -146,6 +157,7 @@ private:
     // Shadow rebuilds must hit BOTH renderers — the Game view keeps its own
     // CSM state and would otherwise hold stale baked shadows.
     void forceAllCSMUpdate_() {
+        if (nativeVulkanMode_) return;
         renderer().forceCSMUpdate();
         gameRenderer_.forceCSMUpdate();
     }
@@ -538,6 +550,10 @@ private:
 
     // Engine v2 runtime controls (ADR-024): live RHI capability probe (shown in
     // Profiler & Settings -> Engine v2) and persisted scripting / RHI preferences.
+    bool                                       nativeVulkanMode_ = false;
+    uint32_t                                   swapW_ = 0;
+    uint32_t                                   swapH_ = 0;
+    bool                                       swapVsync_ = false;
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
     MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
     MyCoreEngine::VulkanRayTracingRenderer     gameVkRtRenderer_;

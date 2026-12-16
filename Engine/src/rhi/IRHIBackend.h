@@ -93,6 +93,25 @@ namespace MyCoreEngine {
         virtual uint32_t RegisterBindlessTexture(RHITextureHandle /*tex*/) { return UINT32_MAX; }
         virtual void     UnregisterBindlessTexture(uint32_t /*slot*/) {}
 
+        // ---- Native OS Window Swapchain & Direct Presentation (VK_KHR_swapchain) ----
+        virtual bool CreateSwapchain(void* /*glfwWindow*/,
+                                     uint32_t /*width*/,
+                                     uint32_t /*height*/,
+                                     bool /*vsync*/) { return false; }
+        virtual bool ResizeSwapchain(uint32_t /*width*/,
+                                     uint32_t /*height*/,
+                                     bool /*vsync*/) { return false; }
+        virtual void DestroySwapchain() {}
+        virtual bool HasSwapchain() const { return false; }
+        virtual bool PresentTextureToSwapchain(RHITextureHandle /*srcTexture*/) { return false; }
+        virtual bool BeginSwapchainFrame(void*& /*outCmdBuf*/,
+                                         void*& /*outFramebuffer*/,
+                                         uint32_t& /*outWidth*/,
+                                         uint32_t& /*outHeight*/) { return false; }
+        virtual bool EndSwapchainFrame() { return false; }
+        virtual bool GetNativeVulkanInfo(RHIVulkanNativeInfo& /*outInfo*/) const { return false; }
+        virtual void* GetNativeVulkanImageView(RHITextureHandle /*tex*/) const { return nullptr; }
+
         // ---- Frame & Diagnostics ----
         virtual void   BeginFrame() {}
         virtual void   EndFrame() {}

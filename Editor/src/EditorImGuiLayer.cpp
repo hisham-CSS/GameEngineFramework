@@ -6,6 +6,10 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#ifdef CSE_WITH_VULKAN_IMGUI
+#include <vulkan/vulkan.h>
+#include "imgui_impl_vulkan.h"
+#endif
 
 namespace {
     // The Cat Splat editor identity: a cool charcoal base with a single warm
@@ -157,17 +161,111 @@ void EditorImGuiLayer::Init(GLFWwindow* window) {
     }
 
     initialized_ = true;
+    vulkanMode_ = false;
+}
+
+bool EditorImGuiLayer::InitVulkan(GLFWwindow* window, const MyCoreEngine::RHIVulkanNativeInfo& vkInfo) {
+#ifndef CSE_WITH_VULKAN_IMGUI
+    (void)window;
+    (void)vkInfo;
+    return false;
+#else
+    if (initialized_) return vulkanMode_;
+    if (!window || !vkInfo.instance || !vkInfo.physicalDevice ||
+        !vkInfo.device || !vkInfo.graphicsQueue || !vkInfo.swapchainRenderPass) {
+        return false;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+
+    ImGui::StyleColorsDark();
+    ApplyEditorTheme(ImGui::GetStyle());
+
+    VkDevice dev = static_cast<VkDevice>(vkInfo.device);
+    VkDescriptorPoolSize poolSizes[] = {
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128 },
+    };
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    poolInfo.maxSets = 128;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = poolSizes;
+
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(dev, &poolInfo, nullptr, &pool) != VK_SUCCESS) {
+        ImGui::DestroyContext();
+        return false;
+    }
+
+    ImGui_ImplGlfw_InitForVulkan(window, true);
+
+    ImGui_ImplVulkan_InitInfo initInfo{};
+    initInfo.Instance        = static_cast<VkInstance>(vkInfo.instance);
+    initInfo.PhysicalDevice  = static_cast<VkPhysicalDevice>(vkInfo.physicalDevice);
+    initInfo.Device          = dev;
+    initInfo.QueueFamily     = vkInfo.graphicsQueueFamily;
+    initInfo.Queue           = static_cast<VkQueue>(vkInfo.graphicsQueue);
+    initInfo.DescriptorPool  = pool;
+    initInfo.RenderPass      = static_cast<VkRenderPass>(vkInfo.swapchainRenderPass);
+    initInfo.MinImageCount   = std::max<uint32_t>(2u, vkInfo.swapchainImageCount);
+    initInfo.ImageCount      = std::max<uint32_t>(2u, vkInfo.swapchainImageCount);
+    initInfo.MSAASamples     = VK_SAMPLE_COUNT_1_BIT;
+
+    if (!ImGui_ImplVulkan_Init(&initInfo)) {
+        ImGui_ImplGlfw_Shutdown();
+        vkDestroyDescriptorPool(dev, pool, nullptr);
+        ImGui::DestroyContext();
+        return false;
+    }
+
+    // Seed first-run docking layout identically to OpenGL Init()
+    {
+        namespace fs = std::filesystem;
+        const char* userIni = io.IniFilename ? io.IniFilename : "imgui.ini";
+        const char* shipped = "Exported/Layouts/DefaultLayout.ini";
+        std::error_code ec;
+        if (fs::exists(shipped, ec)) {
+            if (!fs::exists(userIni, ec))
+                fs::copy_file(shipped, userIni, fs::copy_options::overwrite_existing, ec);
+            fs::create_directories("Layouts", ec);
+            if (!fs::exists("Layouts/DefaultLayout.ini", ec))
+                fs::copy_file(shipped, "Layouts/DefaultLayout.ini",
+                              fs::copy_options::overwrite_existing, ec);
+        }
+    }
+
+    vkDevice_ = vkInfo.device;
+    vkDescriptorPool_ = pool;
+    vkUiSampler_ = vkInfo.uiSampler;
+    vulkanMode_ = true;
+    initialized_ = true;
+    return true;
+#endif
 }
 
 void EditorImGuiLayer::BeginFrame() {
     if (!initialized_) return;
+#ifdef CSE_WITH_VULKAN_IMGUI
+    if (vulkanMode_) {
+        ImGui_ImplVulkan_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+        return;
+    }
+#endif
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 }
 
 void EditorImGuiLayer::EndFrame() {
-    if (!initialized_) return;
+    if (!initialized_ || vulkanMode_) return;
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     // render/refresh the detached platform windows, then restore the main
@@ -191,8 +289,61 @@ void EditorImGuiLayer::EndFrame() {
     }
 }
 
+void EditorImGuiLayer::EndFrameVulkan(void* vkCommandBuffer) {
+#ifdef CSE_WITH_VULKAN_IMGUI
+    if (!initialized_ || !vulkanMode_ || !vkCommandBuffer) return;
+    ImGui::Render();
+    ImGui_ImplVulkan_RenderDrawData(
+        ImGui::GetDrawData(), static_cast<VkCommandBuffer>(vkCommandBuffer));
+#else
+    (void)vkCommandBuffer;
+#endif
+}
+
+uint64_t EditorImGuiLayer::RegisterVulkanTexture(void* vkImageView) {
+#ifdef CSE_WITH_VULKAN_IMGUI
+    if (!initialized_ || !vulkanMode_ || !vkImageView || !vkUiSampler_) return 0;
+    VkDescriptorSet ds = ImGui_ImplVulkan_AddTexture(
+        static_cast<VkSampler>(vkUiSampler_),
+        static_cast<VkImageView>(vkImageView),
+        VK_IMAGE_LAYOUT_GENERAL);
+    return reinterpret_cast<uint64_t>(ds);
+#else
+    (void)vkImageView;
+    return 0;
+#endif
+}
+
+void EditorImGuiLayer::UnregisterVulkanTexture(uint64_t texId) {
+#ifdef CSE_WITH_VULKAN_IMGUI
+    if (!initialized_ || !vulkanMode_ || texId == 0) return;
+    if (vkDevice_) vkDeviceWaitIdle(static_cast<VkDevice>(vkDevice_));
+    ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(texId));
+#else
+    (void)texId;
+#endif
+}
+
 void EditorImGuiLayer::Shutdown() {
     if (!initialized_) return;
+#ifdef CSE_WITH_VULKAN_IMGUI
+    if (vulkanMode_) {
+        if (vkDevice_) vkDeviceWaitIdle(static_cast<VkDevice>(vkDevice_));
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+        if (vkDevice_ && vkDescriptorPool_) {
+            vkDestroyDescriptorPool(static_cast<VkDevice>(vkDevice_),
+                                    static_cast<VkDescriptorPool>(vkDescriptorPool_), nullptr);
+        }
+        vkDevice_ = nullptr;
+        vkDescriptorPool_ = nullptr;
+        vkUiSampler_ = nullptr;
+        vulkanMode_ = false;
+        initialized_ = false;
+        return;
+    }
+#endif
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

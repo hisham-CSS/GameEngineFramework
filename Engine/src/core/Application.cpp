@@ -12,8 +12,30 @@
 
 namespace MyCoreEngine
 {
-	Application::Application(int width, int height, const char* title)
-		: window_(width, height, title)
+	namespace {
+		std::vector<std::string>& startupArgsStorage() {
+			static std::vector<std::string> args;
+			return args;
+		}
+	}
+
+	void Application::SetStartupCommandLine(int argc, char** argv)
+	{
+		auto& args = startupArgsStorage();
+		args.clear();
+		args.reserve(argc > 0 ? static_cast<size_t>(argc) : 0);
+		for (int i = 0; i < argc; ++i) {
+			args.emplace_back(argv && argv[i] ? argv[i] : "");
+		}
+	}
+
+	const std::vector<std::string>& Application::StartupCommandLine()
+	{
+		return startupArgsStorage();
+	}
+
+	Application::Application(int width, int height, const char* title, bool noClientApi)
+		: window_(width, height, title, noClientApi)
 		, input_(std::make_unique<InputMap>())
 	{
 		bindDefaultInput_();
@@ -62,11 +84,25 @@ namespace MyCoreEngine
 		}
 	}
 
+	void Application::InitVulkanWindow()
+	{
+		glfwSetWindowUserPointer(window_.getGLFWwindow(), this);
+		glfwSetScrollCallback(window_.getGLFWwindow(), &Application::ScrollThunk_);
+		TrySetWindowIconFromFile(window_.getGLFWwindow(), "Exported/Icon/icon.png");
+
+		if (!readyFired_ && onReady_) {
+			onReady_();
+			readyFired_ = true;
+		}
+	}
+
 	void Application::setVSync(bool on)
 	{
 		vsync_ = on;
-		// context is current on the main thread for the app's lifetime
-		glfwSwapInterval(on ? 1 : 0);
+		// context is current on the main thread for the app's lifetime (OpenGL only)
+		if (!window_.isVulkanWindow()) {
+			glfwSwapInterval(on ? 1 : 0);
+		}
 	}
 
 	void Application::updateDeltaTime_()
@@ -79,6 +115,17 @@ namespace MyCoreEngine
 	}
 
 	void Application::RunLoop(Scene& scene, Shader& shader)
+	{
+		runLoopImpl_(scene, &shader, {});
+	}
+
+	void Application::RunLoopVulkan(Scene& scene, const std::function<void(float)>& onRenderAndPresent)
+	{
+		runLoopImpl_(scene, nullptr, onRenderAndPresent);
+	}
+
+	void Application::runLoopImpl_(Scene& scene, Shader* glShader,
+	                               const std::function<void(float)>& customRender)
 	{
 		while (!window_.shouldClose()) {
 			updateDeltaTime_();
@@ -255,10 +302,20 @@ namespace MyCoreEngine
 
 			int fbw = 0, fbh = 0;
 			window_.getFramebufferSize(fbw, fbh);
+			if (customRender) {
+				customRender(deltaTime_);
+				const auto tRender1_ = perfClock_::now();
+				using ms_ = std::chrono::duration<float, std::milli>;
+				sceneRenderMs_ = 0.0f;
+				uiMs_ = ms_(tRender1_ - tRender0_).count();
+				swapMs_ = 0.0f;
+				window_.pollEvents();
+				continue;
+			}
 			if (sceneTarget_ && sceneTarget_->fbo() && sceneTarget_->width() > 0) {
-				if (!skipDefaultSceneRender_) {
+				if (!skipDefaultSceneRender_ && glShader) {
 					// scene -> offscreen target (editor viewport)...
-					renderer_.RenderFrame(scene, shader, camera_,
+					renderer_.RenderFrame(scene, *glShader, camera_,
 						sceneTarget_->width(), sceneTarget_->height(), deltaTime_,
 						sceneTarget_->fbo());
 				}
@@ -268,8 +325,8 @@ namespace MyCoreEngine
 				glClearColor(0.06f, 0.06f, 0.07f, 1.0f);
 				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 			}
-			else if (fbw > 0 && fbh > 0) {
-				renderer_.RenderFrame(scene, shader, camera_, fbw, fbh, deltaTime_);
+			else if (fbw > 0 && fbh > 0 && glShader) {
+				renderer_.RenderFrame(scene, *glShader, camera_, fbw, fbh, deltaTime_);
 			}
 
 			const auto tRender1_ = perfClock_::now();
