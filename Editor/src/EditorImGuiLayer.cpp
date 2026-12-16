@@ -175,6 +175,17 @@ void EditorImGuiLayer::EndFrame() {
     if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
         GLFWwindow* backup = glfwGetCurrentContext();
         ImGui::UpdatePlatformWindows();
+        // Keep detached platform windows non-blocking (swap interval 0) so
+        // floating panels like Profiler never add a second 60 Hz VSync stall
+        // inside Editor UI; the main window alone governs VSync.
+        ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+        for (int i = 1; i < pio.Viewports.Size; ++i) {
+            if (auto* w = static_cast<GLFWwindow*>(pio.Viewports[i]->PlatformHandle)) {
+                glfwMakeContextCurrent(w);
+                glfwSwapInterval(0);
+            }
+        }
+        glfwMakeContextCurrent(backup);
         ImGui::RenderPlatformWindowsDefault();
         glfwMakeContextCurrent(backup);
     }

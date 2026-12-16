@@ -1,19 +1,14 @@
-#pragma once
 #include "SceneHierarchyPanel.h"
 #include "../UndoHistory.h"
 #include "imgui.h"
 #include "Engine.h" // for Name, Transform, Parent, etc.
 
 #include <algorithm>
-#include <functional>
+#include <cctype>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-// "Unnamed" rather than the old "(Entity)", which differed from the real
-// default name "Entity" only by its parentheses. An empty Name counts as
-// unnamed too: the Inspector removes the component when you clear the field,
-// but a hand-authored scene can still carry "name": "".
 static bool IsUnnamed(entt::registry& reg, entt::entity e) {
     auto* n = reg.try_get<Name>(e);
     return !n || n->value.empty();
@@ -25,7 +20,6 @@ static const char* GetEntityLabel(entt::registry& reg, entt::entity e) {
 }
 
 namespace {
-    // deferred so tree iteration never mutates the registry mid-walk
     struct PendingAction {
         enum class Kind { None, Delete, CreateChild, Reparent, Unparent } kind = Kind::None;
         entt::entity target = entt::null;
@@ -33,7 +27,23 @@ namespace {
     };
 
     constexpr const char* kDragPayload = "CSE_ENTITY";
-}
+
+    bool containsCaseInsensitive(const char* haystack, const char* needle) {
+        if (!needle || !*needle) return true;
+        if (!haystack) return false;
+        const size_t nlen = std::strlen(needle);
+        for (const char* p = haystack; *p; ++p) {
+            size_t i = 0;
+            while (i < nlen && p[i] &&
+                   std::tolower(static_cast<unsigned char>(p[i])) ==
+                   std::tolower(static_cast<unsigned char>(needle[i]))) {
+                ++i;
+            }
+            if (i == nlen) return true;
+        }
+        return false;
+    }
+} // namespace
 
 bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, UndoHistory& undo,
                                bool* pOpen, bool* outCasterSetChanged) {
@@ -47,96 +57,122 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
             selected = e;
             changed = true;
         }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##hier_filter", "Search entities...", filterBuf_, sizeof(filterBuf_));
         ImGui::Separator();
 
-        // children adjacency + roots, derived from the Parent links
+        // Build adjacency only when Parent components exist (O(1) fast path for flat scenes!)
+        const bool hasAnyParents = !reg.view<Parent>().empty();
         std::unordered_map<entt::entity, std::vector<entt::entity>> children;
-        std::vector<entt::entity> roots;
-        for (auto e : reg.view<entt::entity>()) {
-            const auto* p = reg.try_get<Parent>(e);
-            if (p && p->value != entt::null && reg.valid(p->value)) {
-                children[p->value].push_back(e);
+        roots_.clear();
+        flatRows_.clear();
+
+        const bool filtering = (filterBuf_[0] != '\0');
+        if (!hasAnyParents) {
+            for (auto e : reg.view<entt::entity>()) {
+                if (filtering && !containsCaseInsensitive(GetEntityLabel(reg, e), filterBuf_)) continue;
+                flatRows_.push_back(FlatRow{ e, 0, false, false });
             }
-            else {
-                roots.push_back(e);
+        } else {
+            for (auto e : reg.view<entt::entity>()) {
+                const auto* p = reg.try_get<Parent>(e);
+                if (p && p->value != entt::null && reg.valid(p->value)) {
+                    children[p->value].push_back(e);
+                } else {
+                    roots_.push_back(e);
+                }
             }
+            auto appendSubtree = [&](auto&& self, entt::entity e, int depth) -> void {
+                const auto itc = children.find(e);
+                const bool hasCh = (itc != children.end() && !itc->second.empty());
+                const uint32_t key = static_cast<uint32_t>(entt::to_entity(e));
+                const bool exp = filtering || expanded_.count(key) > 0;
+                if (!filtering || containsCaseInsensitive(GetEntityLabel(reg, e), filterBuf_)) {
+                    flatRows_.push_back(FlatRow{ e, depth, hasCh, exp });
+                }
+                if (hasCh && exp) {
+                    for (auto c : itc->second) self(self, c, depth + 1);
+                }
+            };
+            for (auto r : roots_) appendSubtree(appendSubtree, r, 0);
         }
 
         PendingAction action;
 
-        // recursive tree draw; each node is a drag source (reparent me) and
-        // a drop target (become my child)
-        std::function<void(entt::entity)> drawNode = [&](entt::entity e) {
-            const auto itc = children.find(e);
-            const bool leaf = (itc == children.end() || itc->second.empty());
+        // Virtualized scrolling via ImGuiListClipper: draws only the ~25 visible
+        // rows per frame even with 400..50,000 entities in the scene!
+        ImGui::BeginChild("##hier_scroll", ImVec2(0, 0), false);
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(flatRows_.size()));
+        while (clipper.Step()) {
+            for (int rowIdx = clipper.DisplayStart; rowIdx < clipper.DisplayEnd; ++rowIdx) {
+                const FlatRow& row = flatRows_[rowIdx];
+                const entt::entity e = row.entity;
 
-            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
-                ImGuiTreeNodeFlags_SpanAvailWidth;
-            if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-            if (e == selected) flags |= ImGuiTreeNodeFlags_Selected;
+                ImGui::PushID(static_cast<int>(entt::to_integral(e)));
+                if (row.depth > 0) ImGui::Indent(row.depth * 14.0f);
 
-            // A placeholder should not read as a name someone chose. Not dimmed
-            // while selected: the row you are looking at is the one that has to
-            // stay legible against the highlight.
-            const bool dim = IsUnnamed(reg, e) && e != selected;
-            if (dim) ImGui::PushStyleColor(ImGuiCol_Text,
-                                           ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-            // Show the entity INDEX, not the raw handle. An entt handle packs 20
-            // index bits and 12 version bits, and a scene reload recycles indices
-            // with the version bumped -- so the raw value jumped from 1..401 to
-            // 1048577.. after one reload and the same object appeared to have a
-            // different id every time the scene was opened.
-            //
-            // The ImGui id below stays the raw handle: it only has to be unique
-            // within the frame, and using the index there would collide with a
-            // recycled slot mid-session.
-            const bool open = ImGui::TreeNodeEx((void*)(uint64_t)(uint32_t)e, flags, "%s [%u]",
-                GetEntityLabel(reg, e), (unsigned)entt::to_entity(e));
-            if (dim) ImGui::PopStyleColor();
+                const bool dim = IsUnnamed(reg, e) && e != selected;
+                if (dim) ImGui::PushStyleColor(ImGuiCol_Text,
+                                               ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
 
-            if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-                selected = e;
-                changed = true;
-            }
-
-            if (ImGui::BeginDragDropSource()) {
-                ImGui::SetDragDropPayload(kDragPayload, &e, sizeof(e));
-                ImGui::Text("%s", GetEntityLabel(reg, e));
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::BeginDragDropTarget()) {
-                if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(kDragPayload)) {
-                    action.kind = PendingAction::Kind::Reparent;
-                    action.target = *(const entt::entity*)pl->Data;
-                    action.newParent = e;
+                if (row.hasChildren) {
+                    const char* arrow = row.expanded ? "v" : ">";
+                    if (ImGui::SmallButton(arrow)) {
+                        const uint32_t key = static_cast<uint32_t>(entt::to_entity(e));
+                        if (row.expanded) expanded_.erase(key);
+                        else expanded_.insert(key);
+                    }
+                    ImGui::SameLine(0.f, 4.f);
                 }
-                ImGui::EndDragDropTarget();
-            }
 
-            if (ImGui::BeginPopupContextItem()) {
-                if (ImGui::MenuItem("Create Child")) {
-                    action.kind = PendingAction::Kind::CreateChild;
-                    action.target = e;
+                char labelBuf[160];
+                std::snprintf(labelBuf, sizeof(labelBuf), "%s [%u]",
+                              GetEntityLabel(reg, e), (unsigned)entt::to_entity(e));
+                if (ImGui::Selectable(labelBuf, e == selected, ImGuiSelectableFlags_SpanAllColumns)) {
+                    selected = e;
+                    changed = true;
                 }
-                if (reg.any_of<Parent>(e) && ImGui::MenuItem("Unparent")) {
-                    action.kind = PendingAction::Kind::Unparent;
-                    action.target = e;
-                }
-                if (ImGui::MenuItem(leaf ? "Delete Entity" : "Delete Entity (with children)")) {
-                    action.kind = PendingAction::Kind::Delete;
-                    action.target = e;
-                }
-                ImGui::EndPopup();
-            }
+                if (dim) ImGui::PopStyleColor();
 
-            if (open && !leaf) {
-                for (auto c : itc->second) drawNode(c);
-                ImGui::TreePop();
-            }
-        };
-        for (auto r : roots) drawNode(r);
+                if (ImGui::BeginDragDropSource()) {
+                    ImGui::SetDragDropPayload(kDragPayload, &e, sizeof(e));
+                    ImGui::Text("%s", GetEntityLabel(reg, e));
+                    ImGui::EndDragDropSource();
+                }
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(kDragPayload)) {
+                        action.kind = PendingAction::Kind::Reparent;
+                        action.target = *(const entt::entity*)pl->Data;
+                        action.newParent = e;
+                    }
+                    ImGui::EndDragDropTarget();
+                }
 
-        // remaining panel space accepts drops as "make it a root"
+                if (ImGui::BeginPopupContextItem()) {
+                    if (ImGui::MenuItem("Create Child")) {
+                        action.kind = PendingAction::Kind::CreateChild;
+                        action.target = e;
+                    }
+                    if (reg.any_of<Parent>(e) && ImGui::MenuItem("Unparent")) {
+                        action.kind = PendingAction::Kind::Unparent;
+                        action.target = e;
+                    }
+                    if (ImGui::MenuItem(!row.hasChildren ? "Delete Entity" : "Delete Entity (with children)")) {
+                        action.kind = PendingAction::Kind::Delete;
+                        action.target = e;
+                    }
+                    ImGui::EndPopup();
+                }
+
+                if (row.depth > 0) ImGui::Unindent(row.depth * 14.0f);
+                ImGui::PopID();
+            }
+        }
+        clipper.End();
+
+        // Remaining space accepts drops as "make it a root"
         ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x,
                             std::max(24.f, ImGui::GetContentRegionAvail().y)));
         if (ImGui::BeginDragDropTarget()) {
@@ -146,10 +182,9 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
             }
             ImGui::EndDragDropTarget();
         }
+        ImGui::EndChild();
 
-        // apply the deferred action. Validity-check the entities first: the
-        // drag payload is a handle copied at drag START, and undo/redo can
-        // destroy it before the drop lands.
+        // Apply deferred registry mutations safely after iteration
         if (action.kind != PendingAction::Kind::None && !reg.valid(action.target)) {
             action.kind = PendingAction::Kind::None;
         }
@@ -159,11 +194,9 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
         switch (action.kind) {
         case PendingAction::Kind::Delete: {
             std::string label = std::string("Delete '") + GetEntityLabel(reg, action.target) + "'";
-            undo.recordDelete(reg, action.target, std::move(label)); // snapshots subtree, destroys
+            undo.recordDelete(reg, action.target, std::move(label));
             if (!reg.valid(selected)) selected = entt::null;
             changed = true;
-            // Destroying a caster changes the caster set without dirtying any
-            // transform, so the cascades must be rebuilt explicitly.
             if (outCasterSetChanged) *outCasterSetChanged = true;
             break;
         }
@@ -172,22 +205,22 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
             reg.emplace<Name>(e, Name{ "Entity" });
             reg.emplace<Transform>(e);
             reg.emplace<Parent>(e, Parent{ action.target });
+            expanded_.insert(static_cast<uint32_t>(entt::to_entity(action.target)));
             undo.recordCreate(reg, e, "Create child entity");
             selected = e;
             changed = true;
             break;
         }
         case PendingAction::Kind::Reparent: {
-            // dropping onto the CURRENT parent is a no-op, not a re-decompose
             const auto* curP = reg.try_get<Parent>(action.target);
             const bool sameParent = curP && curP->value == action.newParent;
             if (action.target != action.newParent && !sameParent) {
                 std::string label = std::string("Parent '") + GetEntityLabel(reg, action.target) +
                     "' under '" + GetEntityLabel(reg, action.newParent) + "'";
                 undo.record(reg, action.target, std::move(label), [&] {
-                    // refuses cycles / missing transforms; keeps world pose
                     MyCoreEngine::SetParentKeepWorld(reg, action.target, action.newParent);
                 });
+                expanded_.insert(static_cast<uint32_t>(entt::to_entity(action.newParent)));
                 changed = true;
             }
             break;

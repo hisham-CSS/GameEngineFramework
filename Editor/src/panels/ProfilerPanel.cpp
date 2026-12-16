@@ -16,13 +16,18 @@ void ProfilerPanel::PushSample(const FrameSample& sample) {
 
 void ProfilerPanel::Draw(const MyCoreEngine::IRHIBackend* rhi,
                          const MyCoreEngine::RenderGraph* graph,
-                         bool* pOpen) {
+                         bool* pOpen,
+                         bool* pVsync) {
     if (!ImGui::Begin("Profiler", pOpen)) {
         ImGui::End();
         return;
     }
 
-    ImGui::Checkbox("Pause Capture", &paused_);
+    ImGui::Checkbox("Pause", &paused_);
+    if (pVsync) {
+        ImGui::SameLine();
+        ImGui::Checkbox("VSync", pVsync);
+    }
     ImGui::SameLine();
     const float fps = (latest_.totalMs > 0.001f) ? (1000.0f / latest_.totalMs) : 0.0f;
     ImGui::Text("| %.1f FPS (%.2f ms)", fps, latest_.totalMs);

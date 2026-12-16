@@ -21,7 +21,8 @@ public:
 
     void Draw(const MyCoreEngine::IRHIBackend* rhi,
               const MyCoreEngine::RenderGraph* graph,
-              bool* pOpen = nullptr);
+              bool* pOpen = nullptr,
+              bool* pVsync = nullptr);
 
 private:
     static constexpr int kHistorySize = 120;

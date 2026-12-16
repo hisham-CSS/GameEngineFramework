@@ -116,6 +116,11 @@ namespace MyCoreEngine
 		void setInternalCameraInput(bool on) { internalCameraInput_ = on; }
 		bool internalCameraInput() const { return internalCameraInput_; }
 
+		// Skip the default OpenGL sceneTarget_ pass when an alternate viewport
+		// renderer (such as VulkanRayTracingRenderer) owns the Scene viewport.
+		void SetSkipDefaultSceneRender(bool skip) { skipDefaultSceneRender_ = skip; }
+		bool SkipDefaultSceneRender() const { return skipDefaultSceneRender_; }
+
 		// Wheel notches accumulated since the last call, and zeroed by it.
 		// Positive means the CONTENT moves that way, which is the convention the
 		// UI's wheel events use.
@@ -306,6 +311,7 @@ namespace MyCoreEngine
 		bool     sessionLive_ = false;  // a mode's rollback session owns time and the pad (FrameGate.h)
 		bool     renderFromSceneCamera_ = false;
 		bool     vsync_ = true;
+		bool     skipDefaultSceneRender_ = false;
 
 		// hooks
 		UIDrawFn       uiDraw_{};

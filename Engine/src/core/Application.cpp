@@ -256,10 +256,12 @@ namespace MyCoreEngine
 			int fbw = 0, fbh = 0;
 			window_.getFramebufferSize(fbw, fbh);
 			if (sceneTarget_ && sceneTarget_->fbo() && sceneTarget_->width() > 0) {
-				// scene -> offscreen target (editor viewport)...
-				renderer_.RenderFrame(scene, shader, camera_,
-					sceneTarget_->width(), sceneTarget_->height(), deltaTime_,
-					sceneTarget_->fbo());
+				if (!skipDefaultSceneRender_) {
+					// scene -> offscreen target (editor viewport)...
+					renderer_.RenderFrame(scene, shader, camera_,
+						sceneTarget_->width(), sceneTarget_->height(), deltaTime_,
+						sceneTarget_->fbo());
+				}
 				// ...UI -> window backbuffer
 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
 				glViewport(0, 0, fbw, fbh);

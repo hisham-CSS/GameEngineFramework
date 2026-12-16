@@ -166,6 +166,11 @@ namespace MyCoreEngine {
 
         RHIAccelStructHandle tlas{};
         uint32_t             tlasCapacity = 0;
+        uint64_t             lastSceneHash = 0;
+        bool                 haveSceneHash = false;
+        uint64_t             lastLightsHash = 0;
+        bool                 haveLightsHash = false;
+        uint32_t             cachedInstanceCount = 0;
 
         uint32_t         lastInstanceCount = 0;
         float            lastGpuMs = 0.0f;
@@ -515,6 +520,11 @@ namespace MyCoreEngine {
 
         impl_->tlas = {};
         impl_->tlasCapacity = 0;
+        impl_->lastSceneHash = 0;
+        impl_->haveSceneHash = false;
+        impl_->lastLightsHash = 0;
+        impl_->haveLightsHash = false;
+        impl_->cachedInstanceCount = 0;
         impl_->outputTex = {};
         impl_->outputW = 0;
         impl_->outputH = 0;
@@ -627,6 +637,26 @@ namespace MyCoreEngine {
             instanceInfos.push_back(info);
         }
 
+        // Compute a fast 64-bit fingerprint of instance transforms + materials;
+        // when flying the camera over a static scene, skip TLAS & instance buffer
+        // rebuild completely (huge win at 400+ instances!).
+        auto mixBytes = [](uint64_t h, const void* ptr, size_t n) -> uint64_t {
+            const auto* p = static_cast<const uint8_t*>(ptr);
+            for (size_t i = 0; i < n; ++i) {
+                h ^= p[i];
+                h *= 1099511628211ull;
+            }
+            return h;
+        };
+        uint64_t sceneHash = 1469598103934665603ull;
+        const size_t instCount = instances.size();
+        sceneHash = mixBytes(sceneHash, &instCount, sizeof(instCount));
+        for (size_t i = 0; i < instCount; ++i) {
+            sceneHash = mixBytes(sceneHash, &instances[i].blas.id, sizeof(uint64_t));
+            sceneHash = mixBytes(sceneHash, instances[i].transform3x4, sizeof(float) * 12);
+            sceneHash = mixBytes(sceneHash, &instanceInfos[i], sizeof(RTInstanceInfoGPU));
+        }
+
         // Gather dynamic Point & Spot lights from ECS
         std::vector<RTLightGPU> lights;
         for (auto [e, xf, lc] : reg.view<Transform, LightComponent>().each()) {
@@ -654,22 +684,40 @@ namespace MyCoreEngine {
             lights.push_back(lg);
         }
         const uint32_t activeLights = static_cast<uint32_t>(lights.size());
+        uint64_t lightsHash = 1469598103934665603ull;
+        lightsHash = mixBytes(lightsHash, &activeLights, sizeof(activeLights));
         if (!lights.empty()) {
-            impl_->rhi->UpdateBuffer(impl_->lightsBuf, 0, lights.data(), lights.size() * sizeof(RTLightGPU));
+            lightsHash = mixBytes(lightsHash, lights.data(), lights.size() * sizeof(RTLightGPU));
+        }
+        if (!impl_->haveLightsHash || lightsHash != impl_->lastLightsHash) {
+            if (!lights.empty()) {
+                impl_->rhi->UpdateBuffer(impl_->lightsBuf, 0, lights.data(), lights.size() * sizeof(RTLightGPU));
+            }
+            impl_->lastLightsHash = lightsHash;
+            impl_->haveLightsHash = true;
         }
 
         if (!impl_->syncAttrsBuffer() ||
             !impl_->syncAtlasTexture() ||
-            !impl_->uploadInstancesBuffer(instanceInfos) ||
-            !impl_->ensureTlasCapacity(static_cast<uint32_t>(instances.size())) ||
             !impl_->ensureOutputTexture(width, height)) {
-            impl_->lastError = "Failed to allocate RT GPU buffers/atlas/TLAS/output texture";
+            impl_->lastError = "Failed to allocate RT GPU buffers/atlas/output texture";
             return false;
         }
 
-        if (!impl_->rhi->BuildTopLevelAS(impl_->tlas, instances)) {
-            impl_->lastError = "BuildTopLevelAS failed";
-            return false;
+        const bool sceneChanged = !impl_->haveSceneHash || sceneHash != impl_->lastSceneHash || !impl_->tlas.IsValid();
+        if (sceneChanged) {
+            if (!impl_->uploadInstancesBuffer(instanceInfos) ||
+                !impl_->ensureTlasCapacity(static_cast<uint32_t>(instances.size()))) {
+                impl_->lastError = "Failed to allocate RT instance buffer/TLAS";
+                return false;
+            }
+            if (!impl_->rhi->BuildTopLevelAS(impl_->tlas, instances)) {
+                impl_->lastError = "BuildTopLevelAS failed";
+                return false;
+            }
+            impl_->lastSceneHash = sceneHash;
+            impl_->haveSceneHash = true;
+            impl_->cachedInstanceCount = static_cast<uint32_t>(instances.size());
         }
 
         const glm::vec3 fwd = glm::length(camera.forward) > 1e-4f
