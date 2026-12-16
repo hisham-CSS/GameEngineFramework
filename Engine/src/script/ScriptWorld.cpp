@@ -398,6 +398,7 @@ namespace MyCoreEngine {
         host_->reg = &reg;
         messages_.clear();
         if (!backend_) return;
+        backend_->onReload();
 
         for (auto [e, sc] : reg.view<ScriptComponent>().each()) {
             Instance inst;
@@ -414,13 +415,16 @@ namespace MyCoreEngine {
             std::string source;
             const bool got = resolver_ ? resolver_(sc.path, source)
                                        : defaultResolve_(sc.path, source);
-            if (!got) {
+            if (!got && !backend_->acceptsUnresolvedPath()) {
                 inst.failed = true;
                 inst.error  = "could not read script '" + sc.path + "'";
                 messages_.push_back("[script:error] " + inst.error);
                 instances_[e] = std::move(inst);
                 order_.push_back(e);
                 continue;
+            }
+            if (!got) {
+                source = sc.path;
             }
 
             ScriptError err{};
@@ -664,6 +668,10 @@ namespace MyCoreEngine {
     }
 
     size_t ScriptWorld::InstanceCount() const { return instances_.size(); }
+
+    std::vector<ScriptTypeDesc> ScriptWorld::AvailableScriptTypes() const {
+        return backend_ ? backend_->listRegisteredTypes() : std::vector<ScriptTypeDesc>{};
+    }
 
     std::vector<ScriptFieldDesc> ScriptWorld::GetEntityScriptFields(entt::entity e) const {
         if (!backend_) return {};

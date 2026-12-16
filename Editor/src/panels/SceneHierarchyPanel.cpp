@@ -1,4 +1,5 @@
 #include "SceneHierarchyPanel.h"
+#include "AssetBrowserPanel.h"
 #include "../UndoHistory.h"
 #include "imgui.h"
 #include "Engine.h" // for Name, Transform, Parent, etc.
@@ -146,6 +147,17 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
                         action.kind = PendingAction::Kind::Reparent;
                         action.target = *(const entt::entity*)pl->Data;
                         action.newParent = e;
+                    }
+                    if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kScriptPayload)) {
+                        const std::string dropped(static_cast<const char*>(pl->Data));
+                        undo.record(reg, e, "Attach script " + dropped, [&] {
+                            auto& sc = reg.get_or_emplace<MyCoreEngine::ScriptComponent>(e);
+                            sc.path = dropped;
+                            sc.enabled = true;
+                            if (!reg.any_of<Transform>(e)) reg.emplace<Transform>(e);
+                        });
+                        selected = e;
+                        changed = true;
                     }
                     ImGui::EndDragDropTarget();
                 }

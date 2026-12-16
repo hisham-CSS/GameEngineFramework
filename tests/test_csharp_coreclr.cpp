@@ -123,4 +123,45 @@ TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
     ASSERT_EQ(world2.FailedCount(), 0u) << firstError(world2);
     EXPECT_NEAR(reg2.get<Transform>(spinner2).rotation.y, 180.0f, 1e-3f);
     world2.Clear();
+
+    // 3. Unity-style direct ".cs" filename + reflected AvailableScriptTypes() with zero .csscript descriptor!
+    ScriptSettings settingsWithDefault{};
+    settingsWithDefault.defaultAssemblyPath = dllPath.string();
+
+    ScriptWorld world3;
+    ASSERT_TRUE(world3.SetBackend("CSharp", settingsWithDefault));
+
+    // AvailableScriptTypes() immediately reflects every [ScriptComponent] class for Editor's Add Component menu
+    const auto types = world3.AvailableScriptTypes();
+    ASSERT_FALSE(types.empty());
+    bool foundSpinner = false;
+    for (const auto& td : types) {
+        if (td.fullName == "SampleGame.SpinnerBehaviour") {
+            EXPECT_EQ(td.shortName, "SpinnerBehaviour");
+            EXPECT_EQ(td.displayName, "C# Spinner");
+            foundSpinner = true;
+        }
+    }
+    EXPECT_TRUE(foundSpinner);
+
+    Scene scene3;
+    auto& reg3 = scene3.registry;
+    const entt::entity eCs = reg3.create();
+    reg3.emplace<Name>(eCs, "DirectCsFile");
+    reg3.emplace<Transform>(eCs);
+    reg3.emplace<ScriptComponent>(eCs, ScriptComponent{ "SpinnerBehaviour.cs", true });
+
+    const entt::entity eBare = reg3.create();
+    reg3.emplace<Name>(eBare, "BareTypeName");
+    reg3.emplace<Transform>(eBare);
+    reg3.emplace<ScriptComponent>(eBare, ScriptComponent{ "SampleGame.SpinnerBehaviour", true });
+
+    world3.SetScene(&scene3);
+    world3.Build(reg3);
+    ASSERT_EQ(world3.FailedCount(), 0u) << firstError(world3);
+    world3.Start(reg3);
+    world3.Update(reg3, 1.0f);
+    EXPECT_NEAR(reg3.get<Transform>(eCs).rotation.y, 90.0f, 1e-3f);
+    EXPECT_NEAR(reg3.get<Transform>(eBare).rotation.y, 90.0f, 1e-3f);
+    world3.Clear();
 }

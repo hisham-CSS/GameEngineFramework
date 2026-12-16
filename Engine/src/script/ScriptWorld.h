@@ -110,6 +110,7 @@ namespace MyCoreEngine {
 
         // Live [SerializeField] inspection & editing for a loaded entity script
         // (e.g. CoreCLR C# EntityBehaviour fields exposed in InspectorPanel).
+        std::vector<ScriptTypeDesc>  AvailableScriptTypes() const;
         std::vector<ScriptFieldDesc> GetEntityScriptFields(entt::entity e) const;
         bool GetEntityScriptFloat(entt::entity e, const std::string& field, float& out) const;
         bool SetEntityScriptFloat(entt::entity e, const std::string& field, float value);

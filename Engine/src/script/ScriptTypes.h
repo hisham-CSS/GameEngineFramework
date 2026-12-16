@@ -39,9 +39,24 @@ namespace MyCoreEngine {
         float       maxVal = 0.0f;
     };
 
+    // Reflected script component type exposed by a managed/AOT backend (e.g.
+    // C# [ScriptComponent] classes discovered via Roslyn ModuleInitializer) so
+    // the Editor's Add Component menu can list every user script automatically.
+    struct ScriptTypeDesc {
+        std::string fullName;
+        std::string shortName;
+        std::string displayName;
+    };
+
     struct ScriptSettings {
         // Directory searched for script files and `require`d modules.
         std::string scriptDirectory;
+
+        // Optional default compiled game script assembly (e.g.
+        // CatSplat.SampleScripts.dll) for managed backends such as CoreCLR.
+        // Allows attaching scripts by bare class name ("SpinnerBehaviour") or
+        // source filename ("NewBehaviour.cs") without a manual .csscript file.
+        std::string defaultAssemblyPath;
 
         // Hard cap on VM instructions per callback; 0 disables the check.
         // This exists because a script is authored content that runs inside

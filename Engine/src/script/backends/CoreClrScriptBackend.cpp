@@ -15,6 +15,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -32,6 +33,7 @@ namespace MyCoreEngine {
         using NativeInitializeFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(intptr_t vtablePtr);
         using NativeLoadAssemblyFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(const char* assemblyPathUtf8);
         using NativeGetFactoryCountFn = int      (CORECLR_DELEGATE_CALLTYPE*)();
+        using NativeGetTypesJsonFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(char* outUtf8, int capacity);
         using NativeCreateInstanceFn  = uint64_t (CORECLR_DELEGATE_CALLTYPE*)(const char* typeNameUtf8, uint64_t entityId);
         using NativeCallStartFn       = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId);
         using NativeCallUpdateFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float dt);
@@ -134,6 +136,7 @@ namespace MyCoreEngine {
             NativeInitializeFn      nativeInitialize      = nullptr;
             NativeLoadAssemblyFn    nativeLoadAssembly    = nullptr;
             NativeGetFactoryCountFn nativeGetFactoryCount = nullptr;
+            NativeGetTypesJsonFn    nativeGetTypesJson    = nullptr;
             NativeCreateInstanceFn  nativeCreateInstance  = nullptr;
             NativeCallStartFn       nativeCallStart       = nullptr;
             NativeCallUpdateFn      nativeCallUpdate      = nullptr;
@@ -146,7 +149,7 @@ namespace MyCoreEngine {
             NativeDestroyInstanceFn nativeDestroyInstance = nullptr;
             NativeDestroyAllFn      nativeDestroyAll      = nullptr;
 
-            std::unordered_set<std::string> loadedAssemblies;
+            std::unordered_map<std::string, std::filesystem::file_time_type> loadedAssemblies;
             const void* activeBackend = nullptr;
 
             bool bindVtable(const void* owner, const CseScriptHostVTable& vt) {
@@ -245,8 +248,9 @@ namespace MyCoreEngine {
                 const bool ok =
                     resolve(L"NativeInitialize",      reinterpret_cast<void**>(&nativeInitialize)) &&
                     resolve(L"NativeLoadAssembly",    reinterpret_cast<void**>(&nativeLoadAssembly)) &&
-                    resolve(L"NativeGetFactoryCount", reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
-                    resolve(L"NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
+                    resolve(L"NativeGetFactoryCount",      reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
+                    resolve(L"NativeGetRegisteredTypesJson",reinterpret_cast<void**>(&nativeGetTypesJson)) &&
+                    resolve(L"NativeCreateInstance",       reinterpret_cast<void**>(&nativeCreateInstance)) &&
                     resolve(L"NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve(L"NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
                     resolve(L"NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
@@ -267,8 +271,9 @@ namespace MyCoreEngine {
                 const bool ok =
                     resolve("NativeInitialize",      reinterpret_cast<void**>(&nativeInitialize)) &&
                     resolve("NativeLoadAssembly",    reinterpret_cast<void**>(&nativeLoadAssembly)) &&
-                    resolve("NativeGetFactoryCount", reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
-                    resolve("NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
+                    resolve("NativeGetFactoryCount",      reinterpret_cast<void**>(&nativeGetFactoryCount)) &&
+                    resolve("NativeGetRegisteredTypesJson",reinterpret_cast<void**>(&nativeGetTypesJson)) &&
+                    resolve("NativeCreateInstance",       reinterpret_cast<void**>(&nativeCreateInstance)) &&
                     resolve("NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve("NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
                     resolve("NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
@@ -297,16 +302,21 @@ namespace MyCoreEngine {
                     return false;
                 }
                 const std::string canonical = std::filesystem::absolute(asmPath).string();
-                if (loadedAssemblies.count(canonical)) return true;
-                if (!std::filesystem::exists(canonical)) {
+                std::error_code ec;
+                if (!std::filesystem::exists(canonical, ec)) {
                     errOut = "CoreCLR: assembly not found: " + canonical;
                     return false;
+                }
+                const auto mtime = std::filesystem::last_write_time(canonical, ec);
+                auto it = loadedAssemblies.find(canonical);
+                if (it != loadedAssemblies.end() && !ec && it->second == mtime) {
+                    return true;
                 }
                 if (nativeLoadAssembly(canonical.c_str()) == 0) {
                     errOut = "CoreCLR: failed to load managed assembly: " + canonical;
                     return false;
                 }
-                loadedAssemblies.insert(canonical);
+                loadedAssemblies[canonical] = mtime;
                 return true;
             }
         };
@@ -324,27 +334,48 @@ namespace MyCoreEngine {
             return s.substr(b, e - b);
         }
 
-        // Parse "<assembly>::<type>" or key=value lines ("assembly=...\ntype=...").
+        // Normalize a ".cs" / ".csscript" path (e.g. "Scripting/.../NewBehaviour.cs" or
+        // "NewBehaviour.cs") into its bare C# class name ("NewBehaviour").
+        std::string classNameFromFileName(const std::string& raw) {
+            std::filesystem::path p(raw);
+            std::string ext = p.extension().string();
+            for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (ext == ".cs" || ext == ".csscript") {
+                return p.stem().string();
+            }
+            return raw;
+        }
+
+        // Parse "<assembly>::<type>", key=value lines ("assembly=...\ntype=..."),
+        // raw ".cs" filenames/source, or bare C# type names ("SpinnerBehaviour").
         void parseScriptSpec(const std::string& debugName,
                              const std::string& source,
+                             const std::string& defaultAssembly,
                              std::string& outAssembly,
                              std::string& outType) {
-            std::istringstream iss(source);
-            std::string line;
-            while (std::getline(iss, line)) {
-                const std::string t = trim(line);
-                if (t.empty() || t[0] == '#' || (t.size() >= 2 && t[0] == '/' && t[1] == '/')) continue;
-                if (t.rfind("assembly=", 0) == 0) {
-                    outAssembly = trim(t.substr(9));
-                } else if (t.rfind("type=", 0) == 0) {
-                    outType = trim(t.substr(5));
-                } else {
-                    const size_t sep = t.find("::");
-                    if (sep != std::string::npos) {
-                        outAssembly = trim(t.substr(0, sep));
-                        outType = trim(t.substr(sep + 2));
-                    } else if (outType.empty()) {
-                        outType = t;
+            const bool looksLikeCSharpSource =
+                source.find("class ") != std::string::npos ||
+                source.find("namespace ") != std::string::npos ||
+                source.find("using ") != std::string::npos;
+
+            if (!looksLikeCSharpSource) {
+                std::istringstream iss(source);
+                std::string line;
+                while (std::getline(iss, line)) {
+                    const std::string t = trim(line);
+                    if (t.empty() || t[0] == '#' || (t.size() >= 2 && t[0] == '/' && t[1] == '/')) continue;
+                    if (t.rfind("assembly=", 0) == 0) {
+                        outAssembly = trim(t.substr(9));
+                    } else if (t.rfind("type=", 0) == 0) {
+                        outType = trim(t.substr(5));
+                    } else {
+                        const size_t sep = t.find("::");
+                        if (sep != std::string::npos) {
+                            outAssembly = trim(t.substr(0, sep));
+                            outType = trim(t.substr(sep + 2));
+                        } else if (outType.empty()) {
+                            outType = classNameFromFileName(t);
+                        }
                     }
                 }
             }
@@ -355,12 +386,19 @@ namespace MyCoreEngine {
                     if (outType.empty()) outType = trim(debugName.substr(sep + 2));
                 }
             }
+            if (outType.empty() && !debugName.empty()) {
+                outType = classNameFromFileName(trim(debugName));
+            }
+            if (outAssembly.empty() && !defaultAssembly.empty()) {
+                outAssembly = defaultAssembly;
+            }
         }
 
     } // namespace
 
     struct CoreClrScriptBackend::Impl {
         IScriptHost* host = nullptr;
+        std::string  defaultAssemblyPath;
         CseScriptHostVTable vtable{};
         bool vtableBound = false;
         uint64_t nextLocalId = 1;
@@ -371,13 +409,27 @@ namespace MyCoreEngine {
     CoreClrScriptBackend::CoreClrScriptBackend() : impl_(std::make_unique<Impl>()) {}
     CoreClrScriptBackend::~CoreClrScriptBackend() { shutdown(); }
 
-    bool CoreClrScriptBackend::initialize(const ScriptSettings& /*settings*/, IScriptHost* host) {
+    bool CoreClrScriptBackend::initialize(const ScriptSettings& settings, IScriptHost* host) {
         if (!host) return false;
         impl_->host = host;
+        impl_->defaultAssemblyPath = settings.defaultAssemblyPath;
         impl_->vtable = MakeScriptHostCAbi(host);
         impl_->vtableBound = false;
         auto& ph = processHost();
-        if (ph.initialized) {
+
+        // Eagerly bootstrap & load the default game script assembly when present
+        // so Editor Add Component / Inspector reflection sees every C#
+        // [ScriptComponent] immediately before pressing Play.
+        std::error_code ec;
+        if (!impl_->defaultAssemblyPath.empty() &&
+            std::filesystem::exists(impl_->defaultAssemblyPath, ec)) {
+            std::string hostErr;
+            if (ph.ensureStarted(impl_->defaultAssemblyPath, hostErr)) {
+                ph.activeBackend = nullptr;
+                impl_->vtableBound = ph.bindVtable(this, impl_->vtable);
+                ph.ensureAssemblyLoaded(impl_->defaultAssemblyPath, hostErr);
+            }
+        } else if (ph.initialized) {
             ph.activeBackend = nullptr; // force rebind for this fresh session
             impl_->vtableBound = ph.bindVtable(this, impl_->vtable);
         }
@@ -403,14 +455,14 @@ namespace MyCoreEngine {
 
         std::string assemblyPath;
         std::string typeName;
-        parseScriptSpec(debugName, source, assemblyPath, typeName);
+        parseScriptSpec(debugName, source, impl_->defaultAssemblyPath, assemblyPath, typeName);
 
         if (typeName.empty()) {
             err.message = "CoreCLR script descriptor missing 'type=<Namespace.Class>'";
             return ScriptId{};
         }
         if (assemblyPath.empty()) {
-            err.message = "CoreCLR script descriptor missing 'assembly=<path/to/Scripts.dll>'";
+            err.message = "CoreCLR script assembly not configured (build Scripting/CatSplat.SampleScripts or provide assembly=...)";
             return ScriptId{};
         }
 
@@ -548,6 +600,40 @@ namespace MyCoreEngine {
         auto& ph = processHost();
         if (!ph.initialized || !ph.nativeGetFactoryCount) return 0;
         return ph.nativeGetFactoryCount();
+    }
+
+    void CoreClrScriptBackend::onReload() {
+        if (impl_->defaultAssemblyPath.empty()) return;
+        std::error_code ec;
+        if (!std::filesystem::exists(impl_->defaultAssemblyPath, ec)) return;
+        auto& ph = processHost();
+        std::string err;
+        if (!ph.ensureStarted(impl_->defaultAssemblyPath, err)) return;
+        ph.bindVtable(this, impl_->vtable);
+        ph.ensureAssemblyLoaded(impl_->defaultAssemblyPath, err);
+    }
+
+    std::vector<ScriptTypeDesc> CoreClrScriptBackend::listRegisteredTypes() const {
+        std::vector<ScriptTypeDesc> out;
+        auto& ph = processHost();
+        if (!ph.initialized || !ph.nativeGetTypesJson) return out;
+
+        std::vector<char> buf(32768, '\0');
+        const int n = ph.nativeGetTypesJson(buf.data(), static_cast<int>(buf.size()));
+        if (n <= 2) return out;
+        try {
+            const auto arr = nlohmann::json::parse(buf.data(), buf.data() + n);
+            if (!arr.is_array()) return out;
+            for (const auto& item : arr) {
+                ScriptTypeDesc td;
+                td.fullName    = item.value("type", "");
+                td.shortName   = item.value("shortName", td.fullName);
+                td.displayName = item.value("displayName", td.shortName);
+                if (!td.fullName.empty()) out.push_back(std::move(td));
+            }
+        } catch (...) {
+        }
+        return out;
     }
 
     std::vector<ScriptFieldDesc> CoreClrScriptBackend::getFields(ScriptId id) const {

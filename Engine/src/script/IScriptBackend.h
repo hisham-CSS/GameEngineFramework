@@ -86,10 +86,18 @@ namespace MyCoreEngine {
         // backend cannot honour a setting.
         virtual bool supportsInstructionLimit() const { return false; }
         virtual bool supportsHotReload() const { return false; }
+        // True when the backend can resolve a script directly from its path or
+        // type name (e.g. "NewBehaviour.cs" or "SampleGame.SpinnerBehaviour")
+        // without requiring a raw source file under ScriptSettings::scriptDirectory.
+        virtual bool acceptsUnresolvedPath() const { return false; }
 
-        // Optional serialized-field inspection & live editing (used by CoreCLR
-        // C# [SerializeField] and InspectorPanel). Default no-ops for backends
-        // without static field metadata.
+        // Optional hook invoked by ScriptWorld::Build before instantiating scripts
+        // (e.g. CoreCLR checks whether the compiled game assembly changed on disk).
+        virtual void onReload() {}
+
+        // Optional reflected type catalog & serialized-field inspection/editing
+        // (used by CoreCLR C# [ScriptComponent]/[SerializeField] and InspectorPanel).
+        virtual std::vector<ScriptTypeDesc>  listRegisteredTypes() const { return {}; }
         virtual std::vector<ScriptFieldDesc> getFields(ScriptId /*id*/) const { return {}; }
         virtual bool getFloatField(ScriptId /*id*/, const std::string& /*field*/, float& /*out*/) const { return false; }
         virtual bool setFloatField(ScriptId /*id*/, const std::string& /*field*/, float /*value*/) { return false; }

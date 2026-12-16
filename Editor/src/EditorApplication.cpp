@@ -385,10 +385,10 @@ void EditorApplication::Run() {
                             for (const auto& name : availScripts) {
                                 const bool sel = (name == curScript);
                                 if (ImGui::Selectable(name.c_str(), sel)) {
-                                    MyCoreEngine::ScriptSettings ss;
-                                    ss.scriptDirectory = "Exported/Scripts";
+                                    const MyCoreEngine::ScriptSettings ss = makeEditorScriptSettings_();
                                     if (scripts_.SetBackend(name, ss)) {
                                         scripts_.SetScene(&scene, assets_.get());
+                                        scripts_.Rebuild(scene.registry);
                                         activeScriptBackend_ = name;
                                         saveEngineV2Settings_();
                                         engineV2Status_ = "Switched scripting backend to " + name;
@@ -568,6 +568,9 @@ void EditorApplication::Run() {
                 if (!aba.createCSharpScript.empty()) {
                     createCSharpBehaviour_(aba.createCSharpScript, true);
                 }
+                if (!aba.attachScript.empty() && !playing_) {
+                    attachScriptToEntity_(scene, selected_, aba.attachScript);
+                }
                 // hand the INSPECTOR to the asset view; the entity selection
                 // itself survives — "Assign to Selected Entity" depends on it
                 if (aba.assetClicked) inspectorShowsAsset_ = true;
@@ -684,6 +687,33 @@ void EditorApplication::Run() {
             // remove / shadow toggle): stale shadows stay baked otherwise
             forceAllCSMUpdate_();
         }
+        }
+
+        // If a script was just dropped onto a Hierarchy row or Inspector (or
+        // edited to a .cs / .lua / .wasm file), automatically switch to the
+        // matching scripting runtime and compile/reflect it immediately.
+        if (!playing_ && selected_ != entt::null && scene.registry.valid(selected_)) {
+            if (const auto* sc = scene.registry.try_get<MyCoreEngine::ScriptComponent>(selected_)) {
+                if (selected_ != lastSyncedScriptEntity_ || sc->path != lastSyncedScriptPath_) {
+                    lastSyncedScriptEntity_ = selected_;
+                    lastSyncedScriptPath_ = sc->path;
+                    if (!sc->path.empty()) {
+                        const bool switched = ensureScriptBackendForPath_(scene, sc->path);
+                        bool loadedMatch = false;
+                        for (const auto& st : scripts_.Statuses()) {
+                            if (st.entity == selected_ && st.path == sc->path) {
+                                loadedMatch = true;
+                                break;
+                            }
+                        }
+                        if (switched || !loadedMatch) {
+                            scripts_.Rebuild(scene.registry);
+                        }
+                    }
+                }
+            } else if (selected_ == lastSyncedScriptEntity_) {
+                lastSyncedScriptPath_.clear();
+            }
         }
 
         // commit any edit whose widget stopped being submitted this frame
@@ -908,11 +938,26 @@ void EditorApplication::Run() {
     // viewports), which would leave a dangling pointer. startPlay_ binds
     // whatever map is current instead.
     {
-        MyCoreEngine::ScriptSettings ss;
-        ss.scriptDirectory = "Exported/Scripts";
+        const MyCoreEngine::ScriptSettings ss = makeEditorScriptSettings_();
+        if (activeScriptBackend_.empty()) {
+            bool sceneHasLua = false;
+            for (auto [e, sc] : scene.registry.view<MyCoreEngine::ScriptComponent>().each()) {
+                std::string ext = std::filesystem::path(sc.path).extension().string();
+                for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (ext == ".lua") { sceneHasLua = true; break; }
+            }
+            std::error_code ec;
+            if (!sceneHasLua &&
+                MyCoreEngine::ScriptBackendRegistry::IsRegistered("CSharp") &&
+                !ss.defaultAssemblyPath.empty() &&
+                std::filesystem::exists(ss.defaultAssemblyPath, ec)) {
+                activeScriptBackend_ = "CSharp";
+            }
+        }
         MyCoreEngine::InstallScripting(*this, scene, scripts_, &physics_, nullptr,
                                        activeScriptBackend_, ss);
         scripts_.SetScene(&scene, assets_.get());
+        scripts_.Rebuild(scene.registry);
 
         // In-game UI on the GAME renderer only. The Scene view is the authoring
         // camera, so game UI would just be in the way there; the Game view is
@@ -3047,6 +3092,82 @@ void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
     tryBackend("Null");
 }
 
+MyCoreEngine::ScriptSettings EditorApplication::makeEditorScriptSettings_() const
+{
+    MyCoreEngine::ScriptSettings ss;
+    ss.scriptDirectory = "Exported/Scripts";
+#ifdef CSE_BUILD_SOURCE_DIR
+    const std::filesystem::path projDir =
+        std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts";
+#else
+    const std::filesystem::path projDir = std::filesystem::path("Scripting") / "CatSplat.SampleScripts";
+#endif
+    const std::filesystem::path releaseDll = projDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+    const std::filesystem::path debugDll   = projDir / "bin" / "Debug"   / "net10.0" / "CatSplat.SampleScripts.dll";
+    std::error_code ec;
+    if (std::filesystem::exists(releaseDll, ec)) {
+        ss.defaultAssemblyPath = releaseDll.string();
+    } else if (std::filesystem::exists(debugDll, ec)) {
+        ss.defaultAssemblyPath = debugDll.string();
+    } else {
+        // Point at the Release output path even before first build so once
+        // "Rebuild C# Scripts" finishes, hot-reload picks it up immediately.
+        ss.defaultAssemblyPath = releaseDll.string();
+    }
+    return ss;
+}
+
+bool EditorApplication::ensureScriptBackendForPath_(MyCoreEngine::Scene& scene,
+                                                    const std::string& scriptPath)
+{
+    if (scriptPath.empty()) return false;
+    std::string ext = std::filesystem::path(scriptPath).extension().string();
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    std::string wanted;
+    if (ext == ".cs" || ext == ".csscript") {
+        wanted = "CSharp";
+    } else if (ext == ".lua") {
+        wanted = "Lua";
+    } else if (ext == ".wasm" || ext == ".wat") {
+        wanted = "Wasm";
+    } else {
+        return false;
+    }
+
+    if (scripts_.BackendName() == wanted) return false;
+    if (!MyCoreEngine::ScriptBackendRegistry::IsRegistered(wanted)) return false;
+
+    const MyCoreEngine::ScriptSettings ss = makeEditorScriptSettings_();
+    if (!scripts_.SetBackend(wanted, ss)) return false;
+    scripts_.SetScene(&scene, assets_.get());
+    activeScriptBackend_ = wanted;
+    saveEngineV2Settings_();
+    engineV2Status_ = "Auto-switched scripting backend to " + wanted + " for " + scriptPath;
+    CSE_LOG_INFO("Editor", engineV2Status_);
+    return true;
+}
+
+void EditorApplication::attachScriptToEntity_(MyCoreEngine::Scene& scene,
+                                              entt::entity target,
+                                              const std::string& scriptPath)
+{
+    if (scriptPath.empty() || target == entt::null || !scene.registry.valid(target)) return;
+    ensureScriptBackendForPath_(scene, scriptPath);
+    undo_.record(scene.registry, target, "Attach script " + scriptPath, [&] {
+        auto& s = scene.registry.get_or_emplace<MyCoreEngine::ScriptComponent>(target);
+        s.path = scriptPath;
+        s.enabled = true;
+        if (!scene.registry.any_of<Transform>(target)) scene.registry.emplace<Transform>(target);
+    });
+    selected_ = target;
+    inspectorShowsAsset_ = false;
+    lastSyncedScriptEntity_ = target;
+    lastSyncedScriptPath_ = scriptPath;
+    scripts_.Rebuild(scene.registry);
+    if (playing_) scripts_.Start(scene.registry);
+}
+
 void EditorApplication::startCSharpBuild_()
 {
     if (csBuildRunning_.load()) return;
@@ -3109,12 +3230,13 @@ void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
     }
 
     if (rc == 0) {
-        engineV2Status_ = "C# scripts built cleanly (0 errors).";
-        CSE_LOG_INFO("Editor", engineV2Status_);
         if (scripts_.BackendName() == "CSharp") {
             scripts_.Rebuild(scene.registry);
             if (playing_) scripts_.Start(scene.registry);
         }
+        const size_t nTypes = scripts_.AvailableScriptTypes().size();
+        engineV2Status_ = "C# scripts built cleanly (0 errors, " + std::to_string(nTypes) + " script type(s) reflected).";
+        CSE_LOG_INFO("Editor", engineV2Status_);
     } else {
         engineV2Status_ = "C# build failed (exit " + std::to_string(rc) + ") — see Console.";
         CSE_LOG_ERROR("Editor", engineV2Status_ + "\n" + out);

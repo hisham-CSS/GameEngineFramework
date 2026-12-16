@@ -93,6 +93,20 @@ namespace {
                ext == ".mat";
     }
 
+    bool isAttachableScriptExt(const std::string& ext) {
+        return ext == ".cs" || ext == ".csscript" || ext == ".lua" || ext == ".wasm" || ext == ".wat";
+    }
+
+    // Normalizes a browsed script path into the value stored on ScriptComponent::path:
+    //  - .cs files -> clean filename ("NewBehaviour.cs"), resolved via CoreCLR defaultAssemblyPath
+    //  - Exported/Scripts/foo.lua -> "foo.lua" (relative to scriptDirectory)
+    std::string scriptComponentPathFor(const std::string& relPath, const std::string& fileName, const std::string& ext) {
+        if (ext == ".cs") return fileName;
+        const std::string prefix = "Exported/Scripts/";
+        if (relPath.rfind(prefix, 0) == 0) return relPath.substr(prefix.size());
+        return relPath;
+    }
+
     std::string formatSize(uintmax_t bytes) {
         char buf[32];
         if (bytes < 1024) {
@@ -321,6 +335,13 @@ void AssetBrowserPanel::drawEntryContextMenu_(const FileEntry& entry,
         return;
     }
 
+    if (isAttachableScriptExt(entry.extLower)) {
+        const bool canAttach = reg.valid(selected);
+        if (ImGui::MenuItem("Attach to Selected Entity", nullptr, false, canAttach)) {
+            actions.attachScript = scriptComponentPathFor(entry.relPath, entry.name, entry.extLower);
+        }
+        ImGui::Separator();
+    }
     if (entry.extLower == ".csscript") {
         const auto csSrc = editor::ResolveScriptSourcePath(entry.fullPath, sourceRoot_);
         if (csSrc != entry.fullPath && ImGui::MenuItem("Open C# Source (.cs) in Editor")) {
@@ -411,6 +432,13 @@ void AssetBrowserPanel::drawContentsList_(const std::vector<FileEntry>& entries,
                 ImGui::SetDragDropPayload(kAssetPayload, payload, sizeof(payload));
                 ImGui::Text("Spawn %s", e.name.c_str());
                 ImGui::EndDragDropSource();
+            } else if (!e.isDir && isAttachableScriptExt(e.extLower) && ImGui::BeginDragDropSource()) {
+                const std::string sp = scriptComponentPathFor(e.relPath, e.name, e.extLower);
+                char payload[260] = {};
+                std::snprintf(payload, sizeof(payload), "%s", sp.c_str());
+                ImGui::SetDragDropPayload(kScriptPayload, payload, sizeof(payload));
+                ImGui::Text("Attach Script: %s", e.name.c_str());
+                ImGui::EndDragDropSource();
             }
 
             drawEntryContextMenu_(e, reg, selected, playing, actions);
@@ -474,6 +502,13 @@ void AssetBrowserPanel::drawContentsIcons_(const std::vector<FileEntry>& entries
             std::snprintf(payload, sizeof(payload), "%s", e.relPath.c_str());
             ImGui::SetDragDropPayload(kAssetPayload, payload, sizeof(payload));
             ImGui::Text("Spawn %s", e.name.c_str());
+            ImGui::EndDragDropSource();
+        } else if (!e.isDir && isAttachableScriptExt(e.extLower) && ImGui::BeginDragDropSource()) {
+            const std::string sp = scriptComponentPathFor(e.relPath, e.name, e.extLower);
+            char payload[260] = {};
+            std::snprintf(payload, sizeof(payload), "%s", sp.c_str());
+            ImGui::SetDragDropPayload(kScriptPayload, payload, sizeof(payload));
+            ImGui::Text("Attach Script: %s", e.name.c_str());
             ImGui::EndDragDropSource();
         }
         drawEntryContextMenu_(e, reg, selected, playing, actions);

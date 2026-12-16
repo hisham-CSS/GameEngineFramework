@@ -1,5 +1,6 @@
 #pragma once
 #include "InspectorPanel.h"
+#include "AssetBrowserPanel.h"
 #include "../OsShell.h"
 #include "../UndoHistory.h"
 #include "imgui.h"
@@ -588,16 +589,56 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 if (ImGui::InputText("File", buf, sizeof(buf))) {
                     sc->path = buf;
                 }
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kScriptPayload)) {
+                        const std::string dropped(static_cast<const char*>(pl->Data));
+                        undo.record(reg, selected, "Assign script", [&] {
+                            reg.get<MyCoreEngine::ScriptComponent>(selected).path = dropped;
+                        });
+                        if (scripts) scripts->Rebuild(reg);
+                    }
+                    ImGui::EndDragDropTarget();
+                }
                 trackItem("Change script file");
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Path relative to the project's Scripts folder,\n"
-                                      "e.g. spinner.lua or SpinnerBehaviour.csscript");
+                    ImGui::SetTooltip("Drop any .cs / .lua script here, or pick a C# Behaviour below.\n"
+                                      "Examples: NewBehaviour.cs, SpinnerBehaviour, spinner.lua");
+                }
+
+                // Reflected C# [ScriptComponent] picker right inside the Script component
+                if (scripts) {
+                    const auto csTypes = scripts->AvailableScriptTypes();
+                    if (!csTypes.empty()) {
+                        if (ImGui::BeginCombo("C# Behaviour", sc->path.empty() ? "(select...)" : sc->path.c_str())) {
+                            for (const auto& td : csTypes) {
+                                const bool sel = (sc->path == td.fullName || sc->path == td.shortName ||
+                                                  sc->path == td.shortName + ".cs");
+                                const std::string itemLabel = td.displayName + " (" + td.shortName + ")";
+                                if (ImGui::Selectable(itemLabel.c_str(), sel)) {
+                                    undo.record(reg, selected, "Select C# behaviour", [&] {
+                                        reg.get<MyCoreEngine::ScriptComponent>(selected).path = td.fullName;
+                                    });
+                                    scripts->Rebuild(reg);
+                                }
+                                if (sel) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
                 }
                 if (!sc->path.empty()) {
                     auto resolveScript = [&]() {
                         std::filesystem::path scriptFull = std::filesystem::path("Exported/Scripts") / sc->path;
                         std::error_code ec;
                         if (!std::filesystem::exists(scriptFull, ec)) {
+#ifdef CSE_BUILD_SOURCE_DIR
+                            const std::filesystem::path srcCs =
+                                std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" /
+                                (std::filesystem::path(sc->path).extension() == ".cs"
+                                     ? std::filesystem::path(sc->path).filename()
+                                     : std::filesystem::path(sc->path.substr(sc->path.find_last_of('.') + 1) + ".cs"));
+                            if (std::filesystem::exists(srcCs, ec)) return srcCs;
+#endif
                             scriptFull = std::filesystem::path(sc->path);
                         }
 #ifdef CSE_BUILD_SOURCE_DIR
@@ -612,6 +653,12 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Show in Explorer")) {
                         editor::RevealInFileExplorer(resolveScript());
+                    }
+                    if (scripts) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Reload")) {
+                            scripts->Rebuild(reg);
+                        }
                     }
                 }
 
@@ -1351,8 +1398,50 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                     }
                 }
             }
+            // Reflected C# [ScriptComponent] behaviours (discovered via Roslyn
+            // source-generated [ModuleInitializer] metadata — zero reflection!)
+            if (scripts) {
+                const auto csTypes = scripts->AvailableScriptTypes();
+                if (!csTypes.empty()) {
+                    ++missing;
+                    ImGui::Separator();
+                    if (ImGui::BeginMenu("C# Scripts")) {
+                        for (const auto& td : csTypes) {
+                            const std::string itemLabel = td.displayName + " (" + td.shortName + ")";
+                            if (ImGui::MenuItem(itemLabel.c_str())) {
+                                undo.record(reg, selected, "Add C# script " + td.shortName, [&] {
+                                    auto& s = reg.get_or_emplace<MyCoreEngine::ScriptComponent>(selected);
+                                    s.path = td.fullName;
+                                    s.enabled = true;
+                                    if (!reg.any_of<Transform>(selected)) reg.emplace<Transform>(selected);
+                                });
+                                scripts->Rebuild(reg);
+                            }
+                        }
+                        ImGui::EndMenu();
+                    }
+                }
+            }
             if (missing == 0) ImGui::TextDisabled("(all components added)");
             ImGui::EndPopup();
+        }
+
+        // Unity-style Inspector drop target: drag any .cs / .csscript / .lua
+        // from the Assets/Project View onto the Inspector to attach it as a component!
+        const ImVec2 dropAvail = ImGui::GetContentRegionAvail();
+        ImGui::Dummy(ImVec2(std::max(1.f, dropAvail.x), std::max(48.f, dropAvail.y)));
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kScriptPayload)) {
+                const std::string dropped(static_cast<const char*>(pl->Data));
+                undo.record(reg, selected, "Attach script " + dropped, [&] {
+                    auto& s = reg.get_or_emplace<MyCoreEngine::ScriptComponent>(selected);
+                    s.path = dropped;
+                    s.enabled = true;
+                    if (!reg.any_of<Transform>(selected)) reg.emplace<Transform>(selected);
+                });
+                if (scripts) scripts->Rebuild(reg);
+            }
+            ImGui::EndDragDropTarget();
         }
     }
     ImGui::End();

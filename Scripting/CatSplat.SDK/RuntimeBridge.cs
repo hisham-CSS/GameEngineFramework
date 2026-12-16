@@ -26,15 +26,56 @@ public static unsafe class RuntimeBridge
         public Action<EntityBehaviour, bool>? SetBool;
     }
 
+    private sealed class BehaviourMeta
+    {
+        public string FullName = "";
+        public string ShortName = "";
+        public string DisplayName = "";
+    }
+
     private sealed class InstanceRecord
     {
         public string TypeName = "";
         public EntityBehaviour Behaviour = null!;
     }
 
+    private sealed class ScriptAssemblyLoadContext : AssemblyLoadContext
+    {
+        private readonly string _baseDir;
+
+        public ScriptAssemblyLoadContext(string baseDir) : base(isCollectible: true)
+        {
+            _baseDir = baseDir;
+        }
+
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2026",
+            Justification = "Dynamic script assembly loading is only invoked by the CoreCLR host; NativeAOT/WASM link scripts statically.")]
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            // Share CatSplat.SDK with the host ALC so EntityBehaviour, RuntimeBridge,
+            // and attributes keep identical type identity across hot-reloads.
+            if (string.Equals(assemblyName.Name, typeof(RuntimeBridge).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase))
+                return typeof(RuntimeBridge).Assembly;
+            if (!string.IsNullOrEmpty(assemblyName.Name) && !string.IsNullOrEmpty(_baseDir))
+            {
+                string candidate = Path.Combine(_baseDir, assemblyName.Name + ".dll");
+                if (File.Exists(candidate))
+                {
+                    using var ms = new MemoryStream(File.ReadAllBytes(candidate));
+                    return LoadFromStream(ms);
+                }
+            }
+            return null;
+        }
+    }
+
     private static CseScriptHostVTable* _vtablePtr;
     private static World? _world;
+    private static readonly ConcurrentDictionary<string, AssemblyLoadContext> _loadedContexts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<EntityBehaviour>> _factories = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, BehaviourMeta> _behaviourMeta = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, FieldAccessor>> _fields = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<ulong, InstanceRecord> _instances = new();
     private static ulong _nextId = 1;
@@ -42,6 +83,16 @@ public static unsafe class RuntimeBridge
     public static void RegisterFactory(string name, Func<EntityBehaviour> factory)
     {
         _factories[name] = factory;
+    }
+
+    public static void RegisterBehaviourInfo(string fullName, string shortName, string displayName)
+    {
+        _behaviourMeta[fullName] = new BehaviourMeta
+        {
+            FullName = fullName,
+            ShortName = shortName,
+            DisplayName = string.IsNullOrEmpty(displayName) ? shortName : displayName
+        };
     }
 
     public static void RegisterFloatField(string typeName, string fieldName, string displayName,
@@ -111,10 +162,36 @@ public static unsafe class RuntimeBridge
         try
         {
             string fullPath = Path.GetFullPath(path);
-            AssemblyLoadContext alc = AssemblyLoadContext.GetLoadContext(typeof(RuntimeBridge).Assembly)
-                                      ?? AssemblyLoadContext.Default;
-            Assembly asm = alc.LoadFromAssemblyPath(fullPath);
+            string baseDir = Path.GetDirectoryName(fullPath) ?? "";
+
+            // Load from an in-memory byte copy into a collectible ALC so Windows
+            // never locks the DLL file on disk during background `dotnet build`
+            // and hot-reloading newly compiled scripts works live in-editor.
+            byte[] dllBytes = File.ReadAllBytes(fullPath);
+            string pdbPath = Path.ChangeExtension(fullPath, ".pdb");
+            byte[]? pdbBytes = File.Exists(pdbPath) ? File.ReadAllBytes(pdbPath) : null;
+
+            var alc = new ScriptAssemblyLoadContext(baseDir);
+            Assembly asm;
+            using (var dllStream = new MemoryStream(dllBytes))
+            {
+                if (pdbBytes != null)
+                {
+                    using var pdbStream = new MemoryStream(pdbBytes);
+                    asm = alc.LoadFromStream(dllStream, pdbStream);
+                }
+                else
+                {
+                    asm = alc.LoadFromStream(dllStream);
+                }
+            }
             RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
+
+            if (_loadedContexts.TryGetValue(fullPath, out var oldAlc))
+            {
+                try { oldAlc.Unload(); } catch { /* best-effort GC unload */ }
+            }
+            _loadedContexts[fullPath] = alc;
             return 1;
         }
         catch (Exception ex)
@@ -126,6 +203,31 @@ public static unsafe class RuntimeBridge
 
     [UnmanagedCallersOnly]
     public static int NativeGetFactoryCount() => _factories.Count;
+
+    [UnmanagedCallersOnly]
+    public static int NativeGetRegisteredTypesJson(byte* outUtf8, int capacity)
+    {
+        if (outUtf8 == null || capacity <= 2) return 0;
+        var sb = new StringBuilder();
+        sb.Append('[');
+        bool first = true;
+        foreach (var kv in _behaviourMeta.OrderBy(k => k.Value.DisplayName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!first) sb.Append(',');
+            first = false;
+            var m = kv.Value;
+            sb.Append("{\"type\":\"").Append(m.FullName)
+              .Append("\",\"shortName\":\"").Append(m.ShortName)
+              .Append("\",\"displayName\":\"").Append(m.DisplayName.Replace("\"", "\\\""))
+              .Append("\"}");
+        }
+        sb.Append(']');
+        byte[] utf8 = Encoding.UTF8.GetBytes(sb.ToString());
+        int n = Math.Min(utf8.Length, capacity - 1);
+        Marshal.Copy(utf8, 0, (nint)outUtf8, n);
+        outUtf8[n] = 0;
+        return n;
+    }
 
     [UnmanagedCallersOnly]
     public static ulong NativeCreateInstance(byte* typeNameUtf8, ulong entityId)

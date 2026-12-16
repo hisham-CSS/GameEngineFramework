@@ -27,6 +27,7 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
     {
         public string FullTypeName = "";
         public string ShortName = "";
+        public string DisplayName = "";
         public List<FieldInfo> Fields = new();
     }
 
@@ -62,8 +63,20 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
         var info = new BehaviourInfo
         {
             FullTypeName = sym.ToDisplayString(),
-            ShortName = sym.Name
+            ShortName = sym.Name,
+            DisplayName = sym.Name
         };
+
+        var scAttr = sym.GetAttributes().FirstOrDefault(a =>
+            a.AttributeClass?.ToDisplayString() == "CatSplat.SDK.ScriptComponentAttribute");
+        if (scAttr != null)
+        {
+            foreach (var named in scAttr.NamedArguments)
+            {
+                if (named.Key == "DisplayName" && named.Value.Value is string dn && !string.IsNullOrEmpty(dn))
+                    info.DisplayName = dn;
+            }
+        }
 
         foreach (var member in sym.GetMembers().OfType<IFieldSymbol>())
         {
@@ -116,6 +129,7 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
         {
             sb.AppendLine($"        RuntimeBridge.RegisterFactory(\"{b.ShortName}\", static () => new global::{b.FullTypeName}());");
             sb.AppendLine($"        RuntimeBridge.RegisterFactory(\"{b.FullTypeName}\", static () => new global::{b.FullTypeName}());");
+            sb.AppendLine($"        RuntimeBridge.RegisterBehaviourInfo(\"{b.FullTypeName}\", \"{b.ShortName}\", \"{Escape(b.DisplayName)}\");");
 
             foreach (var f in b.Fields)
             {

@@ -46,7 +46,10 @@ namespace MyCoreEngine {
                            const ScriptCollision& hit, ScriptError& err) override;
 
         bool supportsHotReload() const override { return true; }
+        bool acceptsUnresolvedPath() const override { return true; }
+        void onReload() override;
 
+        std::vector<ScriptTypeDesc>  listRegisteredTypes() const override;
         std::vector<ScriptFieldDesc> getFields(ScriptId id) const override;
         bool getFloatField(ScriptId id, const std::string& field, float& out) const override;
         bool setFloatField(ScriptId id, const std::string& field, float value) override;

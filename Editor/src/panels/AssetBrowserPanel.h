@@ -17,6 +17,7 @@ struct AssetBrowserActions {
     std::string setStartup;          // non-empty: make this the player startup scene
     std::string spawnModel;          // non-empty: spawn this model in front of the camera
     std::string assignModel;         // non-empty: assign this model to the selected entity
+    std::string attachScript;        // non-empty: attach this .cs/.csscript/.lua script to selected entity
     std::string createCSharpScript;  // non-empty: class name to generate in Scripting/
     bool assetClicked = false;       // an asset row was selected this frame
     bool validateRequested = false;  // toolbar "Validate" pressed
@@ -35,7 +36,8 @@ public:
                              int loadingCount, bool validating,
                              bool* pOpen = nullptr);
 
-    static constexpr const char* kAssetPayload = "CSE_ASSET_MODEL"; // char[260] path
+    static constexpr const char* kAssetPayload  = "CSE_ASSET_MODEL";  // char[260] path
+    static constexpr const char* kScriptPayload = "CSE_ASSET_SCRIPT"; // char[260] path or C# filename
 
     // Single-clicked asset (relPath; empty = none) — the editor shows its
     // Inspector asset view for it. Cleared when an ENTITY gets selected.

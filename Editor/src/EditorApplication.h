@@ -112,6 +112,9 @@ private:
     void saveMasterVolume_();
     void saveEngineV2Settings_();
     void initRhiProbe_(const std::string& preferredBackend);
+    MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
+    bool ensureScriptBackendForPath_(MyCoreEngine::Scene& scene, const std::string& scriptPath);
+    void attachScriptToEntity_(MyCoreEngine::Scene& scene, entt::entity target, const std::string& scriptPath);
     void startCSharpBuild_();
     void pollCSharpBuild_(MyCoreEngine::Scene& scene);
     void createCSharpBehaviour_(const std::string& className, bool openAfterCreate = true);
@@ -531,4 +534,6 @@ private:
     std::string       csBuildOutput_;
     char              newCSharpNameBuf_[64] = "NewBehaviour";
     std::filesystem::path lastCreatedCSharpFile_;
+    entt::entity      lastSyncedScriptEntity_ = entt::null;
+    std::string       lastSyncedScriptPath_;
 };
