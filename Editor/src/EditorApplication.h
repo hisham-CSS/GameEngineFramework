@@ -31,6 +31,7 @@ public:
     ~EditorApplication() {
         cancelValidate_();
         cancelBuild_();
+        vkRtRenderer_.Shutdown();
         if (rhiProbe_) rhiProbe_->Shutdown();
     }
 
@@ -506,6 +507,12 @@ private:
     // Engine v2 runtime controls (ADR-024): live RHI capability probe (shown in
     // Profiler & Settings -> Engine v2) and persisted scripting / RHI preferences.
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
+    MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
+    bool                                       vulkanRtViewport_ = false;
+    unsigned int                               rtDisplayTex_ = 0;
+    uint32_t                                   rtDisplayW_ = 0;
+    uint32_t                                   rtDisplayH_ = 0;
+    std::vector<uint8_t>                       rtPixels_;
     std::string activeScriptBackend_;
     std::string activeRenderBackend_ = "Vulkan";
     bool        enableRayTracing_ = true;

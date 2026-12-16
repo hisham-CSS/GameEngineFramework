@@ -1272,24 +1272,107 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
                            paused() ? " (paused)" : "");
     }
 
+    // Live Vulkan 1.3 Hardware Ray Tracing viewport toggle (ADR-024 Phase 3.2)
+    ImGui::SameLine(0.f, 24.f);
+    const bool vkRegistered = ShaderCompiler::IsAvailable() &&
+        [&]() {
+            const auto b = RegisteredRHIBackends();
+            return std::find(b.begin(), b.end(), "Vulkan") != b.end();
+        }();
+    ImGui::BeginDisabled(!vkRegistered);
+    if (ImGui::Checkbox("Vulkan RT", &vulkanRtViewport_)) {
+        if (vulkanRtViewport_) {
+            if (!rhiProbe_ || !rhiProbe_->IsInitialized() ||
+                rhiProbe_->API() != GraphicsAPI::Vulkan) {
+                initRhiProbe_("Vulkan");
+                vulkanRtViewport_ = true; // initRhiProbe_ resets the flag
+            }
+            if (!rhiProbe_ || !rhiProbe_->IsInitialized() ||
+                !rhiProbe_->Capabilities().supportsRayQuery ||
+                !vkRtRenderer_.Initialize(rhiProbe_.get(), "Exported/Shaders/rt_scene_v2.slang")) {
+                vulkanRtViewport_ = false;
+                engineV2Status_ = "Vulkan RT init failed: " + vkRtRenderer_.LastError();
+                CSE_LOG_ERROR("Editor", engineV2Status_);
+            }
+        }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(vkRegistered
+            ? "Toggle live Vulkan 1.3 Hardware Ray-Traced Scene Viewport (RayQuery shadows + floor reflections)."
+            : "Requires Slang shader compiler and Vulkan 1.3 RayQuery-capable GPU.");
+    }
+    if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.f),
+                           "%.2f ms (%u inst)",
+                           vkRtRenderer_.LastGpuMs(),
+                           vkRtRenderer_.LastInstanceCount());
+    }
+
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     if (avail.x >= 8.f && avail.y >= 8.f) {
         sceneTarget_.Resize((int)avail.x, (int)avail.y); // takes effect next frame
     }
     const ImVec2 imagePos = ImGui::GetCursorScreenPos();
     const ImVec2 imageSize(avail.x > 1.f ? avail.x : 1.f, avail.y > 1.f ? avail.y : 1.f);
+
+    bool drewVulkanRt = false;
+    if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized() &&
+        imageSize.x >= 16.f && imageSize.y >= 16.f) {
+        const uint32_t rtW = std::min<uint32_t>(960u, static_cast<uint32_t>(imageSize.x));
+        const uint32_t rtH = std::min<uint32_t>(540u, static_cast<uint32_t>(imageSize.y));
+        RTCameraParams rtCam;
+        const Camera& camRef = camera();
+        rtCam.position = camRef.Position;
+        rtCam.forward  = camRef.Front;
+        rtCam.right    = camRef.Right;
+        rtCam.up       = camRef.Up;
+        rtCam.fovDeg   = camRef.Zoom;
+        rtCam.enableReflections = enableRayTracing_;
+
+        if (vkRtRenderer_.RenderScene(scene, rtCam, rtW, rtH, (float)glfwGetTime(), rtPixels_) &&
+            rtPixels_.size() == static_cast<size_t>(rtW) * rtH * 4u) {
+            if (rtDisplayTex_ == 0) {
+                glGenTextures(1, &rtDisplayTex_);
+                glBindTexture(GL_TEXTURE_2D, rtDisplayTex_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            } else {
+                glBindTexture(GL_TEXTURE_2D, rtDisplayTex_);
+            }
+            if (rtDisplayW_ != rtW || rtDisplayH_ != rtH) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)rtW, (GLsizei)rtH, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, rtPixels_.data());
+                rtDisplayW_ = rtW;
+                rtDisplayH_ = rtH;
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)rtW, (GLsizei)rtH,
+                                GL_RGBA, GL_UNSIGNED_BYTE, rtPixels_.data());
+            }
+            glBindTexture(GL_TEXTURE_2D, 0);
+            ImGui::Image((ImTextureID)(intptr_t)rtDisplayTex_,
+                         imageSize, ImVec2(0, 0), ImVec2(1, 1));
+            drewVulkanRt = true;
+        }
+    }
+
     // Deliberately a NON-interactive item: an InvisibleButton here becomes
     // ImGui's active item on click, and ImGuizmo refuses to start a drag
     // while any item is active (gizmo hover works, dragging never engages).
     // Window-body drags are already prevented globally by
     // io.ConfigWindowsMoveFromTitleBarOnly.
-    if (sceneTarget_.colorTexture()) {
-        // GL textures are bottom-up: flip V
-        ImGui::Image((ImTextureID)(intptr_t)sceneTarget_.colorTexture(),
-            imageSize, ImVec2(0, 1), ImVec2(1, 0));
-    }
-    else {
-        ImGui::Dummy(imageSize);
+    if (!drewVulkanRt) {
+        if (sceneTarget_.colorTexture()) {
+            // GL textures are bottom-up: flip V
+            ImGui::Image((ImTextureID)(intptr_t)sceneTarget_.colorTexture(),
+                imageSize, ImVec2(0, 1), ImVec2(1, 0));
+        }
+        else {
+            ImGui::Dummy(imageSize);
+        }
     }
     viewportHovered_ = ImGui::IsItemHovered();
     const bool viewportClicked = viewportHovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
@@ -2895,6 +2978,8 @@ void EditorApplication::saveEngineV2Settings_()
 
 void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
 {
+    vkRtRenderer_.Shutdown();
+    vulkanRtViewport_ = false;
     if (rhiProbe_) {
         rhiProbe_->Shutdown();
         rhiProbe_.reset();
