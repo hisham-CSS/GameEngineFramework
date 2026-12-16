@@ -30,7 +30,7 @@ public:
 
     bool Draw(entt::registry& reg, entt::entity selected, UndoHistory& undo,
               MyCoreEngine::AssetManager* assets = nullptr,
-              const MyCoreEngine::ScriptWorld* scripts = nullptr,
+              MyCoreEngine::ScriptWorld* scripts = nullptr,
               MyCoreEngine::AudioWorld* audio = nullptr,
               bool* pOpen = nullptr);
 

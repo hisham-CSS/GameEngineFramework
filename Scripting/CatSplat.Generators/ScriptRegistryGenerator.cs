@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -8,16 +9,25 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace CatSplat.Generators;
 
 // Compile-time Roslyn Incremental Source Generator for CatSplat.SDK.
-// Emits zero-reflection EntityBehaviour factories (NativeAOT / NetWasm safe)
-// and static Inspector field metadata JSON for every [SerializeField].
+// Emits zero-reflection EntityBehaviour factories and compiled [SerializeField]
+// getters/setters (NativeAOT / NetWasm safe) plus Inspector metadata JSON.
 [Generator]
 public sealed class ScriptRegistryGenerator : IIncrementalGenerator
 {
+    private sealed class FieldInfo
+    {
+        public string Name = "";
+        public string DisplayName = "";
+        public string TypeName = "";
+        public float Min = 0f;
+        public float Max = 0f;
+    }
+
     private sealed class BehaviourInfo
     {
         public string FullTypeName = "";
         public string ShortName = "";
-        public List<(string Name, string TypeName)> Fields = new();
+        public List<FieldInfo> Fields = new();
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -57,15 +67,34 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
 
         foreach (var member in sym.GetMembers().OfType<IFieldSymbol>())
         {
-            bool hasSerialize = member.GetAttributes().Any(a =>
+            if (member.IsStatic || member.IsReadOnly || member.DeclaredAccessibility != Accessibility.Public)
+                continue;
+            var attr = member.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ToDisplayString() == "CatSplat.SDK.SerializeFieldAttribute");
-            if (hasSerialize)
+            if (attr == null) continue;
+
+            var fi = new FieldInfo
             {
-                info.Fields.Add((member.Name, member.Type.ToDisplayString()));
+                Name = member.Name,
+                DisplayName = member.Name,
+                TypeName = member.Type.ToDisplayString()
+            };
+            foreach (var named in attr.NamedArguments)
+            {
+                if (named.Key == "DisplayName" && named.Value.Value is string dn && !string.IsNullOrEmpty(dn))
+                    fi.DisplayName = dn;
+                else if (named.Key == "Min" && named.Value.Value is float minV)
+                    fi.Min = minV;
+                else if (named.Key == "Max" && named.Value.Value is float maxV)
+                    fi.Max = maxV;
             }
+            info.Fields.Add(fi);
         }
         return info;
     }
+
+    private static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    private static string FmtFloat(float v) => v.ToString("R", CultureInfo.InvariantCulture) + "f";
 
     private static void EmitRegistry(SourceProductionContext spc, ImmutableArray<BehaviourInfo> behaviours)
     {
@@ -87,6 +116,21 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
         {
             sb.AppendLine($"        RuntimeBridge.RegisterFactory(\"{b.ShortName}\", static () => new global::{b.FullTypeName}());");
             sb.AppendLine($"        RuntimeBridge.RegisterFactory(\"{b.FullTypeName}\", static () => new global::{b.FullTypeName}());");
+
+            foreach (var f in b.Fields)
+            {
+                string dn = Escape(f.DisplayName);
+                if (f.TypeName == "float")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterFloatField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", {FmtFloat(f.Min)}, {FmtFloat(f.Max)}, static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterFloatField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", {FmtFloat(f.Min)}, {FmtFloat(f.Max)}, static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
+                else if (f.TypeName == "bool")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterBoolField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterBoolField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
+            }
         }
         sb.AppendLine("    }");
         sb.AppendLine();
@@ -100,6 +144,7 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
             {
                 if (f > 0) sb.Append(",");
                 sb.Append("{\\\"name\\\":\\\"").Append(b.Fields[f].Name)
+                  .Append("\\\",\\\"displayName\\\":\\\"").Append(Escape(b.Fields[f].DisplayName))
                   .Append("\\\",\\\"type\\\":\\\"").Append(b.Fields[f].TypeName).Append("\\\"}");
             }
             sb.Append("]}");

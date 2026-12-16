@@ -47,6 +47,12 @@ namespace MyCoreEngine {
 
         bool supportsHotReload() const override { return true; }
 
+        std::vector<ScriptFieldDesc> getFields(ScriptId id) const override;
+        bool getFloatField(ScriptId id, const std::string& field, float& out) const override;
+        bool setFloatField(ScriptId id, const std::string& field, float value) override;
+        bool getBoolField(ScriptId id, const std::string& field, bool& out) const override;
+        bool setBoolField(ScriptId id, const std::string& field, bool value) override;
+
         // Diagnostic helper for tests / editor status panels.
         int registeredFactoryCount() const;
 

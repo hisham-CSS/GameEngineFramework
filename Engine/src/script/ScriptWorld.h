@@ -108,6 +108,14 @@ namespace MyCoreEngine {
         size_t FailedCount() const;
         size_t InstanceCount() const;
 
+        // Live [SerializeField] inspection & editing for a loaded entity script
+        // (e.g. CoreCLR C# EntityBehaviour fields exposed in InspectorPanel).
+        std::vector<ScriptFieldDesc> GetEntityScriptFields(entt::entity e) const;
+        bool GetEntityScriptFloat(entt::entity e, const std::string& field, float& out) const;
+        bool SetEntityScriptFloat(entt::entity e, const std::string& field, float value);
+        bool GetEntityScriptBool(entt::entity e, const std::string& field, bool& out) const;
+        bool SetEntityScriptBool(entt::entity e, const std::string& field, bool value);
+
         // Cleared by Build/Rebuild. The editor drains this into its console.
         const std::vector<std::string>& DrainMessages() const { return messages_; }
         void ClearMessages() { messages_.clear(); }

@@ -6,6 +6,7 @@
 
 #include <hostfxr.h>
 #include <coreclr_delegates.h>
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -35,6 +36,11 @@ namespace MyCoreEngine {
         using NativeCallStartFn       = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId);
         using NativeCallUpdateFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float dt);
         using NativeCallFixedUpdateFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float fixedDt);
+        using NativeGetFieldsJsonFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, char* outUtf8, int capacity);
+        using NativeGetFloatFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float* outVal);
+        using NativeSetFloatFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float val);
+        using NativeGetBoolFieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, uint8_t* outVal);
+        using NativeSetBoolFieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, uint8_t val);
         using NativeDestroyInstanceFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId);
         using NativeDestroyAllFn      = void     (CORECLR_DELEGATE_CALLTYPE*)();
 
@@ -132,6 +138,11 @@ namespace MyCoreEngine {
             NativeCallStartFn       nativeCallStart       = nullptr;
             NativeCallUpdateFn      nativeCallUpdate      = nullptr;
             NativeCallFixedUpdateFn nativeCallFixedUpdate = nullptr;
+            NativeGetFieldsJsonFn   nativeGetFieldsJson   = nullptr;
+            NativeGetFloatFieldFn   nativeGetFloatField   = nullptr;
+            NativeSetFloatFieldFn   nativeSetFloatField   = nullptr;
+            NativeGetBoolFieldFn    nativeGetBoolField    = nullptr;
+            NativeSetBoolFieldFn    nativeSetBoolField    = nullptr;
             NativeDestroyInstanceFn nativeDestroyInstance = nullptr;
             NativeDestroyAllFn      nativeDestroyAll      = nullptr;
 
@@ -238,8 +249,13 @@ namespace MyCoreEngine {
                     resolve(L"NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
                     resolve(L"NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve(L"NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
-                    resolve(L"NativeCallFixedUpdate", reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
-                    resolve(L"NativeDestroyInstance", reinterpret_cast<void**>(&nativeDestroyInstance)) &&
+                    resolve(L"NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve(L"NativeGetInstanceFieldsJson",reinterpret_cast<void**>(&nativeGetFieldsJson)) &&
+                    resolve(L"NativeGetFloatField",        reinterpret_cast<void**>(&nativeGetFloatField)) &&
+                    resolve(L"NativeSetFloatField",        reinterpret_cast<void**>(&nativeSetFloatField)) &&
+                    resolve(L"NativeGetBoolField",         reinterpret_cast<void**>(&nativeGetBoolField)) &&
+                    resolve(L"NativeSetBoolField",         reinterpret_cast<void**>(&nativeSetBoolField)) &&
+                    resolve(L"NativeDestroyInstance",      reinterpret_cast<void**>(&nativeDestroyInstance)) &&
                     resolve(L"NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
 #else
                 const char* kBridgeType = "CatSplat.SDK.RuntimeBridge, CatSplat.SDK";
@@ -255,8 +271,13 @@ namespace MyCoreEngine {
                     resolve("NativeCreateInstance",  reinterpret_cast<void**>(&nativeCreateInstance)) &&
                     resolve("NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve("NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
-                    resolve("NativeCallFixedUpdate", reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
-                    resolve("NativeDestroyInstance", reinterpret_cast<void**>(&nativeDestroyInstance)) &&
+                    resolve("NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve("NativeGetInstanceFieldsJson",reinterpret_cast<void**>(&nativeGetFieldsJson)) &&
+                    resolve("NativeGetFloatField",        reinterpret_cast<void**>(&nativeGetFloatField)) &&
+                    resolve("NativeSetFloatField",        reinterpret_cast<void**>(&nativeSetFloatField)) &&
+                    resolve("NativeGetBoolField",         reinterpret_cast<void**>(&nativeGetBoolField)) &&
+                    resolve("NativeSetBoolField",         reinterpret_cast<void**>(&nativeSetBoolField)) &&
+                    resolve("NativeDestroyInstance",      reinterpret_cast<void**>(&nativeDestroyInstance)) &&
                     resolve("NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
 #endif
                 if (!ok) {
@@ -527,6 +548,64 @@ namespace MyCoreEngine {
         auto& ph = processHost();
         if (!ph.initialized || !ph.nativeGetFactoryCount) return 0;
         return ph.nativeGetFactoryCount();
+    }
+
+    std::vector<ScriptFieldDesc> CoreClrScriptBackend::getFields(ScriptId id) const {
+        std::vector<ScriptFieldDesc> out;
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) return out;
+        auto& ph = processHost();
+        if (!ph.initialized || !ph.nativeGetFieldsJson) return out;
+
+        std::vector<char> buf(16384, '\0');
+        const int n = ph.nativeGetFieldsJson(it->second, buf.data(), static_cast<int>(buf.size()));
+        if (n <= 2) return out;
+        try {
+            const auto arr = nlohmann::json::parse(buf.data(), buf.data() + n);
+            if (!arr.is_array()) return out;
+            for (const auto& item : arr) {
+                ScriptFieldDesc fd;
+                fd.name        = item.value("name", "");
+                fd.displayName = item.value("displayName", fd.name);
+                fd.type        = item.value("type", "float");
+                fd.minVal      = item.value("min", 0.0f);
+                fd.maxVal      = item.value("max", 0.0f);
+                if (!fd.name.empty()) out.push_back(std::move(fd));
+            }
+        } catch (...) {
+        }
+        return out;
+    }
+
+    bool CoreClrScriptBackend::getFloatField(ScriptId id, const std::string& field, float& out) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeGetFloatField) return false;
+        return ph.nativeGetFloatField(it->second, field.c_str(), &out) != 0;
+    }
+
+    bool CoreClrScriptBackend::setFloatField(ScriptId id, const std::string& field, float value) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeSetFloatField) return false;
+        return ph.nativeSetFloatField(it->second, field.c_str(), value) != 0;
+    }
+
+    bool CoreClrScriptBackend::getBoolField(ScriptId id, const std::string& field, bool& out) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeGetBoolField) return false;
+        uint8_t b = 0;
+        if (ph.nativeGetBoolField(it->second, field.c_str(), &b) == 0) return false;
+        out = (b != 0);
+        return true;
+    }
+
+    bool CoreClrScriptBackend::setBoolField(ScriptId id, const std::string& field, bool value) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeSetBoolField) return false;
+        return ph.nativeSetBoolField(it->second, field.c_str(), value ? 1 : 0) != 0;
     }
 
 } // namespace MyCoreEngine

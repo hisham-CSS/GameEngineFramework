@@ -665,4 +665,39 @@ namespace MyCoreEngine {
 
     size_t ScriptWorld::InstanceCount() const { return instances_.size(); }
 
+    std::vector<ScriptFieldDesc> ScriptWorld::GetEntityScriptFields(entt::entity e) const {
+        if (!backend_) return {};
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return {};
+        return backend_->getFields(it->second.id);
+    }
+
+    bool ScriptWorld::GetEntityScriptFloat(entt::entity e, const std::string& field, float& out) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getFloatField(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptFloat(entt::entity e, const std::string& field, float value) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setFloatField(it->second.id, field, value);
+    }
+
+    bool ScriptWorld::GetEntityScriptBool(entt::entity e, const std::string& field, bool& out) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getBoolField(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptBool(entt::entity e, const std::string& field, bool value) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setBoolField(it->second.id, field, value);
+    }
+
 } // namespace MyCoreEngine

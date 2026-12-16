@@ -18,6 +18,7 @@
 #include "ScriptTypes.h"
 
 #include <string>
+#include <vector>
 
 namespace MyCoreEngine {
 
@@ -85,6 +86,15 @@ namespace MyCoreEngine {
         // backend cannot honour a setting.
         virtual bool supportsInstructionLimit() const { return false; }
         virtual bool supportsHotReload() const { return false; }
+
+        // Optional serialized-field inspection & live editing (used by CoreCLR
+        // C# [SerializeField] and InspectorPanel). Default no-ops for backends
+        // without static field metadata.
+        virtual std::vector<ScriptFieldDesc> getFields(ScriptId /*id*/) const { return {}; }
+        virtual bool getFloatField(ScriptId /*id*/, const std::string& /*field*/, float& /*out*/) const { return false; }
+        virtual bool setFloatField(ScriptId /*id*/, const std::string& /*field*/, float /*value*/) { return false; }
+        virtual bool getBoolField(ScriptId /*id*/, const std::string& /*field*/, bool& /*out*/) const { return false; }
+        virtual bool setBoolField(ScriptId /*id*/, const std::string& /*field*/, bool /*value*/) { return false; }
     };
 
 } // namespace MyCoreEngine

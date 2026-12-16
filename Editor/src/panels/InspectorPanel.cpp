@@ -30,7 +30,7 @@ static bool DragFloat3(const char* label, float v[3], float speed = 0.1f) {
 
 bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                           UndoHistory& undo, MyCoreEngine::AssetManager* assets,
-                          const MyCoreEngine::ScriptWorld* scripts,
+                          MyCoreEngine::ScriptWorld* scripts,
                           MyCoreEngine::AudioWorld* audio, bool* pOpen) {
     bool shadowsDirty = false;
 
@@ -610,9 +610,38 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                             ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f), "Error");
                             ImGui::TextWrapped("%s", st.error.c_str());
                         } else if (st.loaded) {
-                            ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.f), "Loaded");
+                            ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.f), "Loaded (%s)",
+                                               scripts->BackendName().c_str());
                         }
                         break;
+                    }
+
+                    // Live [SerializeField] properties for loaded C# / managed scripts
+                    const auto fields = scripts->GetEntityScriptFields(selected);
+                    if (!fields.empty()) {
+                        ImGui::Separator();
+                        ImGui::TextDisabled("Serialized Fields");
+                        for (const auto& f : fields) {
+                            const std::string label = f.displayName + "##cs_" + f.name;
+                            if (f.type == "float") {
+                                float val = 0.0f;
+                                if (scripts->GetEntityScriptFloat(selected, f.name, val)) {
+                                    bool changed = (f.minVal < f.maxVal)
+                                        ? ImGui::SliderFloat(label.c_str(), &val, f.minVal, f.maxVal)
+                                        : ImGui::DragFloat(label.c_str(), &val, 0.1f);
+                                    if (changed) {
+                                        scripts->SetEntityScriptFloat(selected, f.name, val);
+                                    }
+                                }
+                            } else if (f.type == "bool") {
+                                bool val = false;
+                                if (scripts->GetEntityScriptBool(selected, f.name, val)) {
+                                    if (ImGui::Checkbox(label.c_str(), &val)) {
+                                        scripts->SetEntityScriptBool(selected, f.name, val);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 ImGui::TextDisabled("Hooks: OnStart, OnUpdate(dt),\n"

@@ -29,6 +29,16 @@ namespace MyCoreEngine {
         bool ok() const { return message.empty(); }
     };
 
+    // Inspector-visible field descriptor reported by a script backend (e.g. C#
+    // [SerializeField] emitted via Roslyn source generation).
+    struct ScriptFieldDesc {
+        std::string name;
+        std::string displayName;
+        std::string type; // "float" | "bool" | "int"
+        float       minVal = 0.0f;
+        float       maxVal = 0.0f;
+    };
+
     struct ScriptSettings {
         // Directory searched for script files and `require`d modules.
         std::string scriptDirectory;

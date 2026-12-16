@@ -81,6 +81,24 @@ TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
     world.Update(reg, 0.5f);
     EXPECT_NEAR(reg.get<Transform>(spinner).rotation.y, 135.0f, 1e-3f);
 
+    // Zero-reflection [SerializeField] metadata + live Inspector property mutation!
+    const auto fields = world.GetEntityScriptFields(spinner);
+    ASSERT_EQ(fields.size(), 1u);
+    EXPECT_EQ(fields[0].name, "SpinSpeed");
+    EXPECT_EQ(fields[0].displayName, "Degrees / Sec");
+    EXPECT_EQ(fields[0].type, "float");
+    EXPECT_FLOAT_EQ(fields[0].minVal, -360.0f);
+    EXPECT_FLOAT_EQ(fields[0].maxVal, 360.0f);
+
+    float spinSpeed = 0.0f;
+    ASSERT_TRUE(world.GetEntityScriptFloat(spinner, "SpinSpeed", spinSpeed));
+    EXPECT_FLOAT_EQ(spinSpeed, 90.0f);
+
+    // Reverse spin to -180 deg/sec live and tick 0.5s -> 135 - 90 = 45 deg!
+    ASSERT_TRUE(world.SetEntityScriptFloat(spinner, "SpinSpeed", -180.0f));
+    world.Update(reg, 0.5f);
+    EXPECT_NEAR(reg.get<Transform>(spinner).rotation.y, 45.0f, 1e-3f);
+
     // Teardown & second Play session re-binds cleanly without re-initializing CoreCLR.
     world.Clear();
 
