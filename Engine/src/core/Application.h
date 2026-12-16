@@ -30,9 +30,24 @@ namespace MyCoreEngine
 		virtual ~Application();
 
 		// Process-level command line populated by Main.h BEFORE CreateApplication()
-		// so hosts can honor --vulkan / --opengl before constructing Window().
+		// so hosts can honor --vulkan / --opengl / --project before constructing Window().
 		static void SetStartupCommandLine(int argc, char** argv);
 		static const std::vector<std::string>& StartupCommandLine();
+
+		// Pure working-directory resolver (testable without changing process cwd):
+		//   1. `--project <dir>` (or `--project=<dir>`) if `<dir>` is an existing directory.
+		//   2. Stay in `currentDir` if `<currentDir>/Exported` already exists.
+		//   3. Fallback to `exeDir` if `<exeDir>/Exported` exists.
+		// Returns the target directory string, or empty if cwd should not change.
+		static std::string ResolveWorkingDirectoryPath(
+			const std::vector<std::string>& args,
+			const std::string& currentDir,
+			const std::string& exeDir);
+
+		// Applies ResolveWorkingDirectoryPath() to the process working directory
+		// before CreateApplication() runs, so launching Editor.exe/Player.exe from
+		// any directory (or via Cat Splat Hub with --project) finds Exported/.
+		static std::string ResolveStartupWorkingDirectory(int argc, char** argv);
 
 		bool isVulkanWindow() const { return window_.isVulkanWindow(); }
 

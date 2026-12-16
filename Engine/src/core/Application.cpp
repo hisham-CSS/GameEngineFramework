@@ -8,7 +8,23 @@
 #include "WindowIcon.h"
 
 #include <chrono>
+#include <filesystem>
+#include <iostream>
 #include <stdexcept>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 namespace MyCoreEngine
 {
@@ -16,6 +32,40 @@ namespace MyCoreEngine
 		std::vector<std::string>& startupArgsStorage() {
 			static std::vector<std::string> args;
 			return args;
+		}
+
+		std::filesystem::path currentExecutableDirectory(const std::vector<std::string>& args) {
+			namespace fs = std::filesystem;
+			std::error_code ec;
+#ifdef _WIN32
+			std::wstring buf(32768, L'\0');
+			const DWORD len = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+			if (len > 0 && len < buf.size()) {
+				buf.resize(len);
+				return fs::path(buf).parent_path();
+			}
+#elif defined(__linux__)
+			char buf[4096] = {};
+			const ssize_t len = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+			if (len > 0) {
+				buf[len] = '\0';
+				return fs::path(buf).parent_path();
+			}
+#elif defined(__APPLE__)
+			uint32_t size = 0;
+			_NSGetExecutablePath(nullptr, &size);
+			if (size > 0) {
+				std::string buf(size, '\0');
+				if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+					return fs::weakly_canonical(fs::path(buf.c_str()), ec).parent_path();
+				}
+			}
+#endif
+			if (!args.empty() && !args[0].empty()) {
+				fs::path p = fs::absolute(fs::path(args[0]), ec);
+				if (!ec && p.has_parent_path()) return p.parent_path();
+			}
+			return {};
 		}
 	}
 
@@ -32,6 +82,84 @@ namespace MyCoreEngine
 	const std::vector<std::string>& Application::StartupCommandLine()
 	{
 		return startupArgsStorage();
+	}
+
+	std::string Application::ResolveWorkingDirectoryPath(
+		const std::vector<std::string>& args,
+		const std::string& currentDir,
+		const std::string& exeDir)
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+
+		// 1. Explicit --project <dir> or --project=<dir>
+		std::string projectArg;
+		for (std::size_t i = 1; i < args.size(); ++i) {
+			const std::string& a = args[i];
+			if (a == "--project" && i + 1 < args.size()) {
+				projectArg = args[i + 1];
+				break;
+			}
+			constexpr const char* kPrefix = "--project=";
+			if (a.rfind(kPrefix, 0) == 0) {
+				projectArg = a.substr(10);
+				break;
+			}
+		}
+		if (!projectArg.empty()) {
+			fs::path projPath(projectArg);
+			if (projPath.is_relative() && !currentDir.empty()) {
+				projPath = fs::path(currentDir) / projPath;
+			}
+			if (fs::is_directory(projPath, ec)) {
+				const fs::path canon = fs::weakly_canonical(projPath, ec);
+				return (ec ? projPath : canon).string();
+			}
+		}
+
+		// 2. Keep current working directory when Exported/ is already here.
+		if (!currentDir.empty()) {
+			const fs::path curExported = fs::path(currentDir) / "Exported";
+			if (fs::is_directory(curExported, ec)) {
+				return {};
+			}
+		}
+
+		// 3. Fallback to the executable's directory when it ships Exported/.
+		if (!exeDir.empty()) {
+			const fs::path exeExported = fs::path(exeDir) / "Exported";
+			if (fs::is_directory(exeExported, ec)) {
+				const fs::path canon = fs::weakly_canonical(fs::path(exeDir), ec);
+				return (ec ? fs::path(exeDir) : canon).string();
+			}
+		}
+
+		return {};
+	}
+
+	std::string Application::ResolveStartupWorkingDirectory(int argc, char** argv)
+	{
+		namespace fs = std::filesystem;
+		std::vector<std::string> args;
+		args.reserve(argc > 0 ? static_cast<size_t>(argc) : 0);
+		for (int i = 0; i < argc; ++i) {
+			args.emplace_back(argv && argv[i] ? argv[i] : "");
+		}
+		std::error_code ec;
+		const fs::path curDir = fs::current_path(ec);
+		const fs::path exeDir = currentExecutableDirectory(args);
+		const std::string target = ResolveWorkingDirectoryPath(
+			args,
+			ec ? std::string() : curDir.string(),
+			exeDir.string());
+		if (!target.empty()) {
+			fs::current_path(fs::path(target), ec);
+			if (!ec) {
+				std::cout << "[INFO][Core] Working directory set to: " << target << std::endl;
+				return target;
+			}
+		}
+		return curDir.string();
 	}
 
 	Application::Application(int width, int height, const char* title, bool noClientApi)

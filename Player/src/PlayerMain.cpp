@@ -74,6 +74,8 @@ namespace {
     std::string sceneArgument(const std::vector<std::string>& args) {
         for (std::size_t i = 1; i < args.size(); ++i) {   // [0] is the program
             const std::string& a = args[i];
+            if (a == "--vulkan" || a == "--opengl") continue;
+            if (a.rfind("--project=", 0) == 0) continue;
             if (a.size() >= 2 && a[0] == '-' && a[1] == '-') { ++i; continue; }
             return a;
         }

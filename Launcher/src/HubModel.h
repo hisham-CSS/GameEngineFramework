@@ -1,0 +1,124 @@
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace hub {
+
+    enum class ProjectTemplate {
+        Vulkan3DPBR = 0,
+        Fighting2D  = 1,
+        Blank       = 2
+    };
+
+    const char* TemplateId(ProjectTemplate tmpl);
+    const char* TemplateDisplayName(ProjectTemplate tmpl);
+    const char* TemplateDescription(ProjectTemplate tmpl);
+    const char* TemplateDefaultRenderer(ProjectTemplate tmpl);
+    const char* TemplateDefaultScripts(ProjectTemplate tmpl);
+
+    struct EngineInstall {
+        std::string id;
+        std::string name;
+        std::string version = "2.0";
+        std::string binDir;
+        std::string editorExe;
+        std::string playerExe;
+        bool hasVulkan       = false;
+        bool hasCSharp       = false;
+        bool hasStagedAssets = false;
+        bool isDefault       = false;
+        bool autoDetected    = false;
+    };
+
+    struct HubProject {
+        std::string name;
+        std::string path;
+        std::string templateName  = "Existing Project";
+        std::string renderBackend = "Vulkan";
+        std::string scriptBackend = "CSharp";
+        bool        enableRayTracing = true;
+        std::string installId;
+        std::string lastOpenedIso;
+        bool        missingOnDisk = false;
+    };
+
+    struct LaunchCommand {
+        std::string executable;
+        std::vector<std::string> args;
+        std::string workingDir;
+    };
+
+    // Pure, UI-free data model for Cat Splat Hub: persists hub.json, discovers
+    // local engine builds, creates isolated projects from templates, syncs
+    // per-project Exported/project.json settings, and builds launch commands.
+    class HubModel {
+    public:
+        static std::filesystem::path DefaultConfigPath();
+        static std::filesystem::path DefaultProjectsDirectory();
+        static std::string CurrentTimestampIso();
+
+        bool Load(const std::filesystem::path& configPath);
+        bool Save(const std::filesystem::path& configPath) const;
+
+        // Scans launcherExeDir, sibling build-config directories, and optional
+        // repoRootHint/out/build/*/build/bin/* for Editor/Player binaries.
+        // Returns the number of installs now known.
+        int DiscoverLocalInstalls(const std::filesystem::path& launcherExeDir,
+                                  const std::filesystem::path& repoRootHint = {});
+
+        bool AddCustomInstall(const std::filesystem::path& dirOrExe, std::string& outError);
+        bool RemoveInstall(const std::string& id);
+        bool SetDefaultInstall(const std::string& id);
+
+        const EngineInstall* FindInstall(const std::string& id) const;
+        const EngineInstall* DefaultInstall() const;
+
+        bool AddExistingProject(const std::filesystem::path& projectDir, std::string& outError);
+        bool RemoveProject(std::size_t index);
+
+        bool CreateProjectFromTemplate(const std::filesystem::path& parentDir,
+                                       const std::string& projectName,
+                                       ProjectTemplate tmpl,
+                                       const std::string& renderBackend,
+                                       const std::string& scriptBackend,
+                                       const std::string& installId,
+                                       std::string& outError);
+
+        // Updates <project>/Exported/project.json with the project's current
+        // renderBackend, scriptBackend, and enableRayTracing while preserving
+        // other fields (startupScene, masterVolume, startupSceneFromBuild).
+        bool SyncProjectSettingsToDisk(std::size_t projectIndex, std::string& outError);
+
+        // Checks disk existence and reloads per-project Exported/project.json
+        // preferences for every registered project.
+        void RefreshProjectStatus();
+
+        // Stamps lastOpenedIso and moves the project to the top of the list.
+        // Returns the new index of the project (0 on success).
+        std::size_t MarkProjectOpened(std::size_t projectIndex);
+
+        bool BuildLaunchCommand(std::size_t projectIndex,
+                                bool launchPlayer,
+                                LaunchCommand& outCmd,
+                                std::string& outError) const;
+
+        const std::vector<EngineInstall>& installs() const { return installs_; }
+        std::vector<EngineInstall>&       installs()       { return installs_; }
+
+        const std::vector<HubProject>& projects() const { return projects_; }
+        std::vector<HubProject>&       projects()       { return projects_; }
+
+    private:
+        EngineInstall probeInstallDirectory_(const std::filesystem::path& binDir,
+                                             bool autoDetected) const;
+        bool upsertInstall_(EngineInstall inst);
+        void ensureDefaultInstall_(const std::filesystem::path& preferredBinDir = {});
+
+        std::vector<EngineInstall> installs_;
+        std::vector<HubProject>    projects_;
+    };
+
+} // namespace hub

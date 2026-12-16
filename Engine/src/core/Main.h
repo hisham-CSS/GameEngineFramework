@@ -6,6 +6,7 @@
 #ifdef MYCE_DEFINE_ENTRY
 int main(int argc, char** argv) {
     MyCoreEngine::Application::SetStartupCommandLine(argc, argv);
+    MyCoreEngine::Application::ResolveStartupWorkingDirectory(argc, argv);
     auto* app = MyCoreEngine::CreateApplication();
     app->SetCommandLine(argc, argv); // portable argv (replaces Win32 __argv)
     app->Run();
