@@ -2,6 +2,7 @@
 #include <Engine.h>
 
 #include <filesystem>
+#include <fstream>
 
 using namespace MyCoreEngine;
 
@@ -163,5 +164,15 @@ TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
     world3.Update(reg3, 1.0f);
     EXPECT_NEAR(reg3.get<Transform>(eCs).rotation.y, 90.0f, 1e-3f);
     EXPECT_NEAR(reg3.get<Transform>(eBare).rotation.y, 90.0f, 1e-3f);
+
+    // 4. Verify neither CatSplat.SDK.dll nor CatSplat.SampleScripts.dll is locked
+    //    on disk while CoreCLR is live (required for in-Editor `dotnet build` hot-reload).
+    {
+        const std::filesystem::path sdkBeside = dllPath.parent_path() / "CatSplat.SDK.dll";
+        std::fstream sdkRw(sdkBeside, std::ios::in | std::ios::out | std::ios::binary);
+        EXPECT_TRUE(sdkRw.is_open()) << "CatSplat.SDK.dll is locked on disk by CoreCLR!";
+        std::fstream gameRw(dllPath, std::ios::in | std::ios::out | std::ios::binary);
+        EXPECT_TRUE(gameRw.is_open()) << "CatSplat.SampleScripts.dll is locked on disk by CoreCLR!";
+    }
     world3.Clear();
 }

@@ -12,6 +12,7 @@
 #include <Windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -213,6 +214,45 @@ namespace MyCoreEngine {
                     errOut = "CoreCLR: CatSplat.SDK.dll not found beside " + absAsm.string();
                     initError = errOut;
                     return false;
+                }
+
+                // Shadow-copy CatSplat.SDK.dll + runtimeconfig.json into a per-process
+                // temp folder before HostFXR maps them, so Windows never locks the C#
+                // project's bin/ output during live in-Editor `dotnet build` hot-reloads.
+                {
+                    std::error_code ec;
+#ifdef _WIN32
+                    const unsigned long pid = ::GetCurrentProcessId();
+#else
+                    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+                    const std::filesystem::path shadowDir =
+                        std::filesystem::temp_directory_path(ec) / ("catsplat_clr_" + std::to_string(pid));
+                    if (!ec) {
+                        std::filesystem::create_directories(shadowDir, ec);
+                        const std::filesystem::path shadowSdk = shadowDir / "CatSplat.SDK.dll";
+                        const std::filesystem::path shadowRc  = shadowDir / "CatSplat.SDK.runtimeconfig.json";
+                        std::filesystem::copy_file(sdkDll, shadowSdk,
+                                                   std::filesystem::copy_options::overwrite_existing, ec);
+                        if (!ec) {
+                            std::filesystem::copy_file(runtimeConfig, shadowRc,
+                                                       std::filesystem::copy_options::overwrite_existing, ec);
+                        }
+                        if (!ec) {
+                            const std::filesystem::path pdb = dir / "CatSplat.SDK.pdb";
+                            if (std::filesystem::exists(pdb, ec)) {
+                                std::filesystem::copy_file(pdb, shadowDir / "CatSplat.SDK.pdb",
+                                                           std::filesystem::copy_options::overwrite_existing, ec);
+                            }
+                            const std::filesystem::path deps = dir / "CatSplat.SDK.deps.json";
+                            if (std::filesystem::exists(deps, ec)) {
+                                std::filesystem::copy_file(deps, shadowDir / "CatSplat.SDK.deps.json",
+                                                           std::filesystem::copy_options::overwrite_existing, ec);
+                            }
+                            sdkDll = shadowSdk;
+                            runtimeConfig = shadowRc;
+                        }
+                    }
                 }
 
                 // 3. Initialize CoreCLR runtime from runtimeconfig.json.
