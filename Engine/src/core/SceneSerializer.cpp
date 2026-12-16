@@ -253,6 +253,26 @@ namespace MyCoreEngine {
                     for (const auto& [k, v] : sc->boolProps) bp[k] = v;
                     js["boolProps"] = std::move(bp);
                 }
+                if (!sc->intProps.empty()) {
+                    json ip = json::object();
+                    for (const auto& [k, v] : sc->intProps) ip[k] = v;
+                    js["intProps"] = std::move(ip);
+                }
+                if (!sc->vec3Props.empty()) {
+                    json vp = json::object();
+                    for (const auto& [k, v] : sc->vec3Props) vp[k] = json::array({ v[0], v[1], v[2] });
+                    js["vec3Props"] = std::move(vp);
+                }
+                if (!sc->colorProps.empty()) {
+                    json cp = json::object();
+                    for (const auto& [k, v] : sc->colorProps) cp[k] = json::array({ v[0], v[1], v[2], v[3] });
+                    js["colorProps"] = std::move(cp);
+                }
+                if (!sc->stringProps.empty()) {
+                    json sp = json::object();
+                    for (const auto& [k, v] : sc->stringProps) sp[k] = v;
+                    js["stringProps"] = std::move(sp);
+                }
                 je["script"] = std::move(js);
             }
 
@@ -727,6 +747,39 @@ namespace MyCoreEngine {
                 if (js.contains("boolProps") && js["boolProps"].is_object()) {
                     for (auto it = js["boolProps"].begin(); it != js["boolProps"].end(); ++it) {
                         if (it.value().is_boolean()) sc.boolProps[it.key()] = it.value().get<bool>();
+                    }
+                }
+                if (js.contains("intProps") && js["intProps"].is_object()) {
+                    for (auto it = js["intProps"].begin(); it != js["intProps"].end(); ++it) {
+                        if (it.value().is_number_integer()) sc.intProps[it.key()] = it.value().get<int>();
+                    }
+                }
+                if (js.contains("vec3Props") && js["vec3Props"].is_object()) {
+                    for (auto it = js["vec3Props"].begin(); it != js["vec3Props"].end(); ++it) {
+                        if (it.value().is_array() && it.value().size() == 3) {
+                            sc.vec3Props[it.key()] = {
+                                it.value()[0].get<float>(),
+                                it.value()[1].get<float>(),
+                                it.value()[2].get<float>()
+                            };
+                        }
+                    }
+                }
+                if (js.contains("colorProps") && js["colorProps"].is_object()) {
+                    for (auto it = js["colorProps"].begin(); it != js["colorProps"].end(); ++it) {
+                        if (it.value().is_array() && it.value().size() == 4) {
+                            sc.colorProps[it.key()] = {
+                                it.value()[0].get<float>(),
+                                it.value()[1].get<float>(),
+                                it.value()[2].get<float>(),
+                                it.value()[3].get<float>()
+                            };
+                        }
+                    }
+                }
+                if (js.contains("stringProps") && js["stringProps"].is_object()) {
+                    for (auto it = js["stringProps"].begin(); it != js["stringProps"].end(); ++it) {
+                        if (it.value().is_string()) sc.stringProps[it.key()] = it.value().get<std::string>();
                     }
                 }
                 reg.emplace<ScriptComponent>(entity, sc);

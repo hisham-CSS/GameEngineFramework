@@ -103,6 +103,14 @@ namespace MyCoreEngine {
         virtual bool setFloatField(ScriptId /*id*/, const std::string& /*field*/, float /*value*/) { return false; }
         virtual bool getBoolField(ScriptId /*id*/, const std::string& /*field*/, bool& /*out*/) const { return false; }
         virtual bool setBoolField(ScriptId /*id*/, const std::string& /*field*/, bool /*value*/) { return false; }
+        virtual bool getIntField(ScriptId /*id*/, const std::string& /*field*/, int& /*out*/) const { return false; }
+        virtual bool setIntField(ScriptId /*id*/, const std::string& /*field*/, int /*value*/) { return false; }
+        virtual bool getVec3Field(ScriptId /*id*/, const std::string& /*field*/, float /*out*/[3]) const { return false; }
+        virtual bool setVec3Field(ScriptId /*id*/, const std::string& /*field*/, const float /*value*/[3]) { return false; }
+        virtual bool getColorField(ScriptId /*id*/, const std::string& /*field*/, float /*out*/[4]) const { return false; }
+        virtual bool setColorField(ScriptId /*id*/, const std::string& /*field*/, const float /*value*/[4]) { return false; }
+        virtual bool getStringField(ScriptId /*id*/, const std::string& /*field*/, std::string& /*out*/) const { return false; }
+        virtual bool setStringField(ScriptId /*id*/, const std::string& /*field*/, const std::string& /*value*/) { return false; }
     };
 
 } // namespace MyCoreEngine

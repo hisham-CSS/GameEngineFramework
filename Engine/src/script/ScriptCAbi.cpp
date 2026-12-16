@@ -110,6 +110,10 @@ namespace MyCoreEngine {
             auto* h = asHost(ud);
             return (h && h->wasActionPressed(a)) ? 1u : 0u;
         }
+        uint8_t c_wasReleased(void* ud, const char* a) {
+            auto* h = asHost(ud);
+            return (h && h->wasActionReleased(a)) ? 1u : 0u;
+        }
         float c_axis(void* ud, const char* a) {
             auto* h = asHost(ud);
             return h ? h->actionAxis(a) : 0.0f;
@@ -117,6 +121,38 @@ namespace MyCoreEngine {
         float c_time(void* ud) {
             auto* h = asHost(ud);
             return h ? h->timeSeconds() : 0.0f;
+        }
+        uint8_t c_applyImpulse(void* ud, CseEntityId e, CseVec3 imp) {
+            auto* h = asHost(ud);
+            return (h && h->applyImpulse(e, { imp.x, imp.y, imp.z })) ? 1u : 0u;
+        }
+        uint8_t c_applyForce(void* ud, CseEntityId e, CseVec3 f) {
+            auto* h = asHost(ud);
+            return (h && h->applyForce(e, { f.x, f.y, f.z })) ? 1u : 0u;
+        }
+        uint8_t c_setLinVel(void* ud, CseEntityId e, CseVec3 v) {
+            auto* h = asHost(ud);
+            return (h && h->setLinearVelocity(e, { v.x, v.y, v.z })) ? 1u : 0u;
+        }
+        uint8_t c_getLinVel(void* ud, CseEntityId e, CseVec3* out) {
+            auto* h = asHost(ud);
+            glm::vec3 v{};
+            if (!h || !out || !h->getLinearVelocity(e, v)) return 0u;
+            *out = { v.x, v.y, v.z };
+            return 1u;
+        }
+        uint8_t c_raycast(void* ud, CseVec3 origin, CseVec3 dir, float maxDistance, CseRayHit* out) {
+            auto* h = asHost(ud);
+            ScriptRayHit hit{};
+            if (!h || !out || !h->raycast({ origin.x, origin.y, origin.z },
+                                          { dir.x, dir.y, dir.z }, maxDistance, hit)) {
+                return 0u;
+            }
+            out->entity   = hit.entity;
+            out->point    = { hit.point.x, hit.point.y, hit.point.z };
+            out->normal   = { hit.normal.x, hit.normal.y, hit.normal.z };
+            out->distance = hit.distance;
+            return 1u;
         }
     } // namespace
 
@@ -147,8 +183,14 @@ namespace MyCoreEngine {
         t.setBoolProp       = &c_setBool;
         t.isActionDown      = &c_isDown;
         t.wasActionPressed  = &c_wasPressed;
+        t.wasActionReleased = &c_wasReleased;
         t.actionAxis        = &c_axis;
         t.timeSeconds       = &c_time;
+        t.applyImpulse      = &c_applyImpulse;
+        t.applyForce        = &c_applyForce;
+        t.setLinearVelocity = &c_setLinVel;
+        t.getLinearVelocity = &c_getLinVel;
+        t.raycast           = &c_raycast;
         return t;
     }
 

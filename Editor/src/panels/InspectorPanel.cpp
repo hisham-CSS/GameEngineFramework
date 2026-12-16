@@ -716,13 +716,20 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                     if (!fields.empty()) {
                         ImGui::Separator();
                         ImGui::TextDisabled("Serialized Fields");
-                        if (!sc->floatProps.empty() || !sc->boolProps.empty()) {
+                        const bool hasOverrides = !sc->floatProps.empty() || !sc->boolProps.empty() ||
+                                                  !sc->intProps.empty() || !sc->vec3Props.empty() ||
+                                                  !sc->colorProps.empty() || !sc->stringProps.empty();
+                        if (hasOverrides) {
                             ImGui::SameLine();
                             if (ImGui::SmallButton("Reset")) {
                                 undo.record(reg, selected, "Reset script fields", [&] {
                                     auto& s = reg.get<MyCoreEngine::ScriptComponent>(selected);
                                     s.floatProps.clear();
                                     s.boolProps.clear();
+                                    s.intProps.clear();
+                                    s.vec3Props.clear();
+                                    s.colorProps.clear();
+                                    s.stringProps.clear();
                                 });
                                 scripts->Rebuild(reg);
                             }
@@ -739,7 +746,6 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                                         ? ImGui::SliderFloat(label.c_str(), &val, f.minVal, f.maxVal)
                                         : ImGui::DragFloat(label.c_str(), &val, 0.1f);
                                     if (ImGui::IsItemActivated()) {
-                                        // Snapshot BEFORE the slider click jump so Ctrl+Z restores pre-edit state.
                                         undo.beginEdit(reg, selected, undoLabel.c_str());
                                     } else if (ImGui::IsItemActive()) {
                                         undo.touchEdit(undoLabel.c_str());
@@ -765,6 +771,109 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                                             reg.get<MyCoreEngine::ScriptComponent>(selected).boolProps[f.name] = val;
                                         });
                                         scripts->SetEntityScriptBool(selected, f.name, val);
+                                    }
+                                }
+                            } else if (f.type == "int") {
+                                int val = 0;
+                                if (scripts->GetEntityScriptInt(selected, f.name, val)) {
+                                    const bool hadOverride = (sc->intProps.find(f.name) != sc->intProps.end());
+                                    const int preVal = val;
+                                    bool changed = (f.minVal < f.maxVal)
+                                        ? ImGui::SliderInt(label.c_str(), &val, static_cast<int>(f.minVal), static_cast<int>(f.maxVal))
+                                        : ImGui::DragInt(label.c_str(), &val, 1.0f);
+                                    if (ImGui::IsItemActivated()) {
+                                        undo.beginEdit(reg, selected, undoLabel.c_str());
+                                    } else if (ImGui::IsItemActive()) {
+                                        undo.touchEdit(undoLabel.c_str());
+                                    }
+                                    if (changed) {
+                                        scripts->SetEntityScriptInt(selected, f.name, val);
+                                        sc->intProps[f.name] = val;
+                                    }
+                                    if (ImGui::IsItemDeactivated()) {
+                                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                            undo.endEditIf(reg, undoLabel.c_str());
+                                        } else {
+                                            if (!hadOverride && val == preVal) sc->intProps.erase(f.name);
+                                            undo.cancelEditIf(undoLabel.c_str());
+                                        }
+                                    }
+                                }
+                            } else if (f.type == "vec3") {
+                                float v[3] = { 0.f, 0.f, 0.f };
+                                if (scripts->GetEntityScriptVec3(selected, f.name, v)) {
+                                    const bool hadOverride = (sc->vec3Props.find(f.name) != sc->vec3Props.end());
+                                    const std::array<float, 3> preVal = { v[0], v[1], v[2] };
+                                    const bool changed = ImGui::DragFloat3(label.c_str(), v, 0.1f);
+                                    if (ImGui::IsItemActivated()) {
+                                        undo.beginEdit(reg, selected, undoLabel.c_str());
+                                    } else if (ImGui::IsItemActive()) {
+                                        undo.touchEdit(undoLabel.c_str());
+                                    }
+                                    if (changed) {
+                                        scripts->SetEntityScriptVec3(selected, f.name, v);
+                                        sc->vec3Props[f.name] = { v[0], v[1], v[2] };
+                                    }
+                                    if (ImGui::IsItemDeactivated()) {
+                                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                            undo.endEditIf(reg, undoLabel.c_str());
+                                        } else {
+                                            const std::array<float, 3> curVal = { v[0], v[1], v[2] };
+                                            if (!hadOverride && curVal == preVal) sc->vec3Props.erase(f.name);
+                                            undo.cancelEditIf(undoLabel.c_str());
+                                        }
+                                    }
+                                }
+                            } else if (f.type == "color") {
+                                float c[4] = { 1.f, 1.f, 1.f, 1.f };
+                                if (scripts->GetEntityScriptColor(selected, f.name, c)) {
+                                    const bool hadOverride = (sc->colorProps.find(f.name) != sc->colorProps.end());
+                                    const std::array<float, 4> preVal = { c[0], c[1], c[2], c[3] };
+                                    const bool changed = ImGui::ColorEdit4(label.c_str(), c);
+                                    if (ImGui::IsItemActivated()) {
+                                        undo.beginEdit(reg, selected, undoLabel.c_str());
+                                    } else if (ImGui::IsItemActive()) {
+                                        undo.touchEdit(undoLabel.c_str());
+                                    }
+                                    if (changed) {
+                                        scripts->SetEntityScriptColor(selected, f.name, c);
+                                        sc->colorProps[f.name] = { c[0], c[1], c[2], c[3] };
+                                    }
+                                    if (ImGui::IsItemDeactivated()) {
+                                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                            undo.endEditIf(reg, undoLabel.c_str());
+                                        } else {
+                                            const std::array<float, 4> curVal = { c[0], c[1], c[2], c[3] };
+                                            if (!hadOverride && curVal == preVal) sc->colorProps.erase(f.name);
+                                            undo.cancelEditIf(undoLabel.c_str());
+                                        }
+                                    }
+                                }
+                            } else if (f.type == "string") {
+                                std::string val;
+                                if (scripts->GetEntityScriptString(selected, f.name, val)) {
+                                    char buf[512];
+                                    std::snprintf(buf, sizeof(buf), "%s", val.c_str());
+                                    const bool hadOverride = (sc->stringProps.find(f.name) != sc->stringProps.end());
+                                    const std::string preVal = val;
+                                    const bool changed = ImGui::InputText(label.c_str(), buf, sizeof(buf));
+                                    if (ImGui::IsItemActivated()) {
+                                        undo.beginEdit(reg, selected, undoLabel.c_str());
+                                    } else if (ImGui::IsItemActive()) {
+                                        undo.touchEdit(undoLabel.c_str());
+                                    }
+                                    if (changed) {
+                                        const std::string nextVal(buf);
+                                        scripts->SetEntityScriptString(selected, f.name, nextVal);
+                                        sc->stringProps[f.name] = nextVal;
+                                    }
+                                    if (ImGui::IsItemDeactivated()) {
+                                        if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                            undo.endEditIf(reg, undoLabel.c_str());
+                                        } else {
+                                            if (!hadOverride && std::string(buf) == preVal) sc->stringProps.erase(f.name);
+                                            undo.cancelEditIf(undoLabel.c_str());
+                                        }
                                     }
                                 }
                             }

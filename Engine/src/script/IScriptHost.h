@@ -60,6 +60,8 @@ namespace MyCoreEngine {
         virtual bool setLinearVelocity(ScriptEntity e, const glm::vec3& v) = 0;
         virtual bool raycast(const glm::vec3& origin, const glm::vec3& direction,
                              float maxDistance, ScriptRayHit& out) const = 0;
+        virtual bool applyForce(ScriptEntity /*e*/, const glm::vec3& /*force*/) { return false; }
+        virtual bool getLinearVelocity(ScriptEntity /*e*/, glm::vec3& /*out*/) const { return false; }
 
         // ---- input ----
         // Named actions from the InputMap rather than raw key codes, so
@@ -71,6 +73,7 @@ namespace MyCoreEngine {
         // Edge-triggered: true only on the frame the action went down. Needed
         // for "jump" — polling isActionDown fires every frame it is held.
         virtual bool  wasActionPressed(const char* action) const = 0;
+        virtual bool  wasActionReleased(const char* /*action*/) const { return false; }
         virtual float actionAxis(const char* axis) const = 0;
 
         // ---- time ----

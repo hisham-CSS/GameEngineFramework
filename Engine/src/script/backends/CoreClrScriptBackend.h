@@ -55,6 +55,14 @@ namespace MyCoreEngine {
         bool setFloatField(ScriptId id, const std::string& field, float value) override;
         bool getBoolField(ScriptId id, const std::string& field, bool& out) const override;
         bool setBoolField(ScriptId id, const std::string& field, bool value) override;
+        bool getIntField(ScriptId id, const std::string& field, int& out) const override;
+        bool setIntField(ScriptId id, const std::string& field, int value) override;
+        bool getVec3Field(ScriptId id, const std::string& field, float out[3]) const override;
+        bool setVec3Field(ScriptId id, const std::string& field, const float value[3]) override;
+        bool getColorField(ScriptId id, const std::string& field, float out[4]) const override;
+        bool setColorField(ScriptId id, const std::string& field, const float value[4]) override;
+        bool getStringField(ScriptId id, const std::string& field, std::string& out) const override;
+        bool setStringField(ScriptId id, const std::string& field, const std::string& value) override;
 
         // Diagnostic helper for tests / editor status panels.
         int registeredFactoryCount() const;

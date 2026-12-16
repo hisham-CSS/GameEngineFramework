@@ -134,11 +134,28 @@ namespace MyCoreEngine {
             if (h == entt::null || !reg->valid(h)) return false;
             return physics->ApplyImpulse(h, impulse);
         }
+        bool applyForce(ScriptEntity e, const glm::vec3& force) override {
+            // Apply force integrated over a nominal 60 Hz fixed tick so scripts
+            // calling AddForce from OnFixedUpdate / OnUpdate behave identically
+            // across Simple, Jolt, and PhysX backends.
+            return applyImpulse(e, force * (1.0f / 60.0f));
+        }
         bool setLinearVelocity(ScriptEntity e, const glm::vec3& v) override {
             if (!physics || !reg) return false;
             const entt::entity h = fromScript(e);
             if (h == entt::null || !reg->valid(h)) return false;
             return physics->SetLinearVelocity(h, v);
+        }
+        bool getLinearVelocity(ScriptEntity e, glm::vec3& out) const override {
+            if (!physics || !reg || !physics->Backend()) return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            const BodyId body = physics->BodyFor(h);
+            if (!body.valid()) return false;
+            BodyState st{};
+            if (!physics->Backend()->getBodyState(body, st)) return false;
+            out = st.linearVelocity;
+            return true;
         }
         bool raycast(const glm::vec3& origin, const glm::vec3& direction,
                      float maxDistance, ScriptRayHit& out) const override {
@@ -193,6 +210,11 @@ namespace MyCoreEngine {
             // OnFixedUpdate, where a frame-scoped edge is missed on frames
             // that run no tick and repeated on frames that run several.
             return input->consumePressed(action);
+        }
+        bool wasActionReleased(const char* action) const override {
+            if (!input || !action) return false;
+            if (!input->hasAction(action)) { warnUnbound_(action, "action"); return false; }
+            return input->wasReleased(action);
         }
         float actionAxis(const char* axis) const override {
             if (!input || !axis) return 0.f;
@@ -446,6 +468,18 @@ namespace MyCoreEngine {
             }
             for (const auto& [fieldName, fieldVal] : sc.boolProps) {
                 backend_->setBoolField(id, fieldName, fieldVal);
+            }
+            for (const auto& [fieldName, fieldVal] : sc.intProps) {
+                backend_->setIntField(id, fieldName, fieldVal);
+            }
+            for (const auto& [fieldName, fieldVal] : sc.vec3Props) {
+                backend_->setVec3Field(id, fieldName, fieldVal.data());
+            }
+            for (const auto& [fieldName, fieldVal] : sc.colorProps) {
+                backend_->setColorField(id, fieldName, fieldVal.data());
+            }
+            for (const auto& [fieldName, fieldVal] : sc.stringProps) {
+                backend_->setStringField(id, fieldName, fieldVal);
             }
             // Resolve hook presence ONCE, not per frame per entity.
             inst.has[int(ScriptCallback::Start)]       = backend_->hasCallback(id, ScriptCallback::Start);
@@ -714,6 +748,62 @@ namespace MyCoreEngine {
         auto it = instances_.find(e);
         if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
         return backend_->setBoolField(it->second.id, field, value);
+    }
+
+    bool ScriptWorld::GetEntityScriptInt(entt::entity e, const std::string& field, int& out) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getIntField(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptInt(entt::entity e, const std::string& field, int value) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setIntField(it->second.id, field, value);
+    }
+
+    bool ScriptWorld::GetEntityScriptVec3(entt::entity e, const std::string& field, float out[3]) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getVec3Field(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptVec3(entt::entity e, const std::string& field, const float value[3]) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setVec3Field(it->second.id, field, value);
+    }
+
+    bool ScriptWorld::GetEntityScriptColor(entt::entity e, const std::string& field, float out[4]) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getColorField(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptColor(entt::entity e, const std::string& field, const float value[4]) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setColorField(it->second.id, field, value);
+    }
+
+    bool ScriptWorld::GetEntityScriptString(entt::entity e, const std::string& field, std::string& out) const {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->getStringField(it->second.id, field, out);
+    }
+
+    bool ScriptWorld::SetEntityScriptString(entt::entity e, const std::string& field, const std::string& value) {
+        if (!backend_) return false;
+        auto it = instances_.find(e);
+        if (it == instances_.end() || it->second.failed || !IsValid(it->second.id)) return false;
+        return backend_->setStringField(it->second.id, field, value);
     }
 
 } // namespace MyCoreEngine

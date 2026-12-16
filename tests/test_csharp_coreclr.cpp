@@ -184,4 +184,124 @@ TEST(CoreClrScripting, BackendRegisteredAndExecutesCSharpBehaviour) {
         EXPECT_TRUE(gameRw.is_open()) << "CatSplat.SampleScripts.dll is locked on disk by CoreCLR!";
     }
     world3.Clear();
+
+    // 5. Gameplay API v2: rich [SerializeField] types (int, Vector3, Color, string, float, bool),
+    //    SceneSerializer persistence, Physics (Raycast + Velocity + AddImpulse), and OnCollision!
+    {
+        Scene gpScene;
+        auto& gReg = gpScene.registry;
+
+        // Ground plane at y = 0 for Physics.Raycast
+        const entt::entity ground = gReg.create();
+        gReg.emplace<Name>(ground, "Ground");
+        gReg.emplace<Transform>(ground, Transform{});
+        gReg.emplace<RigidBody>(ground, RigidBody{ BodyType::Static });
+        gReg.emplace<PlaneCollider>(ground, PlaneCollider{});
+
+        // Player entity at y = 3.0 with dynamic box collider + authored rich ScriptComponent overrides
+        const entt::entity player = gReg.create();
+        gReg.emplace<Name>(player, "HeroPlayer");
+        Transform pxf;
+        pxf.position = { 0.0f, 3.0f, 0.0f };
+        gReg.emplace<Transform>(player, pxf);
+        gReg.emplace<RigidBody>(player, RigidBody{ BodyType::Dynamic, 1.0f });
+        gReg.emplace<BoxCollider>(player, BoxCollider{ glm::vec3(0.5f) });
+
+        ScriptComponent psc;
+        psc.path = "SampleGame.PlayerControllerBehaviour";
+        psc.enabled = true;
+        psc.floatProps["MoveSpeed"] = 14.5f;
+        psc.boolProps["CanJump"]    = false;
+        psc.intProps["MaxJumps"]    = 4;
+        psc.vec3Props["SpawnOffset"] = { 0.0f, 2.0f, 0.0f };
+        psc.colorProps["TintColor"]  = { 0.9f, 0.3f, 0.1f, 0.8f };
+        psc.stringProps["TagLabel"]  = "FighterP1";
+        gReg.emplace<ScriptComponent>(player, psc);
+
+        // Round-trip through SceneSerializer to verify rich [SerializeField] JSON persistence!
+        const std::filesystem::path tmpScene =
+            std::filesystem::temp_directory_path() / "catsplat_test_csharp_v2_scene.json";
+        AssetManager assets;
+        {
+            SceneSerializer saver(gpScene, assets);
+            ASSERT_TRUE(saver.Save(tmpScene.string()));
+        }
+        Scene loadedScene;
+        {
+            SceneSerializer loader(loadedScene, assets);
+            ASSERT_TRUE(loader.Load(tmpScene.string()));
+        }
+        std::error_code rmEc;
+        std::filesystem::remove(tmpScene, rmEc);
+
+        entt::entity loadedPlayer = entt::null;
+        for (auto e : loadedScene.registry.view<Name, ScriptComponent>()) {
+            if (loadedScene.registry.get<Name>(e).value == "HeroPlayer") {
+                loadedPlayer = e;
+                break;
+            }
+        }
+        ASSERT_TRUE(loadedPlayer != entt::null);
+
+        loadedScene.UpdateTransforms();
+        PhysicsWorld phys;
+        RegisterBuiltinPhysicsBackends();
+        ASSERT_TRUE(phys.SetBackend("Simple"));
+        phys.Build(loadedScene.registry);
+
+        ScriptWorld gpWorld;
+        ASSERT_TRUE(gpWorld.SetBackend("CSharp", settingsWithDefault));
+        gpWorld.SetScene(&loadedScene);
+        gpWorld.SetPhysics(&phys);
+        gpWorld.Build(loadedScene.registry);
+        ASSERT_EQ(gpWorld.FailedCount(), 0u) << firstError(gpWorld);
+
+        // Verify all 6 rich [SerializeField] types survived Save -> Load -> ScriptWorld::Build!
+        float moveSpeed = 0.0f;
+        bool canJump = true;
+        int maxJumps = 0;
+        float spawnOff[3]{};
+        float tint[4]{};
+        std::string tag;
+        ASSERT_TRUE(gpWorld.GetEntityScriptFloat(loadedPlayer, "MoveSpeed", moveSpeed));
+        ASSERT_TRUE(gpWorld.GetEntityScriptBool(loadedPlayer, "CanJump", canJump));
+        ASSERT_TRUE(gpWorld.GetEntityScriptInt(loadedPlayer, "MaxJumps", maxJumps));
+        ASSERT_TRUE(gpWorld.GetEntityScriptVec3(loadedPlayer, "SpawnOffset", spawnOff));
+        ASSERT_TRUE(gpWorld.GetEntityScriptColor(loadedPlayer, "TintColor", tint));
+        ASSERT_TRUE(gpWorld.GetEntityScriptString(loadedPlayer, "TagLabel", tag));
+
+        EXPECT_FLOAT_EQ(moveSpeed, 14.5f);
+        EXPECT_FALSE(canJump);
+        EXPECT_EQ(maxJumps, 4);
+        EXPECT_FLOAT_EQ(spawnOff[1], 2.0f);
+        EXPECT_NEAR(tint[0], 0.9f, 1e-4f);
+        EXPECT_NEAR(tint[3], 0.8f, 1e-4f);
+        EXPECT_EQ(tag, "FighterP1");
+
+        // OnStart adds SpawnOffset (0, 2, 0) -> y moves from 3.0 to 5.0
+        gpWorld.Start(loadedScene.registry);
+        EXPECT_NEAR(loadedScene.registry.get<Transform>(loadedPlayer).position.y, 5.0f, 1e-3f);
+
+        // FixedUpdate runs Physics.Raycast straight down -> hits ground plane at distance ~5.0!
+        gpWorld.FixedUpdate(loadedScene.registry, 1.0f / 60.0f);
+        ASSERT_EQ(gpWorld.FailedCount(), 0u) << firstError(gpWorld);
+        float hitDist = -1.0f;
+        ASSERT_TRUE(gpWorld.GetEntityScriptFloat(loadedPlayer, "LastRayHitDistance", hitDist));
+        EXPECT_GT(hitDist, 0.5f);
+        EXPECT_LT(hitDist, 6.0f);
+
+        // DispatchCollision fires C# EntityBehaviour.OnCollision(CollisionInfo) -> increments CollisionCount!
+        gpWorld.DispatchCollision(loadedPlayer, entt::null, "begin", false,
+                                  { 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, 12.0f);
+        int colCount = 0;
+        ASSERT_TRUE(gpWorld.GetEntityScriptInt(loadedPlayer, "CollisionCount", colCount));
+        EXPECT_EQ(colCount, 1);
+
+        // Live mutation of string / vec3 / color / int fields works cleanly too
+        ASSERT_TRUE(gpWorld.SetEntityScriptString(loadedPlayer, "TagLabel", "BossP2"));
+        ASSERT_TRUE(gpWorld.GetEntityScriptString(loadedPlayer, "TagLabel", tag));
+        EXPECT_EQ(tag, "BossP2");
+
+        gpWorld.Clear();
+    }
 }

@@ -39,11 +39,24 @@ namespace MyCoreEngine {
         using NativeCallStartFn       = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId);
         using NativeCallUpdateFn      = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float dt);
         using NativeCallFixedUpdateFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t entityId, float fixedDt);
+        using NativeCallCollisionFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, uint64_t selfId, uint64_t otherId,
+                                                                              uint8_t isBegin, uint8_t isTrigger,
+                                                                              float px, float py, float pz,
+                                                                              float nx, float ny, float nz,
+                                                                              float impulse);
         using NativeGetFieldsJsonFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, char* outUtf8, int capacity);
         using NativeGetFloatFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float* outVal);
         using NativeSetFloatFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float val);
         using NativeGetBoolFieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, uint8_t* outVal);
         using NativeSetBoolFieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, uint8_t val);
+        using NativeGetIntFieldFn     = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, int32_t* outVal);
+        using NativeSetIntFieldFn     = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, int32_t val);
+        using NativeGetVec3FieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float* outX, float* outY, float* outZ);
+        using NativeSetVec3FieldFn    = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float x, float y, float z);
+        using NativeGetColorFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float* outR, float* outG, float* outB, float* outA);
+        using NativeSetColorFieldFn   = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, float r, float g, float b, float a);
+        using NativeGetStringFieldFn  = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, char* outUtf8, int capacity);
+        using NativeSetStringFieldFn  = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId, const char* fieldUtf8, const char* valUtf8);
         using NativeDestroyInstanceFn = int      (CORECLR_DELEGATE_CALLTYPE*)(uint64_t scriptId);
         using NativeDestroyAllFn      = void     (CORECLR_DELEGATE_CALLTYPE*)();
 
@@ -142,11 +155,20 @@ namespace MyCoreEngine {
             NativeCallStartFn       nativeCallStart       = nullptr;
             NativeCallUpdateFn      nativeCallUpdate      = nullptr;
             NativeCallFixedUpdateFn nativeCallFixedUpdate = nullptr;
+            NativeCallCollisionFn   nativeCallCollision   = nullptr;
             NativeGetFieldsJsonFn   nativeGetFieldsJson   = nullptr;
             NativeGetFloatFieldFn   nativeGetFloatField   = nullptr;
             NativeSetFloatFieldFn   nativeSetFloatField   = nullptr;
             NativeGetBoolFieldFn    nativeGetBoolField    = nullptr;
             NativeSetBoolFieldFn    nativeSetBoolField    = nullptr;
+            NativeGetIntFieldFn     nativeGetIntField     = nullptr;
+            NativeSetIntFieldFn     nativeSetIntField     = nullptr;
+            NativeGetVec3FieldFn    nativeGetVec3Field    = nullptr;
+            NativeSetVec3FieldFn    nativeSetVec3Field    = nullptr;
+            NativeGetColorFieldFn   nativeGetColorField   = nullptr;
+            NativeSetColorFieldFn   nativeSetColorField   = nullptr;
+            NativeGetStringFieldFn  nativeGetStringField  = nullptr;
+            NativeSetStringFieldFn  nativeSetStringField  = nullptr;
             NativeDestroyInstanceFn nativeDestroyInstance = nullptr;
             NativeDestroyAllFn      nativeDestroyAll      = nullptr;
 
@@ -294,11 +316,20 @@ namespace MyCoreEngine {
                     resolve(L"NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve(L"NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
                     resolve(L"NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve(L"NativeCallCollision",        reinterpret_cast<void**>(&nativeCallCollision)) &&
                     resolve(L"NativeGetInstanceFieldsJson",reinterpret_cast<void**>(&nativeGetFieldsJson)) &&
                     resolve(L"NativeGetFloatField",        reinterpret_cast<void**>(&nativeGetFloatField)) &&
                     resolve(L"NativeSetFloatField",        reinterpret_cast<void**>(&nativeSetFloatField)) &&
                     resolve(L"NativeGetBoolField",         reinterpret_cast<void**>(&nativeGetBoolField)) &&
                     resolve(L"NativeSetBoolField",         reinterpret_cast<void**>(&nativeSetBoolField)) &&
+                    resolve(L"NativeGetIntField",          reinterpret_cast<void**>(&nativeGetIntField)) &&
+                    resolve(L"NativeSetIntField",          reinterpret_cast<void**>(&nativeSetIntField)) &&
+                    resolve(L"NativeGetVec3Field",         reinterpret_cast<void**>(&nativeGetVec3Field)) &&
+                    resolve(L"NativeSetVec3Field",         reinterpret_cast<void**>(&nativeSetVec3Field)) &&
+                    resolve(L"NativeGetColorField",        reinterpret_cast<void**>(&nativeGetColorField)) &&
+                    resolve(L"NativeSetColorField",        reinterpret_cast<void**>(&nativeSetColorField)) &&
+                    resolve(L"NativeGetStringField",       reinterpret_cast<void**>(&nativeGetStringField)) &&
+                    resolve(L"NativeSetStringField",       reinterpret_cast<void**>(&nativeSetStringField)) &&
                     resolve(L"NativeDestroyInstance",      reinterpret_cast<void**>(&nativeDestroyInstance)) &&
                     resolve(L"NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
 #else
@@ -317,11 +348,20 @@ namespace MyCoreEngine {
                     resolve("NativeCallStart",       reinterpret_cast<void**>(&nativeCallStart)) &&
                     resolve("NativeCallUpdate",      reinterpret_cast<void**>(&nativeCallUpdate)) &&
                     resolve("NativeCallFixedUpdate",      reinterpret_cast<void**>(&nativeCallFixedUpdate)) &&
+                    resolve("NativeCallCollision",        reinterpret_cast<void**>(&nativeCallCollision)) &&
                     resolve("NativeGetInstanceFieldsJson",reinterpret_cast<void**>(&nativeGetFieldsJson)) &&
                     resolve("NativeGetFloatField",        reinterpret_cast<void**>(&nativeGetFloatField)) &&
                     resolve("NativeSetFloatField",        reinterpret_cast<void**>(&nativeSetFloatField)) &&
                     resolve("NativeGetBoolField",         reinterpret_cast<void**>(&nativeGetBoolField)) &&
                     resolve("NativeSetBoolField",         reinterpret_cast<void**>(&nativeSetBoolField)) &&
+                    resolve("NativeGetIntField",          reinterpret_cast<void**>(&nativeGetIntField)) &&
+                    resolve("NativeSetIntField",          reinterpret_cast<void**>(&nativeSetIntField)) &&
+                    resolve("NativeGetVec3Field",         reinterpret_cast<void**>(&nativeGetVec3Field)) &&
+                    resolve("NativeSetVec3Field",         reinterpret_cast<void**>(&nativeSetVec3Field)) &&
+                    resolve("NativeGetColorField",        reinterpret_cast<void**>(&nativeGetColorField)) &&
+                    resolve("NativeSetColorField",        reinterpret_cast<void**>(&nativeSetColorField)) &&
+                    resolve("NativeGetStringField",       reinterpret_cast<void**>(&nativeGetStringField)) &&
+                    resolve("NativeSetStringField",       reinterpret_cast<void**>(&nativeSetStringField)) &&
                     resolve("NativeDestroyInstance",      reinterpret_cast<void**>(&nativeDestroyInstance)) &&
                     resolve("NativeDestroyAll",      reinterpret_cast<void**>(&nativeDestroyAll));
 #endif
@@ -568,9 +608,8 @@ namespace MyCoreEngine {
             case ScriptCallback::Update:
             case ScriptCallback::FixedUpdate:
             case ScriptCallback::Destroy:
-                return true;
             case ScriptCallback::Collision:
-                return false;
+                return true;
         }
         return false;
     }
@@ -631,8 +670,28 @@ namespace MyCoreEngine {
         return true;
     }
 
-    bool CoreClrScriptBackend::callCollision(ScriptId /*id*/, ScriptEntity /*self*/,
-                                             const ScriptCollision& /*hit*/, ScriptError& /*err*/) {
+    bool CoreClrScriptBackend::callCollision(ScriptId id, ScriptEntity self,
+                                             const ScriptCollision& hit, ScriptError& err) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        if (it == impl_->instances.end()) {
+            err.message = "CoreCLR: unknown ScriptId in callCollision";
+            return false;
+        }
+        auto& ph = processHost();
+        if (!ph.initialized || !ph.nativeCallCollision) return true;
+        ph.bindVtable(this, impl_->vtable);
+        const uint8_t isBegin = (hit.phase && std::string(hit.phase) == "begin") ? 1u : 0u;
+        const uint8_t isTrig  = hit.isTrigger ? 1u : 0u;
+        if (ph.nativeCallCollision(it->second,
+                                   static_cast<uint64_t>(self),
+                                   static_cast<uint64_t>(hit.other),
+                                   isBegin, isTrig,
+                                   hit.point.x, hit.point.y, hit.point.z,
+                                   hit.normal.x, hit.normal.y, hit.normal.z,
+                                   hit.impulse) == 0) {
+            err.message = "CoreCLR: OnCollision failed";
+            return false;
+        }
         return true;
     }
 
@@ -732,6 +791,69 @@ namespace MyCoreEngine {
         auto& ph = processHost();
         if (it == impl_->instances.end() || !ph.initialized || !ph.nativeSetBoolField) return false;
         return ph.nativeSetBoolField(it->second, field.c_str(), value ? 1 : 0) != 0;
+    }
+
+    bool CoreClrScriptBackend::getIntField(ScriptId id, const std::string& field, int& out) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeGetIntField) return false;
+        int32_t v = 0;
+        if (ph.nativeGetIntField(it->second, field.c_str(), &v) == 0) return false;
+        out = static_cast<int>(v);
+        return true;
+    }
+
+    bool CoreClrScriptBackend::setIntField(ScriptId id, const std::string& field, int value) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeSetIntField) return false;
+        return ph.nativeSetIntField(it->second, field.c_str(), static_cast<int32_t>(value)) != 0;
+    }
+
+    bool CoreClrScriptBackend::getVec3Field(ScriptId id, const std::string& field, float out[3]) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (!out || it == impl_->instances.end() || !ph.initialized || !ph.nativeGetVec3Field) return false;
+        return ph.nativeGetVec3Field(it->second, field.c_str(), &out[0], &out[1], &out[2]) != 0;
+    }
+
+    bool CoreClrScriptBackend::setVec3Field(ScriptId id, const std::string& field, const float value[3]) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (!value || it == impl_->instances.end() || !ph.initialized || !ph.nativeSetVec3Field) return false;
+        return ph.nativeSetVec3Field(it->second, field.c_str(), value[0], value[1], value[2]) != 0;
+    }
+
+    bool CoreClrScriptBackend::getColorField(ScriptId id, const std::string& field, float out[4]) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (!out || it == impl_->instances.end() || !ph.initialized || !ph.nativeGetColorField) return false;
+        return ph.nativeGetColorField(it->second, field.c_str(), &out[0], &out[1], &out[2], &out[3]) != 0;
+    }
+
+    bool CoreClrScriptBackend::setColorField(ScriptId id, const std::string& field, const float value[4]) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (!value || it == impl_->instances.end() || !ph.initialized || !ph.nativeSetColorField) return false;
+        return ph.nativeSetColorField(it->second, field.c_str(), value[0], value[1], value[2], value[3]) != 0;
+    }
+
+    bool CoreClrScriptBackend::getStringField(ScriptId id, const std::string& field, std::string& out) const {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeGetStringField) return false;
+        char buf[2048]{};
+        const int n = ph.nativeGetStringField(it->second, field.c_str(), buf, static_cast<int>(sizeof(buf)));
+        if (n < 0) return false;
+        out.assign(buf, static_cast<size_t>(n));
+        return true;
+    }
+
+    bool CoreClrScriptBackend::setStringField(ScriptId id, const std::string& field, const std::string& value) {
+        auto it = impl_->instances.find(static_cast<uint64_t>(id));
+        auto& ph = processHost();
+        if (it == impl_->instances.end() || !ph.initialized || !ph.nativeSetStringField) return false;
+        return ph.nativeSetStringField(it->second, field.c_str(), value.c_str()) != 0;
     }
 
 } // namespace MyCoreEngine

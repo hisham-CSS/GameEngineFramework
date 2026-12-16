@@ -24,6 +24,13 @@ extern "C" {
         float z;
     } CseVec3;
 
+    typedef struct CseRayHit {
+        CseEntityId entity;
+        CseVec3     point;
+        CseVec3     normal;
+        float       distance;
+    } CseRayHit;
+
     typedef struct CseScriptHostVTable {
         uint32_t abiVersion; // must equal CSE_SCRIPT_ABI_VERSION
         void*    userData;   // opaque IScriptHost*
@@ -55,11 +62,18 @@ extern "C" {
 
         uint8_t     (*isActionDown)(void* ud, const char* action);
         uint8_t     (*wasActionPressed)(void* ud, const char* action);
+        uint8_t     (*wasActionReleased)(void* ud, const char* action);
         float       (*actionAxis)(void* ud, const char* axis);
         float       (*timeSeconds)(void* ud);
+
+        uint8_t     (*applyImpulse)(void* ud, CseEntityId e, CseVec3 impulse);
+        uint8_t     (*applyForce)(void* ud, CseEntityId e, CseVec3 force);
+        uint8_t     (*setLinearVelocity)(void* ud, CseEntityId e, CseVec3 vel);
+        uint8_t     (*getLinearVelocity)(void* ud, CseEntityId e, CseVec3* outVel);
+        uint8_t     (*raycast)(void* ud, CseVec3 origin, CseVec3 dir, float maxDistance, CseRayHit* outHit);
     } CseScriptHostVTable;
 
-    static const uint32_t CSE_SCRIPT_ABI_VERSION = 1u;
+    static const uint32_t CSE_SCRIPT_ABI_VERSION = 2u;
 
 } // extern "C"
 

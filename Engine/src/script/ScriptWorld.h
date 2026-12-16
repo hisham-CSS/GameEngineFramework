@@ -116,6 +116,14 @@ namespace MyCoreEngine {
         bool SetEntityScriptFloat(entt::entity e, const std::string& field, float value);
         bool GetEntityScriptBool(entt::entity e, const std::string& field, bool& out) const;
         bool SetEntityScriptBool(entt::entity e, const std::string& field, bool value);
+        bool GetEntityScriptInt(entt::entity e, const std::string& field, int& out) const;
+        bool SetEntityScriptInt(entt::entity e, const std::string& field, int value);
+        bool GetEntityScriptVec3(entt::entity e, const std::string& field, float out[3]) const;
+        bool SetEntityScriptVec3(entt::entity e, const std::string& field, const float value[3]);
+        bool GetEntityScriptColor(entt::entity e, const std::string& field, float out[4]) const;
+        bool SetEntityScriptColor(entt::entity e, const std::string& field, const float value[4]);
+        bool GetEntityScriptString(entt::entity e, const std::string& field, std::string& out) const;
+        bool SetEntityScriptString(entt::entity e, const std::string& field, const std::string& value);
 
         // Cleared by Build/Rebuild. The editor drains this into its console.
         const std::vector<std::string>& DrainMessages() const { return messages_; }

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -24,6 +25,14 @@ public static unsafe class RuntimeBridge
         public Action<EntityBehaviour, float>? SetFloat;
         public Func<EntityBehaviour, bool>? GetBool;
         public Action<EntityBehaviour, bool>? SetBool;
+        public Func<EntityBehaviour, int>? GetInt;
+        public Action<EntityBehaviour, int>? SetInt;
+        public Func<EntityBehaviour, Vector3>? GetVec3;
+        public Action<EntityBehaviour, Vector3>? SetVec3;
+        public Func<EntityBehaviour, Color>? GetColor;
+        public Action<EntityBehaviour, Color>? SetColor;
+        public Func<EntityBehaviour, string>? GetString;
+        public Action<EntityBehaviour, string>? SetString;
     }
 
     private sealed class BehaviourMeta
@@ -73,6 +82,7 @@ public static unsafe class RuntimeBridge
 
     private static CseScriptHostVTable* _vtablePtr;
     private static World? _world;
+    internal static World? ActiveWorld => _world;
     private static readonly ConcurrentDictionary<string, AssemblyLoadContext> _loadedContexts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<EntityBehaviour>> _factories = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, BehaviourMeta> _behaviourMeta = new(StringComparer.Ordinal);
@@ -125,6 +135,69 @@ public static unsafe class RuntimeBridge
             Type = "bool",
             GetBool = getter,
             SetBool = setter
+        };
+    }
+
+    public static void RegisterIntField(string typeName, string fieldName, string displayName,
+                                        float min, float max,
+                                        Func<EntityBehaviour, int> getter,
+                                        Action<EntityBehaviour, int> setter)
+    {
+        var map = _fields.GetOrAdd(typeName, static _ => new ConcurrentDictionary<string, FieldAccessor>(StringComparer.Ordinal));
+        map[fieldName] = new FieldAccessor
+        {
+            Name = fieldName,
+            DisplayName = string.IsNullOrEmpty(displayName) ? fieldName : displayName,
+            Type = "int",
+            Min = min,
+            Max = max,
+            GetInt = getter,
+            SetInt = setter
+        };
+    }
+
+    public static void RegisterVec3Field(string typeName, string fieldName, string displayName,
+                                         Func<EntityBehaviour, Vector3> getter,
+                                         Action<EntityBehaviour, Vector3> setter)
+    {
+        var map = _fields.GetOrAdd(typeName, static _ => new ConcurrentDictionary<string, FieldAccessor>(StringComparer.Ordinal));
+        map[fieldName] = new FieldAccessor
+        {
+            Name = fieldName,
+            DisplayName = string.IsNullOrEmpty(displayName) ? fieldName : displayName,
+            Type = "vec3",
+            GetVec3 = getter,
+            SetVec3 = setter
+        };
+    }
+
+    public static void RegisterColorField(string typeName, string fieldName, string displayName,
+                                          Func<EntityBehaviour, Color> getter,
+                                          Action<EntityBehaviour, Color> setter)
+    {
+        var map = _fields.GetOrAdd(typeName, static _ => new ConcurrentDictionary<string, FieldAccessor>(StringComparer.Ordinal));
+        map[fieldName] = new FieldAccessor
+        {
+            Name = fieldName,
+            DisplayName = string.IsNullOrEmpty(displayName) ? fieldName : displayName,
+            Type = "color",
+            GetColor = getter,
+            SetColor = setter
+        };
+    }
+
+    public static void RegisterStringField(string typeName, string fieldName, string displayName,
+                                           Func<EntityBehaviour, string> getter,
+                                           Action<EntityBehaviour, string> setter)
+    {
+        var map = _fields.GetOrAdd(typeName, static _ => new ConcurrentDictionary<string, FieldAccessor>(StringComparer.Ordinal));
+        map[fieldName] = new FieldAccessor
+        {
+            Name = fieldName,
+            DisplayName = string.IsNullOrEmpty(displayName) ? fieldName : displayName,
+            Type = "string",
+            GetString = getter,
+            SetString = setter
         };
     }
 
@@ -297,6 +370,34 @@ public static unsafe class RuntimeBridge
     }
 
     [UnmanagedCallersOnly]
+    public static int NativeCallCollision(ulong scriptId, ulong selfId, ulong otherId,
+                                          byte isBegin, byte isTrigger,
+                                          float px, float py, float pz,
+                                          float nx, float ny, float nz,
+                                          float impulse)
+    {
+        if (!_instances.TryGetValue(scriptId, out var rec) || _world == null) return 0;
+        try
+        {
+            if (rec.Behaviour.Self.Id != selfId) rec.Behaviour.Self = _world.Wrap(selfId);
+            var info = new CollisionInfo(
+                _world.Wrap(otherId),
+                isBegin != 0,
+                isTrigger != 0,
+                new Vector3(px, py, pz),
+                new Vector3(nx, ny, nz),
+                impulse);
+            rec.Behaviour.OnCollision(info);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            rec.Behaviour.Self?.Log($"Unhandled C# exception in OnCollision: {ex.Message}", "error");
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly]
     public static int NativeGetInstanceFieldsJson(ulong scriptId, byte* outUtf8, int capacity)
     {
         if (outUtf8 == null || capacity <= 2) return 0;
@@ -389,6 +490,133 @@ public static unsafe class RuntimeBridge
             acc.SetBool == null)
             return 0;
         acc.SetBool(rec.Behaviour, val != 0);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeGetIntField(ulong scriptId, byte* fieldNameUtf8, int* outVal)
+    {
+        if (fieldNameUtf8 == null || outVal == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.GetInt == null)
+            return 0;
+        *outVal = acc.GetInt(rec.Behaviour);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeSetIntField(ulong scriptId, byte* fieldNameUtf8, int val)
+    {
+        if (fieldNameUtf8 == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.SetInt == null)
+            return 0;
+        acc.SetInt(rec.Behaviour, val);
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeGetVec3Field(ulong scriptId, byte* fieldNameUtf8, float* outX, float* outY, float* outZ)
+    {
+        if (fieldNameUtf8 == null || outX == null || outY == null || outZ == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.GetVec3 == null)
+            return 0;
+        Vector3 v = acc.GetVec3(rec.Behaviour);
+        *outX = v.X; *outY = v.Y; *outZ = v.Z;
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeSetVec3Field(ulong scriptId, byte* fieldNameUtf8, float x, float y, float z)
+    {
+        if (fieldNameUtf8 == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.SetVec3 == null)
+            return 0;
+        acc.SetVec3(rec.Behaviour, new Vector3(x, y, z));
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeGetColorField(ulong scriptId, byte* fieldNameUtf8, float* outR, float* outG, float* outB, float* outA)
+    {
+        if (fieldNameUtf8 == null || outR == null || outG == null || outB == null || outA == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.GetColor == null)
+            return 0;
+        Color c = acc.GetColor(rec.Behaviour);
+        *outR = c.R; *outG = c.G; *outB = c.B; *outA = c.A;
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeSetColorField(ulong scriptId, byte* fieldNameUtf8, float r, float g, float b, float a)
+    {
+        if (fieldNameUtf8 == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.SetColor == null)
+            return 0;
+        acc.SetColor(rec.Behaviour, new Color(r, g, b, a));
+        return 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeGetStringField(ulong scriptId, byte* fieldNameUtf8, byte* outUtf8, int capacity)
+    {
+        if (fieldNameUtf8 == null || outUtf8 == null || capacity <= 1) return -1;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.GetString == null)
+            return -1;
+        string val = acc.GetString(rec.Behaviour) ?? "";
+        byte[] utf8 = Encoding.UTF8.GetBytes(val);
+        int n = Math.Min(utf8.Length, capacity - 1);
+        Marshal.Copy(utf8, 0, (nint)outUtf8, n);
+        outUtf8[n] = 0;
+        return n;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int NativeSetStringField(ulong scriptId, byte* fieldNameUtf8, byte* valUtf8)
+    {
+        if (fieldNameUtf8 == null) return 0;
+        string? name = Marshal.PtrToStringUTF8((nint)fieldNameUtf8);
+        if (string.IsNullOrEmpty(name) ||
+            !_instances.TryGetValue(scriptId, out var rec) ||
+            !_fields.TryGetValue(rec.TypeName, out var map) ||
+            !map.TryGetValue(name, out var acc) ||
+            acc.SetString == null)
+            return 0;
+        string val = valUtf8 != null ? (Marshal.PtrToStringUTF8((nint)valUtf8) ?? "") : "";
+        acc.SetString(rec.Behaviour, val);
         return 1;
     }
 

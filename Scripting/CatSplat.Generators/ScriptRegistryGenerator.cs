@@ -144,6 +144,26 @@ public sealed class ScriptRegistryGenerator : IIncrementalGenerator
                     sb.AppendLine($"        RuntimeBridge.RegisterBoolField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
                     sb.AppendLine($"        RuntimeBridge.RegisterBoolField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
                 }
+                else if (f.TypeName == "int")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterIntField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", {FmtFloat(f.Min)}, {FmtFloat(f.Max)}, static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterIntField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", {FmtFloat(f.Min)}, {FmtFloat(f.Max)}, static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
+                else if (f.TypeName == "System.Numerics.Vector3")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterVec3Field(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterVec3Field(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
+                else if (f.TypeName == "CatSplat.SDK.Color")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterColorField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterColorField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name}, static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
+                else if (f.TypeName == "string" || f.TypeName == "string?")
+                {
+                    sb.AppendLine($"        RuntimeBridge.RegisterStringField(\"{b.FullTypeName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name} ?? \"\", static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                    sb.AppendLine($"        RuntimeBridge.RegisterStringField(\"{b.ShortName}\", \"{f.Name}\", \"{dn}\", static inst => ((global::{b.FullTypeName})inst).{f.Name} ?? \"\", static (inst, v) => ((global::{b.FullTypeName})inst).{f.Name} = v);");
+                }
             }
         }
         sb.AppendLine("    }");

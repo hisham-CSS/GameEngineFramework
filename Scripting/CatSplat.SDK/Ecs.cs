@@ -26,6 +26,59 @@ public interface ISystem
     void OnFixedUpdate(World world, float fixedDt) { }
 }
 
+public struct Color
+{
+    public float R;
+    public float G;
+    public float B;
+    public float A;
+
+    public Color(float r, float g, float b, float a = 1f) { R = r; G = g; B = b; A = a; }
+
+    public static Color White  => new(1f, 1f, 1f, 1f);
+    public static Color Black  => new(0f, 0f, 0f, 1f);
+    public static Color Red    => new(1f, 0f, 0f, 1f);
+    public static Color Green  => new(0f, 1f, 0f, 1f);
+    public static Color Blue   => new(0f, 0f, 1f, 1f);
+    public static Color Yellow => new(1f, 1f, 0f, 1f);
+}
+
+public readonly struct RaycastHit
+{
+    public Entity Entity { get; }
+    public Vector3 Point { get; }
+    public Vector3 Normal { get; }
+    public float Distance { get; }
+
+    public RaycastHit(Entity entity, Vector3 point, Vector3 normal, float distance)
+    {
+        Entity = entity;
+        Point = point;
+        Normal = normal;
+        Distance = distance;
+    }
+}
+
+public readonly struct CollisionInfo
+{
+    public Entity Other { get; }
+    public bool IsBegin { get; }
+    public bool IsTrigger { get; }
+    public Vector3 Point { get; }
+    public Vector3 Normal { get; }
+    public float Impulse { get; }
+
+    public CollisionInfo(Entity other, bool isBegin, bool isTrigger, Vector3 point, Vector3 normal, float impulse)
+    {
+        Other = other;
+        IsBegin = isBegin;
+        IsTrigger = isTrigger;
+        Point = point;
+        Normal = normal;
+        Impulse = impulse;
+    }
+}
+
 public abstract class EntityBehaviour
 {
     public Entity Self { get; internal set; } = null!;
@@ -34,6 +87,7 @@ public abstract class EntityBehaviour
     public virtual void OnStart() { }
     public virtual void OnUpdate(float dt) { }
     public virtual void OnFixedUpdate(float fixedDt) { }
+    public virtual void OnCollision(CollisionInfo collision) { }
     public virtual void OnDestroy() { }
 }
 
@@ -142,6 +196,27 @@ public sealed unsafe class Entity
             _vtable->Log(_vtable->UserData, Id, pl, pm);
     }
 
+    public Vector3 Velocity
+    {
+        get
+        {
+            if (_vtable == null) return Vector3.Zero;
+            CseVec3 v = default;
+            return _vtable->GetLinearVelocity(_vtable->UserData, Id, &v) != 0 ? v.ToVector3() : Vector3.Zero;
+        }
+        set
+        {
+            if (_vtable != null)
+                _vtable->SetLinearVelocity(_vtable->UserData, Id, CseVec3.FromVector3(value));
+        }
+    }
+
+    public bool AddImpulse(Vector3 impulse) =>
+        _vtable != null && _vtable->ApplyImpulse(_vtable->UserData, Id, CseVec3.FromVector3(impulse)) != 0;
+
+    public bool AddForce(Vector3 force) =>
+        _vtable != null && _vtable->ApplyForce(_vtable->UserData, Id, CseVec3.FromVector3(force)) != 0;
+
     public bool Destroy() => _vtable != null && _vtable->DestroyEntity(_vtable->UserData, Id) != 0;
 
     internal static byte[] ToUtf8Z(string s)
@@ -194,11 +269,77 @@ public sealed unsafe class World
         fixed (byte* pa = a) return _vtable->WasActionPressed(_vtable->UserData, pa) != 0;
     }
 
+    public bool WasActionReleased(string action)
+    {
+        byte[] a = Entity.ToUtf8Z(action);
+        fixed (byte* pa = a) return _vtable->WasActionReleased(_vtable->UserData, pa) != 0;
+    }
+
     public float ActionAxis(string axis)
     {
         byte[] a = Entity.ToUtf8Z(axis);
         fixed (byte* pa = a) return _vtable->ActionAxis(_vtable->UserData, pa);
     }
 
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit)
+    {
+        CseRayHit raw = default;
+        if (_vtable != null &&
+            _vtable->Raycast(_vtable->UserData,
+                             CseVec3.FromVector3(origin),
+                             CseVec3.FromVector3(direction),
+                             maxDistance, &raw) != 0)
+        {
+            hit = new RaycastHit(new Entity(_vtable, raw.Entity),
+                                 raw.Point.ToVector3(),
+                                 raw.Normal.ToVector3(),
+                                 raw.Distance);
+            return true;
+        }
+        hit = default;
+        return false;
+    }
+
     public float TimeSeconds => _vtable->TimeSeconds(_vtable->UserData);
+}
+
+// Unity-style static gameplay helpers backed by the active World.
+public static class Input
+{
+    public static bool IsActionDown(string action) =>
+        RuntimeBridge.ActiveWorld?.IsActionDown(action) ?? false;
+
+    public static bool WasActionPressed(string action) =>
+        RuntimeBridge.ActiveWorld?.WasActionPressed(action) ?? false;
+
+    public static bool WasActionReleased(string action) =>
+        RuntimeBridge.ActiveWorld?.WasActionReleased(action) ?? false;
+
+    public static float GetAxis(string axis) =>
+        RuntimeBridge.ActiveWorld?.ActionAxis(axis) ?? 0f;
+}
+
+public static class Physics
+{
+    public static bool AddImpulse(Entity entity, Vector3 impulse) =>
+        entity != null && entity.AddImpulse(impulse);
+
+    public static bool AddForce(Entity entity, Vector3 force) =>
+        entity != null && entity.AddForce(force);
+
+    public static void SetVelocity(Entity entity, Vector3 velocity)
+    {
+        if (entity != null) entity.Velocity = velocity;
+    }
+
+    public static Vector3 GetVelocity(Entity entity) =>
+        entity != null ? entity.Velocity : Vector3.Zero;
+
+    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit)
+    {
+        var w = RuntimeBridge.ActiveWorld;
+        if (w != null) return w.Raycast(origin, direction, maxDistance, out hit);
+        hit = default;
+        return false;
+    }
 }

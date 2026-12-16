@@ -15,13 +15,22 @@ public struct CseVec3
     public static CseVec3 FromVector3(Vector3 v) => new(v.X, v.Y, v.Z);
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct CseRayHit
+{
+    public ulong Entity;
+    public CseVec3 Point;
+    public CseVec3 Normal;
+    public float Distance;
+}
+
 // Byte-for-byte mirror of Engine/src/script/ScriptCAbi.h (CseScriptHostVTable).
 // Uses unmanaged Cdecl function pointers so calls work identically under
 // CoreCLR JIT (Editor) and NativeAOT / NativeAOT-LLVM (Shipping / WASM).
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct CseScriptHostVTable
 {
-    public const uint ExpectedAbiVersion = 1u;
+    public const uint ExpectedAbiVersion = 2u;
     public const ulong InvalidEntity = ulong.MaxValue;
 
     public uint AbiVersion;
@@ -54,6 +63,13 @@ public unsafe struct CseScriptHostVTable
 
     public delegate* unmanaged[Cdecl]<nint, byte*, byte> IsActionDown;
     public delegate* unmanaged[Cdecl]<nint, byte*, byte> WasActionPressed;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte> WasActionReleased;
     public delegate* unmanaged[Cdecl]<nint, byte*, float> ActionAxis;
     public delegate* unmanaged[Cdecl]<nint, float> TimeSeconds;
+
+    public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3, byte> ApplyImpulse;
+    public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3, byte> ApplyForce;
+    public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3, byte> SetLinearVelocity;
+    public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3*, byte> GetLinearVelocity;
+    public delegate* unmanaged[Cdecl]<nint, CseVec3, CseVec3, float, CseRayHit*, byte> Raycast;
 }

@@ -6,6 +6,7 @@
 // instance the backend already destroyed. The entity -> instance map lives
 // only in ScriptWorld, which is rebuilt after every bulk restore.
 
+#include <array>
 #include <map>
 #include <string>
 
@@ -26,8 +27,12 @@ namespace MyCoreEngine {
         // Authored [SerializeField] overrides persisted in Edit mode,
         // Undo/Redo snapshots, Play/Stop transitions, and scene.json.
         // Applied automatically whenever ScriptWorld::Build instantiates the script.
-        std::map<std::string, float> floatProps;
-        std::map<std::string, bool>  boolProps;
+        std::map<std::string, float>                floatProps;
+        std::map<std::string, bool>                 boolProps;
+        std::map<std::string, int>                  intProps;
+        std::map<std::string, std::array<float, 3>> vec3Props;
+        std::map<std::string, std::array<float, 4>> colorProps;
+        std::map<std::string, std::string>          stringProps;
     };
 
 } // namespace MyCoreEngine
