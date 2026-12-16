@@ -1049,6 +1049,9 @@ namespace {
             const auto& md = cpu.materials[i];
             auto mat = std::make_shared<MyCoreEngine::Material>(md.base);
             mat->albedoTex    = slot(md.albedo);
+            if (md.albedo >= 0 && (size_t)md.albedo < cpu.textures.size()) {
+                mat->albedoPath = cpu.textures[md.albedo].file;
+            }
             mat->normalTex    = slot(md.normal);
             mat->metallicTex  = slot(md.metallic);
             mat->roughnessTex = slot(md.roughness);

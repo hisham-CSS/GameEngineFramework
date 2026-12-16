@@ -177,11 +177,13 @@ namespace MyCoreEngine {
 
     struct RHIRayQueryDispatchDesc {
         RHIShaderHandle      computeShader{};
-        RHITextureHandle     outputTexture{};   // binding 0 (Texture_UAV)
-        RHIAccelStructHandle tlas{};            // binding 1 (RayTracingAccelStruct)
-        RHIBufferHandle      uniformBuffer{};   // binding 2 (ConstantBuffer, optional)
-        RHIBufferHandle      storageBuffer0{};  // binding 3 (StructuredBuffer_SRV, optional)
-        RHIBufferHandle      storageBuffer1{};  // binding 4 (StructuredBuffer_SRV, optional)
+        RHITextureHandle     outputTexture{};    // binding 0 (Texture_UAV)
+        RHIAccelStructHandle tlas{};             // binding 1 (RayTracingAccelStruct)
+        RHIBufferHandle      uniformBuffer{};    // binding 2 (ConstantBuffer, optional)
+        RHIBufferHandle      storageBuffer0{};   // binding 3 (StructuredBuffer_SRV, optional)
+        RHIBufferHandle      storageBuffer1{};   // binding 4 (StructuredBuffer_SRV, optional)
+        RHIBufferHandle      storageBuffer2{};   // binding 5 (StructuredBuffer_SRV, optional)
+        RHITextureHandle     sampledTexture0{};  // binding 6 (Texture_SRV) + binding 7 (Sampler)
         uint32_t             groupsX = 1;
         uint32_t             groupsY = 1;
         uint32_t             groupsZ = 1;

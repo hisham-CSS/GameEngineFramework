@@ -5,6 +5,7 @@
 #include "../core/Scene.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <stb_image.h>
 
 #include <algorithm>
 #include <cmath>
@@ -15,10 +16,15 @@ namespace MyCoreEngine {
 
     namespace {
 
+        constexpr uint32_t kAtlasGrid   = 4;
+        constexpr uint32_t kTileSize    = 512;
+        constexpr uint32_t kAtlasSize   = kAtlasGrid * kTileSize; // 2048x2048 RGBA8 (16 tiles)
+        constexpr uint32_t kMaxLights   = 64;
+
         struct alignas(16) SceneRayParamsUBO {
             uint32_t width;
             uint32_t height;
-            float    time;
+            uint32_t lightCount;
             float    fovTan;
             float    cameraPos[4];
             float    cameraForward[4];
@@ -29,11 +35,24 @@ namespace MyCoreEngine {
         };
 
         struct alignas(16) RTInstanceInfoGPU {
-            uint32_t normalOffset;
+            uint32_t vertexOffset;
             float    metallic;
             float    roughness;
             uint32_t flags;
             float    baseColor[4];
+            float    atlasRect[4]; // u0, v0, uSpan, vSpan
+        };
+
+        struct alignas(16) RTVertexAttrGPU {
+            float normalAndU[4]; // nx, ny, nz, u
+            float vAndPad[4];    // v, 0, 0, 0
+        };
+
+        struct alignas(16) RTLightGPU {
+            float posAndRange[4];
+            float colorAndInt[4];
+            float dirAndType[4];
+            float coneCos[4];
         };
 
         void mat4ToRowMajor3x4(const glm::mat4& m, float out[12]) {
@@ -42,56 +61,70 @@ namespace MyCoreEngine {
             out[8] = m[0][2]; out[9] = m[1][2]; out[10] = m[2][2]; out[11] = m[3][2];
         }
 
-        // Unit cube centered at origin [-0.5, 0.5]^3 (12 triangles = 36 vertices)
-        void makeUnitCubeGeometry(std::vector<float>& outPos, std::vector<float>& outNormals4) {
+        void makeUnitCubeGeometry(std::vector<float>& outPos, std::vector<RTVertexAttrGPU>& outAttrs) {
             const float v[8][3] = {
                 {-0.5f,-0.5f,-0.5f}, { 0.5f,-0.5f,-0.5f}, { 0.5f, 0.5f,-0.5f}, {-0.5f, 0.5f,-0.5f},
                 {-0.5f,-0.5f, 0.5f}, { 0.5f,-0.5f, 0.5f}, { 0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f}
             };
             const int faces[6][6] = {
-                {0,1,2, 0,2,3}, // -Z
-                {4,6,5, 4,7,6}, // +Z
-                {0,4,5, 0,5,1}, // -Y
-                {3,2,6, 3,6,7}, // +Y
-                {0,3,7, 0,7,4}, // -X
-                {1,5,6, 1,6,2}, // +X
+                {0,1,2, 0,2,3}, {4,6,5, 4,7,6}, {0,4,5, 0,5,1},
+                {3,2,6, 3,6,7}, {0,3,7, 0,7,4}, {1,5,6, 1,6,2},
             };
             const float fn[6][3] = {
                 {0,0,-1}, {0,0,1}, {0,-1,0}, {0,1,0}, {-1,0,0}, {1,0,0}
             };
+            const float uvs[6][2] = { {0,0}, {1,0}, {1,1}, {0,0}, {1,1}, {0,1} };
             outPos.reserve(36 * 3);
-            outNormals4.reserve(36 * 4);
+            outAttrs.reserve(36);
             for (int f = 0; f < 6; ++f) {
                 for (int k = 0; k < 6; ++k) {
                     const int i = faces[f][k];
                     outPos.push_back(v[i][0]);
                     outPos.push_back(v[i][1]);
                     outPos.push_back(v[i][2]);
-                    outNormals4.push_back(fn[f][0]);
-                    outNormals4.push_back(fn[f][1]);
-                    outNormals4.push_back(fn[f][2]);
-                    outNormals4.push_back(0.0f);
+                    RTVertexAttrGPU a{};
+                    a.normalAndU[0] = fn[f][0];
+                    a.normalAndU[1] = fn[f][1];
+                    a.normalAndU[2] = fn[f][2];
+                    a.normalAndU[3] = uvs[k][0];
+                    a.vAndPad[0]    = uvs[k][1];
+                    outAttrs.push_back(a);
                 }
             }
         }
 
-        void pushTriangleNormals(const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2,
-                                 const glm::vec3& n0, const glm::vec3& n1, const glm::vec3& n2,
-                                 std::vector<float>& outNormals4) {
-            glm::vec3 faceN = glm::cross(p1 - p0, p2 - p0);
+        void pushTriangleAttrs(const Vertex& v0, const Vertex& v1, const Vertex& v2,
+                               std::vector<RTVertexAttrGPU>& outAttrs) {
+            glm::vec3 faceN = glm::cross(v1.Position - v0.Position, v2.Position - v0.Position);
             const float fl = glm::length(faceN);
             faceN = (fl > 1e-6f) ? (faceN / fl) : glm::vec3(0.f, 1.f, 0.f);
-            auto emit = [&](const glm::vec3& n) {
-                const float l = glm::length(n);
-                const glm::vec3 nn = (l > 1e-4f) ? (n / l) : faceN;
-                outNormals4.push_back(nn.x);
-                outNormals4.push_back(nn.y);
-                outNormals4.push_back(nn.z);
-                outNormals4.push_back(0.0f);
+
+            auto emit = [&](const Vertex& v) {
+                const float l = glm::length(v.Normal);
+                const glm::vec3 nn = (l > 1e-4f) ? (v.Normal / l) : faceN;
+                RTVertexAttrGPU a{};
+                a.normalAndU[0] = nn.x;
+                a.normalAndU[1] = nn.y;
+                a.normalAndU[2] = nn.z;
+                a.normalAndU[3] = v.TexCoords.x;
+                a.vAndPad[0]    = v.TexCoords.y;
+                outAttrs.push_back(a);
             };
-            emit(n0);
-            emit(n1);
-            emit(n2);
+            emit(v0);
+            emit(v1);
+            emit(v2);
+        }
+
+        void tileRect(uint32_t tileIdx, float outRect[4]) {
+            const uint32_t tx = tileIdx % kAtlasGrid;
+            const uint32_t ty = tileIdx / kAtlasGrid;
+            // Half-texel inset prevents bilinear filtering bleed between adjacent tiles
+            const float pad = 1.0f / static_cast<float>(kAtlasSize);
+            const float inv = 1.0f / static_cast<float>(kAtlasGrid);
+            outRect[0] = tx * inv + pad;
+            outRect[1] = ty * inv + pad;
+            outRect[2] = inv - 2.0f * pad;
+            outRect[3] = inv - 2.0f * pad;
         }
 
     } // namespace
@@ -100,7 +133,7 @@ namespace MyCoreEngine {
         struct CachedBlas {
             RHIBufferHandle      vb{};
             RHIAccelStructHandle blas{};
-            uint32_t             normalOffset = 0; // in float4 elements inside allNormals
+            uint32_t             vertexOffset = 0; // in RTVertexAttrGPU elements
         };
 
         IRHIBackend*     rhi = nullptr;
@@ -114,14 +147,22 @@ namespace MyCoreEngine {
         CachedBlas       cubeBlas{};
         std::unordered_map<const Model*, CachedBlas> modelBlasCache;
 
-        // Global packed float4 vertex normals across all cached BLASes
-        std::vector<float> allNormals4;
-        RHIBufferHandle    normalsBuf{};
-        bool               normalsDirty = true;
+        // Global packed vertex normals + UVs across all cached BLASes
+        std::vector<RTVertexAttrGPU> allAttrs;
+        RHIBufferHandle              attrsBuf{};
+        bool                         attrsDirty = true;
 
-        // Per-frame instance material & normal-offset table
-        RHIBufferHandle    instancesBuf{};
-        size_t             instancesBufBytes = 0;
+        // Per-frame instance material/atlas table + dynamic lights buffer
+        RHIBufferHandle              instancesBuf{};
+        size_t                       instancesBufBytes = 0;
+        RHIBufferHandle              lightsBuf{};
+
+        // 2048x2048 RGBA8 diffuse texture atlas (tile 0 = solid white, tiles 1..15 = loaded textures)
+        std::vector<uint8_t>                      atlasPixels;
+        std::unordered_map<std::string, uint32_t> atlasTileByPath;
+        uint32_t                                  nextAtlasTile = 1;
+        RHITextureHandle                          atlasTex{};
+        bool                                      atlasDirty = true;
 
         RHIAccelStructHandle tlas{};
         uint32_t             tlasCapacity = 0;
@@ -130,8 +171,87 @@ namespace MyCoreEngine {
         float            lastGpuMs = 0.0f;
         std::string      lastError;
 
+        void initAtlasWhiteTile() {
+            atlasPixels.assign(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4u, 255u);
+            atlasTileByPath.clear();
+            nextAtlasTile = 1;
+            atlasDirty = true;
+        }
+
+        uint32_t getOrLoadAtlasTile(const std::string& path) {
+            if (path.empty()) return 0; // white tile
+            auto it = atlasTileByPath.find(path);
+            if (it != atlasTileByPath.end()) return it->second;
+            if (nextAtlasTile >= kAtlasGrid * kAtlasGrid) return 0; // atlas full -> white fallback
+
+            stbi_set_flip_vertically_on_load_thread(1);
+            int w = 0, h = 0, c = 0;
+            unsigned char* src = stbi_load(path.c_str(), &w, &h, &c, 4);
+            if (!src || w <= 0 || h <= 0) {
+                if (src) stbi_image_free(src);
+                atlasTileByPath[path] = 0;
+                return 0;
+            }
+
+            const uint32_t tileIdx = nextAtlasTile++;
+            const uint32_t tx = (tileIdx % kAtlasGrid) * kTileSize;
+            const uint32_t ty = (tileIdx / kAtlasGrid) * kTileSize;
+
+            // Bilinear resample src (w x h) -> tile (kTileSize x kTileSize)
+            for (uint32_t y = 0; y < kTileSize; ++y) {
+                const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(h) / static_cast<float>(kTileSize) - 0.5f;
+                const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, h - 1);
+                const int y1 = std::min(y0 + 1, h - 1);
+                const float wy = std::clamp(fy - y0, 0.0f, 1.0f);
+
+                for (uint32_t x = 0; x < kTileSize; ++x) {
+                    const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(w) / static_cast<float>(kTileSize) - 0.5f;
+                    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, w - 1);
+                    const int x1 = std::min(x0 + 1, w - 1);
+                    const float wx = std::clamp(fx - x0, 0.0f, 1.0f);
+
+                    const uint8_t* p00 = src + (static_cast<size_t>(y0) * w + x0) * 4u;
+                    const uint8_t* p10 = src + (static_cast<size_t>(y0) * w + x1) * 4u;
+                    const uint8_t* p01 = src + (static_cast<size_t>(y1) * w + x0) * 4u;
+                    const uint8_t* p11 = src + (static_cast<size_t>(y1) * w + x1) * 4u;
+
+                    uint8_t* dst = atlasPixels.data() + (static_cast<size_t>(ty + y) * kAtlasSize + (tx + x)) * 4u;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        const float top = p00[ch] * (1.f - wx) + p10[ch] * wx;
+                        const float bot = p01[ch] * (1.f - wx) + p11[ch] * wx;
+                        const float val = top * (1.f - wy) + bot * wy;
+                        dst[ch] = static_cast<uint8_t>(std::clamp(val + 0.5f, 0.0f, 255.0f));
+                    }
+                }
+            }
+
+            stbi_image_free(src);
+            atlasTileByPath[path] = tileIdx;
+            atlasDirty = true;
+            CSE_LOG_INFO("RHI", "Vulkan RT Atlas: loaded tile " + std::to_string(tileIdx) + " <- " + path);
+            return tileIdx;
+        }
+
+        bool syncAtlasTexture() {
+            if (!atlasDirty && atlasTex.IsValid()) return true;
+            if (atlasTex.IsValid()) {
+                rhi->DestroyTexture(atlasTex);
+                atlasTex = {};
+            }
+            RHITextureDesc td;
+            td.width = kAtlasSize;
+            td.height = kAtlasSize;
+            td.format = TextureFormat::RGBA8_UNORM;
+            td.initialData = atlasPixels.data();
+            td.debugName = "RTDiffuseAtlas2048";
+            atlasTex = rhi->CreateTexture(td);
+            if (!atlasTex.IsValid()) return false;
+            atlasDirty = false;
+            return true;
+        }
+
         CachedBlas buildBlas(const std::vector<float>& positions,
-                             const std::vector<float>& normals4,
+                             const std::vector<RTVertexAttrGPU>& attrs,
                              const char* name) {
             CachedBlas cb{};
             if (!rhi || positions.size() < 9) return cb;
@@ -158,9 +278,9 @@ namespace MyCoreEngine {
                 return {};
             }
 
-            cb.normalOffset = static_cast<uint32_t>(allNormals4.size() / 4);
-            allNormals4.insert(allNormals4.end(), normals4.begin(), normals4.end());
-            normalsDirty = true;
+            cb.vertexOffset = static_cast<uint32_t>(allAttrs.size());
+            allAttrs.insert(allAttrs.end(), attrs.begin(), attrs.end());
+            attrsDirty = true;
             return cb;
         }
 
@@ -172,14 +292,14 @@ namespace MyCoreEngine {
             }
 
             std::vector<float> tris;
-            std::vector<float> norms;
+            std::vector<RTVertexAttrGPU> attrs;
             for (const auto& mesh : model->Meshes()) {
                 const auto& verts = mesh.Vertices();
                 const auto& idxs = mesh.Indices();
                 if (!idxs.empty()) {
                     const size_t triNum = idxs.size() / 3;
                     tris.reserve(tris.size() + triNum * 9);
-                    norms.reserve(norms.size() + triNum * 12);
+                    attrs.reserve(attrs.size() + triNum * 3);
                     for (size_t t = 0; t + 2 < idxs.size(); t += 3) {
                         const unsigned i0 = idxs[t], i1 = idxs[t + 1], i2 = idxs[t + 2];
                         if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
@@ -189,13 +309,12 @@ namespace MyCoreEngine {
                         tris.push_back(v0.Position.x); tris.push_back(v0.Position.y); tris.push_back(v0.Position.z);
                         tris.push_back(v1.Position.x); tris.push_back(v1.Position.y); tris.push_back(v1.Position.z);
                         tris.push_back(v2.Position.x); tris.push_back(v2.Position.y); tris.push_back(v2.Position.z);
-                        pushTriangleNormals(v0.Position, v1.Position, v2.Position,
-                                            v0.Normal, v1.Normal, v2.Normal, norms);
+                        pushTriangleAttrs(v0, v1, v2, attrs);
                     }
                 } else {
                     const size_t triNum = verts.size() / 3;
                     tris.reserve(tris.size() + triNum * 9);
-                    norms.reserve(norms.size() + triNum * 12);
+                    attrs.reserve(attrs.size() + triNum * 3);
                     for (size_t t = 0; t + 2 < verts.size(); t += 3) {
                         const auto& v0 = verts[t];
                         const auto& v1 = verts[t + 1];
@@ -203,34 +322,33 @@ namespace MyCoreEngine {
                         tris.push_back(v0.Position.x); tris.push_back(v0.Position.y); tris.push_back(v0.Position.z);
                         tris.push_back(v1.Position.x); tris.push_back(v1.Position.y); tris.push_back(v1.Position.z);
                         tris.push_back(v2.Position.x); tris.push_back(v2.Position.y); tris.push_back(v2.Position.z);
-                        pushTriangleNormals(v0.Position, v1.Position, v2.Position,
-                                            v0.Normal, v1.Normal, v2.Normal, norms);
+                        pushTriangleAttrs(v0, v1, v2, attrs);
                     }
                 }
             }
             CachedBlas cb = (tris.size() >= 9)
-                ? buildBlas(tris, norms, model->SourcePath().empty() ? "Model" : model->SourcePath().c_str())
+                ? buildBlas(tris, attrs, model->SourcePath().empty() ? "Model" : model->SourcePath().c_str())
                 : CachedBlas{};
             auto [ins, _] = modelBlasCache.emplace(model, cb);
             return ins->second.blas.IsValid() ? ins->second : cubeBlas;
         }
 
-        bool syncNormalsBuffer() {
-            if (!normalsDirty && normalsBuf.IsValid()) return true;
-            if (allNormals4.empty()) return false;
-            if (normalsBuf.IsValid()) {
-                rhi->DestroyBuffer(normalsBuf);
-                normalsBuf = {};
+        bool syncAttrsBuffer() {
+            if (!attrsDirty && attrsBuf.IsValid()) return true;
+            if (allAttrs.empty()) return false;
+            if (attrsBuf.IsValid()) {
+                rhi->DestroyBuffer(attrsBuf);
+                attrsBuf = {};
             }
             RHIBufferDesc bd;
-            bd.sizeBytes = allNormals4.size() * sizeof(float);
-            bd.structStride = sizeof(float) * 4;
+            bd.sizeBytes = allAttrs.size() * sizeof(RTVertexAttrGPU);
+            bd.structStride = sizeof(RTVertexAttrGPU);
             bd.usageFlags = static_cast<uint32_t>(BufferUsage::Storage);
-            bd.initialData = allNormals4.data();
-            bd.debugName = "RTGlobalNormals";
-            normalsBuf = rhi->CreateBuffer(bd);
-            if (!normalsBuf.IsValid()) return false;
-            normalsDirty = false;
+            bd.initialData = allAttrs.data();
+            bd.debugName = "RTGlobalVertexAttrs";
+            attrsBuf = rhi->CreateBuffer(bd);
+            if (!attrsBuf.IsValid()) return false;
+            attrsDirty = false;
             return true;
         }
 
@@ -338,15 +456,26 @@ namespace MyCoreEngine {
         ubDesc.usageFlags = static_cast<uint32_t>(BufferUsage::Uniform);
         ubDesc.debugName = "RTSceneParamsUBO";
         impl_->ubo = rhi->CreateBuffer(ubDesc);
-        if (!impl_->ubo.IsValid()) {
-            impl_->lastError = "Failed to create RTSceneParamsUBO";
+
+        RHIBufferDesc lbDesc;
+        lbDesc.sizeBytes = sizeof(RTLightGPU) * kMaxLights;
+        lbDesc.structStride = sizeof(RTLightGPU);
+        lbDesc.usageFlags = static_cast<uint32_t>(BufferUsage::Storage);
+        lbDesc.debugName = "RTSceneLights";
+        impl_->lightsBuf = rhi->CreateBuffer(lbDesc);
+
+        if (!impl_->ubo.IsValid() || !impl_->lightsBuf.IsValid()) {
+            impl_->lastError = "Failed to create RTSceneParamsUBO / RTSceneLights";
             Shutdown();
             return false;
         }
 
-        std::vector<float> cubePos, cubeNorm;
-        makeUnitCubeGeometry(cubePos, cubeNorm);
-        impl_->cubeBlas = impl_->buildBlas(cubePos, cubeNorm, "RTUnitCube");
+        impl_->initAtlasWhiteTile();
+
+        std::vector<float> cubePos;
+        std::vector<RTVertexAttrGPU> cubeAttrs;
+        makeUnitCubeGeometry(cubePos, cubeAttrs);
+        impl_->cubeBlas = impl_->buildBlas(cubePos, cubeAttrs, "RTUnitCube");
         if (!impl_->cubeBlas.blas.IsValid()) {
             impl_->lastError = "Failed to build unit cube BLAS";
             Shutdown();
@@ -365,8 +494,10 @@ namespace MyCoreEngine {
 
         if (impl_->tlas.IsValid())          rhi->DestroyAccelerationStructure(impl_->tlas);
         if (impl_->outputTex.IsValid())     rhi->DestroyTexture(impl_->outputTex);
+        if (impl_->atlasTex.IsValid())      rhi->DestroyTexture(impl_->atlasTex);
+        if (impl_->lightsBuf.IsValid())     rhi->DestroyBuffer(impl_->lightsBuf);
         if (impl_->instancesBuf.IsValid())  rhi->DestroyBuffer(impl_->instancesBuf);
-        if (impl_->normalsBuf.IsValid())    rhi->DestroyBuffer(impl_->normalsBuf);
+        if (impl_->attrsBuf.IsValid())      rhi->DestroyBuffer(impl_->attrsBuf);
         if (impl_->ubo.IsValid())           rhi->DestroyBuffer(impl_->ubo);
         if (impl_->computeShader.IsValid()) rhi->DestroyShader(impl_->computeShader);
 
@@ -378,17 +509,22 @@ namespace MyCoreEngine {
         destroyBlas(impl_->cubeBlas);
         for (auto& [ptr, cb] : impl_->modelBlasCache) destroyBlas(cb);
         impl_->modelBlasCache.clear();
-        impl_->allNormals4.clear();
+        impl_->allAttrs.clear();
+        impl_->atlasPixels.clear();
+        impl_->atlasTileByPath.clear();
 
         impl_->tlas = {};
         impl_->tlasCapacity = 0;
         impl_->outputTex = {};
         impl_->outputW = 0;
         impl_->outputH = 0;
+        impl_->atlasTex = {};
+        impl_->atlasDirty = true;
+        impl_->lightsBuf = {};
         impl_->instancesBuf = {};
         impl_->instancesBufBytes = 0;
-        impl_->normalsBuf = {};
-        impl_->normalsDirty = true;
+        impl_->attrsBuf = {};
+        impl_->attrsDirty = true;
         impl_->ubo = {};
         impl_->computeShader = {};
         impl_->rhi = nullptr;
@@ -407,10 +543,6 @@ namespace MyCoreEngine {
 
         scene.UpdateTransforms();
 
-        // Check whether the scene has real ModelComponents; if so, render ONLY
-        // real ModelComponents (matching the OpenGL renderer 1-to-1 with zero
-        // synthetic floor or mystery cubes for empty/HUD entities). Only fall
-        // back to cube proxies for bare Transform-only scenes (headless tests).
         auto& reg = scene.registry;
         bool sceneHasModels = false;
         for (auto e : reg.view<Transform, ModelComponent>()) {
@@ -424,17 +556,25 @@ namespace MyCoreEngine {
         std::vector<RTInstanceInfoGPU>     instanceInfos;
 
         auto pickMaterial = [&](entt::entity e, const Model* model) -> Material {
-            Material m;
             if (auto* ov = reg.try_get<MaterialOverrides>(e)) {
                 auto it = ov->byIndex.find(0);
                 if (it != ov->byIndex.end() && it->second) return *it->second;
             }
-            if (model && !model->Materials().empty()) {
+            if (model) {
+                // Prefer the first mesh's assigned material (carries the real diffuse texture!)
+                for (const auto& mesh : model->Meshes()) {
+                    if (mesh.GetMaterial() && !mesh.GetMaterial()->albedoPath.empty()) {
+                        return *mesh.GetMaterial();
+                    }
+                }
+                for (const auto& mh : model->Materials()) {
+                    if (mh && !mh->albedoPath.empty()) return *mh;
+                }
                 for (const auto& mh : model->Materials()) {
                     if (mh) return *mh;
                 }
             }
-            return m;
+            return Material{};
         };
 
         for (auto e : reg.view<Transform>()) {
@@ -450,6 +590,7 @@ namespace MyCoreEngine {
             if (!cb.blas.IsValid()) continue;
 
             const Material mat = pickMaterial(e, model);
+            const uint32_t tileIdx = impl_->getOrLoadAtlasTile(mat.albedoPath);
             const uint32_t id = static_cast<uint32_t>(instances.size());
 
             RHIRayTracingInstance inst;
@@ -460,7 +601,7 @@ namespace MyCoreEngine {
             instances.push_back(inst);
 
             RTInstanceInfoGPU info{};
-            info.normalOffset = cb.normalOffset;
+            info.vertexOffset = cb.vertexOffset;
             info.metallic = mat.metallic;
             info.roughness = std::clamp(mat.roughness, 0.05f, 1.0f);
             info.flags = 0;
@@ -468,28 +609,61 @@ namespace MyCoreEngine {
             info.baseColor[1] = mat.baseColor.g;
             info.baseColor[2] = mat.baseColor.b;
             info.baseColor[3] = 1.0f;
+            tileRect(tileIdx, info.atlasRect);
             instanceInfos.push_back(info);
         }
 
-        // Empty scene guard: keep a single invisible degenerate or sky-only dispatch safe
         if (instances.empty()) {
             RHIRayTracingInstance dummy;
             dummy.blas = impl_->cubeBlas.blas;
             dummy.instanceID = 0;
-            dummy.instanceMask = 0x00; // masked out so primary rays see pure sky
+            dummy.instanceMask = 0x00;
             instances.push_back(dummy);
             RTInstanceInfoGPU info{};
-            info.normalOffset = impl_->cubeBlas.normalOffset;
+            info.vertexOffset = impl_->cubeBlas.vertexOffset;
             info.roughness = 0.5f;
             info.baseColor[0] = info.baseColor[1] = info.baseColor[2] = info.baseColor[3] = 1.0f;
+            tileRect(0, info.atlasRect);
             instanceInfos.push_back(info);
         }
 
-        if (!impl_->syncNormalsBuffer() ||
+        // Gather dynamic Point & Spot lights from ECS
+        std::vector<RTLightGPU> lights;
+        for (auto [e, xf, lc] : reg.view<Transform, LightComponent>().each()) {
+            if (!lc.enabled || lc.intensity <= 0.0f || lc.range <= 0.0f) continue;
+            if (lights.size() >= kMaxLights) break;
+            RTLightGPU lg{};
+            const glm::vec3 worldPos(xf.modelMatrix[3]);
+            const glm::vec3 worldDir = glm::normalize(glm::vec3(xf.modelMatrix * glm::vec4(0.f, 0.f, -1.f, 0.f)));
+            lg.posAndRange[0] = worldPos.x;
+            lg.posAndRange[1] = worldPos.y;
+            lg.posAndRange[2] = worldPos.z;
+            lg.posAndRange[3] = lc.range;
+            lg.colorAndInt[0] = lc.color.r;
+            lg.colorAndInt[1] = lc.color.g;
+            lg.colorAndInt[2] = lc.color.b;
+            lg.colorAndInt[3] = lc.intensity;
+            lg.dirAndType[0]  = worldDir.x;
+            lg.dirAndType[1]  = worldDir.y;
+            lg.dirAndType[2]  = worldDir.z;
+            lg.dirAndType[3]  = (lc.type == LightType::Spot) ? 1.0f : 0.0f;
+            const float innerRad = glm::radians(std::clamp(lc.innerAngleDeg, 0.f, 89.f));
+            const float outerRad = glm::radians(std::clamp(std::max(lc.outerAngleDeg, lc.innerAngleDeg + 0.5f), 0.5f, 89.5f));
+            lg.coneCos[0] = std::cos(innerRad);
+            lg.coneCos[1] = std::cos(outerRad);
+            lights.push_back(lg);
+        }
+        const uint32_t activeLights = static_cast<uint32_t>(lights.size());
+        if (!lights.empty()) {
+            impl_->rhi->UpdateBuffer(impl_->lightsBuf, 0, lights.data(), lights.size() * sizeof(RTLightGPU));
+        }
+
+        if (!impl_->syncAttrsBuffer() ||
+            !impl_->syncAtlasTexture() ||
             !impl_->uploadInstancesBuffer(instanceInfos) ||
             !impl_->ensureTlasCapacity(static_cast<uint32_t>(instances.size())) ||
             !impl_->ensureOutputTexture(width, height)) {
-            impl_->lastError = "Failed to allocate RT GPU buffers/TLAS/output texture";
+            impl_->lastError = "Failed to allocate RT GPU buffers/atlas/TLAS/output texture";
             return false;
         }
 
@@ -516,7 +690,7 @@ namespace MyCoreEngine {
         SceneRayParamsUBO params{};
         params.width = width;
         params.height = height;
-        params.time = timeSeconds;
+        params.lightCount = activeLights;
         params.fovTan = std::tan(glm::radians(std::clamp(camera.fovDeg, 15.0f, 120.0f) * 0.5f));
         params.cameraPos[0] = camera.position.x;
         params.cameraPos[1] = camera.position.y;
@@ -530,7 +704,7 @@ namespace MyCoreEngine {
         params.sunColor[0]      = sunCol.r;
         params.sunColor[1]      = sunCol.g;
         params.sunColor[2]      = sunCol.b;
-        params.sunColor[3]      = 1.0f;
+        params.sunColor[3]      = timeSeconds;
 
         if (!impl_->rhi->UpdateBuffer(impl_->ubo, 0, &params, sizeof(params))) {
             impl_->lastError = "Failed to update RTSceneParamsUBO";
@@ -538,12 +712,14 @@ namespace MyCoreEngine {
         }
 
         RHIRayQueryDispatchDesc disp;
-        disp.computeShader  = impl_->computeShader;
-        disp.outputTexture  = impl_->outputTex;
-        disp.tlas           = impl_->tlas;
-        disp.uniformBuffer  = impl_->ubo;
-        disp.storageBuffer0 = impl_->instancesBuf;
-        disp.storageBuffer1 = impl_->normalsBuf;
+        disp.computeShader   = impl_->computeShader;
+        disp.outputTexture   = impl_->outputTex;
+        disp.tlas            = impl_->tlas;
+        disp.uniformBuffer   = impl_->ubo;
+        disp.storageBuffer0  = impl_->instancesBuf;
+        disp.storageBuffer1  = impl_->attrsBuf;
+        disp.storageBuffer2  = impl_->lightsBuf;
+        disp.sampledTexture0 = impl_->atlasTex;
         disp.groupsX = (width + 7u) / 8u;
         disp.groupsY = (height + 7u) / 8u;
         disp.groupsZ = 1u;

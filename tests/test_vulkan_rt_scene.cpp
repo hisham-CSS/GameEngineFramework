@@ -91,6 +91,31 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
               << " orbitDiffPixels=" << diffPixels << "\n";
     EXPECT_GT(diffPixels, 500u);
 
+    // Frame 3: drop a bright red Point Light in front of the arch -> must visibly light the scene!
+    {
+        const entt::entity lt = reg.create();
+        reg.emplace<Name>(lt, "RedPointLight");
+        Transform xf;
+        xf.position = { 0.0f, 1.2f, -1.8f };
+        reg.emplace<Transform>(lt, xf);
+        LightComponent lc;
+        lc.type = LightType::Point;
+        lc.color = { 1.0f, 0.1f, 0.05f };
+        lc.intensity = 25.0f;
+        lc.range = 12.0f;
+        lc.enabled = true;
+        reg.emplace<LightComponent>(lt, lc);
+
+        std::vector<uint8_t> frameLit;
+        ASSERT_TRUE(rt.RenderScene(scene, camA, kW, kH, 2.0f, frameLit)) << rt.LastError();
+        uint32_t redBoostPixels = 0;
+        for (size_t i = 0; i < frameA.size(); i += 4) {
+            if (int(frameLit[i]) - int(frameA[i]) > 15) ++redBoostPixels;
+        }
+        std::cout << "[VulkanRTScene] PointLight redBoostPixels=" << redBoostPixels << "\n";
+        EXPECT_GT(redBoostPixels, 200u);
+    }
+
     rt.Shutdown();
     vk->EndFrame();
     EXPECT_EQ(vk->LiveResourceCount(), 0u);

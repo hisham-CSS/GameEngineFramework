@@ -116,6 +116,7 @@ namespace MyCoreEngine {
 
         nvrhi::vulkan::DeviceHandle  nvrhiDevice;
         nvrhi::CommandListHandle     uploadCmd;
+        nvrhi::SamplerHandle         linearSampler;
         float                        lastGpuFrameMs = 0.0f;
 
         uint64_t nextId = 1;
@@ -323,6 +324,12 @@ namespace MyCoreEngine {
             return false;
         }
         impl_->uploadCmd = impl_->nvrhiDevice->createCommandList();
+        {
+            nvrhi::SamplerDesc sampDesc;
+            sampDesc.setAllAddressModes(nvrhi::SamplerAddressMode::ClampToEdge);
+            sampDesc.setAllFilters(true);
+            impl_->linearSampler = impl_->nvrhiDevice->createSampler(sampDesc);
+        }
 
         // Populate real hardware capabilities
         VkPhysicalDeviceProperties props{};
@@ -367,6 +374,7 @@ namespace MyCoreEngine {
         impl_->shaders.clear();
         impl_->textures.clear();
         impl_->buffers.clear();
+        impl_->linearSampler = nullptr;
         impl_->uploadCmd = nullptr;
         if (impl_->nvrhiDevice) {
             impl_->nvrhiDevice->runGarbageCollection();
@@ -468,6 +476,24 @@ namespace MyCoreEngine {
 
         nvrhi::TextureHandle tex = impl_->nvrhiDevice->createTexture(td);
         if (!tex) return {};
+
+        if (desc.initialData && impl_->uploadCmd) {
+            size_t bytesPerPixel = 4;
+            switch (desc.format) {
+            case TextureFormat::R8_UNORM:    bytesPerPixel = 1;  break;
+            case TextureFormat::RGBA8_UNORM:
+            case TextureFormat::RGBA8_SRGB:  bytesPerPixel = 4;  break;
+            case TextureFormat::RGBA16F:     bytesPerPixel = 8;  break;
+            case TextureFormat::RGBA32F:     bytesPerPixel = 16; break;
+            default:                         bytesPerPixel = 4;  break;
+            }
+            impl_->uploadCmd->open();
+            impl_->uploadCmd->writeTexture(tex, 0, 0, desc.initialData,
+                                           static_cast<size_t>(desc.width) * bytesPerPixel);
+            impl_->uploadCmd->close();
+            impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+            impl_->nvrhiDevice->waitForIdle();
+        }
 
         const uint64_t id = impl_->nextId++;
         impl_->textures.emplace(id, std::move(tex));
@@ -692,6 +718,18 @@ namespace MyCoreEngine {
             if (it == impl_->buffers.end()) return false;
             sb1 = it->second;
         }
+        nvrhi::IBuffer* sb2 = nullptr;
+        if (desc.storageBuffer2.IsValid()) {
+            auto it = impl_->buffers.find(desc.storageBuffer2.id);
+            if (it == impl_->buffers.end()) return false;
+            sb2 = it->second;
+        }
+        nvrhi::ITexture* srvTex0 = nullptr;
+        if (desc.sampledTexture0.IsValid()) {
+            auto it = impl_->textures.find(desc.sampledTexture0.id);
+            if (it == impl_->textures.end()) return false;
+            srvTex0 = it->second;
+        }
 
         nvrhi::VulkanBindingOffsets zeroOffsets{};
         zeroOffsets.shaderResource = 0;
@@ -704,9 +742,14 @@ namespace MyCoreEngine {
         layoutDesc.bindingOffsets = zeroOffsets;
         layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
         layoutDesc.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(1));
-        if (ubo) layoutDesc.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
-        if (sb0) layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3));
-        if (sb1) layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4));
+        if (ubo)     layoutDesc.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(2));
+        if (sb0)     layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3));
+        if (sb1)     layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4));
+        if (sb2)     layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5));
+        if (srvTex0) {
+            layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(6));
+            layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(7));
+        }
 
         nvrhi::BindingLayoutHandle layout = impl_->nvrhiDevice->createBindingLayout(layoutDesc);
         if (!layout) {
@@ -727,9 +770,14 @@ namespace MyCoreEngine {
         nvrhi::BindingSetDesc setDesc;
         setDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(0, txIt->second));
         setDesc.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(1, asIt->second));
-        if (ubo) setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
-        if (sb0) setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, sb0));
-        if (sb1) setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, sb1));
+        if (ubo)     setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, ubo));
+        if (sb0)     setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, sb0));
+        if (sb1)     setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, sb1));
+        if (sb2)     setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, sb2));
+        if (srvTex0) {
+            setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(6, srvTex0));
+            setDesc.addItem(nvrhi::BindingSetItem::Sampler(7, impl_->linearSampler));
+        }
         nvrhi::BindingSetHandle bindingSet = impl_->nvrhiDevice->createBindingSet(setDesc, layout);
         if (!bindingSet) {
             CSE_LOG_ERROR("RHI", "DispatchRayQueryCompute: createBindingSet failed");
