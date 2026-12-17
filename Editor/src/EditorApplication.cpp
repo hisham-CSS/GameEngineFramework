@@ -1550,10 +1550,32 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             ImGui::Checkbox("Ray-Traced AO (RTAO)", &rtEnableRtao_);
             ImGui::Checkbox("Soft Area Sun Shadows", &rtEnableSoftShadows_);
             ImGui::Checkbox("2nd-Bounce Reflections", &enableRayTracing_);
-            ImGui::SetNextItemWidth(140.f);
-            ImGui::SliderFloat("Exposure", &rtExposure_, 0.25f, 3.0f, "%.2f");
-            ImGui::SetNextItemWidth(140.f);
-            ImGui::SliderFloat("Res Scale", &rtResScale_, 0.50f, 1.0f, "%.0f%%");
+            ImGui::SetNextItemWidth(168.f);
+            ImGui::SliderFloat("Exposure", &rtExposure_, 0.25f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetNextItemWidth(168.f);
+            {
+                static constexpr float kResScaleSteps[] = { 0.25f, 0.50f, 0.67f, 0.75f, 1.00f, 1.25f, 1.50f };
+                static constexpr const char* kResScaleLabels[] = {
+                    "25% (Ultra Perf)",
+                    "50% (Performance)",
+                    "67% (Balanced)",
+                    "75% (Quality)",
+                    "100% (Native)",
+                    "125% (Supersample)",
+                    "150% (Ultra Sharp)"
+                };
+                constexpr int kNumSteps = static_cast<int>(sizeof(kResScaleSteps) / sizeof(kResScaleSteps[0]));
+                int stageIdx = 3; // default 75% (Quality)
+                float bestDiff = 999.f;
+                for (int i = 0; i < kNumSteps; ++i) {
+                    const float d = std::fabs(rtResScale_ - kResScaleSteps[i]);
+                    if (d < bestDiff) { bestDiff = d; stageIdx = i; }
+                }
+                if (ImGui::SliderInt("Res Scale", &stageIdx, 0, kNumSteps - 1,
+                                     kResScaleLabels[stageIdx], ImGuiSliderFlags_AlwaysClamp)) {
+                    rtResScale_ = kResScaleSteps[std::clamp(stageIdx, 0, kNumSteps - 1)];
+                }
+            }
             ImGui::Separator();
             ImGui::TextDisabled("RT Size: %ux%u | Path: %s | HDRI: %s",
                                 sceneRtInterop_.lastW, sceneRtInterop_.lastH,
@@ -3493,12 +3515,14 @@ uint64_t EditorApplication::renderVulkanRtViewport_(MyCoreEngine::Scene& scene,
         return 0;
     }
 
-    const uint32_t maxW = (rtResScale_ >= 0.95f && (nativeVulkanMode_ || !rtInteropProbed_ || rtInteropSupported_)) ? 1920u : 1280u;
-    const uint32_t maxH = (rtResScale_ >= 0.95f && (nativeVulkanMode_ || !rtInteropProbed_ || rtInteropSupported_)) ? 1080u : 720u;
-    uint32_t rtW = std::clamp<uint32_t>(static_cast<uint32_t>(viewW * rtResScale_), 16u, maxW);
-    uint32_t rtH = std::clamp<uint32_t>(static_cast<uint32_t>(viewH * rtResScale_), 16u, maxH);
-    rtW = std::max(16u, (rtW / 8u) * 8u);
-    rtH = std::max(16u, (rtH / 8u) * 8u);
+    const float clampedScale = std::clamp(rtResScale_, 0.25f, 1.50f);
+    const bool fastGpuPath = nativeVulkanMode_ || !rtInteropProbed_ || rtInteropSupported_;
+    const uint32_t maxW = fastGpuPath ? 2560u : 1280u;
+    const uint32_t maxH = fastGpuPath ? 1440u : 720u;
+    uint32_t rtW = std::clamp<uint32_t>(static_cast<uint32_t>(viewW * clampedScale), 64u, maxW);
+    uint32_t rtH = std::clamp<uint32_t>(static_cast<uint32_t>(viewH * clampedScale), 64u, maxH);
+    rtW = std::max(64u, (rtW / 8u) * 8u);
+    rtH = std::max(64u, (rtH / 8u) * 8u);
 
     // Debounce reallocations while dragging a dock splitter (prevents 60x/s VkImage churn)
     if (vp.lastW != 0 && vp.lastH != 0 && (rtW != vp.lastW || rtH != vp.lastH) &&
