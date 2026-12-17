@@ -211,6 +211,14 @@ private:
                        const std::shared_ptr<MyCoreEngine::Model>& model,
                        entt::entity target);
 
+    // Transient 3D preview actors + 3D viewport debug overlay emitted by title panels
+    // (excluded from Scene Save, UndoHistory, and Play mode snapshots).
+    void syncTitlePreview_(MyCoreEngine::Scene& scene, const editor::PreviewSceneRequest& preview);
+    void clearTitlePreview_(MyCoreEngine::Scene& scene);
+    void drawViewportOverlay_(const editor::ViewportOverlay& overlay,
+                              const glm::mat4& view, const glm::mat4& proj,
+                              float rectX, float rectY, float rectW, float rectH);
+
     EditorImGuiLayer ui_;                 // <-- persistent member
     SceneHierarchyPanel hierarchy_;
     InspectorPanel      inspector_;
@@ -224,6 +232,8 @@ private:
     // beside the built-in panels rather than off in some extension section,
     // because as far as the UI loop is concerned it is one more thing to draw.
     editor::PanelRegistry titlePanels_;
+    std::vector<entt::entity> titlePreviewEntities_;
+    std::vector<std::shared_ptr<MyCoreEngine::Material>> titlePreviewMaterials_;
     // Engine-side asset filesystem domain: cached tree of Exported/, all
     // disk walking + rescan throttling live here; the panel is a view.
     MyCoreEngine::AssetIndex assetIndex_;

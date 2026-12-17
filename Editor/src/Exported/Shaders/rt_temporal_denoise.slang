@@ -23,8 +23,8 @@ struct DenoiseParams
     float4 cameraRight;    // xyz = curr right,   w = exposure
     float4 cameraUp;       // xyz = curr up,      w = toneMapper (0=ACES, 1=AgX, 2=Neutral)
     float4 prevCamPos;     // xyz = prev eye,     w = prev fovTan
-    float4 prevCamForward; // xyz = prev forward, w = 0
-    float4 prevCamRight;   // xyz = prev right,   w = 0
+    float4 prevCamForward; // xyz = prev forward, w = curr orthoHalfHeight (>0 = ortho)
+    float4 prevCamRight;   // xyz = prev right,   w = prev orthoHalfHeight (>0 = ortho)
     float4 prevCamUp;      // xyz = prev up,      w = 0
     float4 bloomParams;    // x = threshold, y = intensity
     float4 outlineColor;   // rgb = ink color, w = strength
@@ -231,19 +231,39 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
         float aspect = float(gParams.width) / float(gParams.height);
 
-        float3 rayDir = normalize(
-            gParams.cameraForward.xyz +
-            gParams.cameraRight.xyz * (ndc.x * aspect * gParams.cameraPos.w) +
-            gParams.cameraUp.xyz    * (ndc.y * gParams.cameraPos.w));
-        float3 hitPos = gParams.cameraPos.xyz + rayDir * currDepth;
+        float currOrtho = gParams.prevCamForward.w;
+        float prevOrtho = gParams.prevCamRight.w;
+        bool  isOrtho   = (currOrtho > 0.0 && prevOrtho > 0.0);
+
+        float3 hitPos;
+        if (currOrtho > 0.0)
+        {
+            float3 rayOrig = gParams.cameraPos.xyz
+                           + gParams.cameraRight.xyz * (ndc.x * aspect * currOrtho)
+                           + gParams.cameraUp.xyz    * (ndc.y * currOrtho);
+            hitPos = rayOrig + normalize(gParams.cameraForward.xyz) * currDepth;
+        }
+        else
+        {
+            float3 rayDir = normalize(
+                gParams.cameraForward.xyz +
+                gParams.cameraRight.xyz * (ndc.x * aspect * gParams.cameraPos.w) +
+                gParams.cameraUp.xyz    * (ndc.y * gParams.cameraPos.w));
+            hitPos = gParams.cameraPos.xyz + rayDir * currDepth;
+        }
 
         float3 dPrev = hitPos - gParams.prevCamPos.xyz;
         float  pz = dot(dPrev, gParams.prevCamForward.xyz);
-        if (pz > 0.01)
+        if (pz > 0.01 && ((currOrtho > 0.0) == (prevOrtho > 0.0)))
         {
-            float pxNdc = dot(dPrev, gParams.prevCamRight.xyz) / (pz * aspect * gParams.prevCamPos.w);
-            float pyNdc = dot(dPrev, gParams.prevCamUp.xyz)    / (pz * gParams.prevCamPos.w);
+            float pxNdc = isOrtho
+                ? (dot(dPrev, gParams.prevCamRight.xyz) / (aspect * prevOrtho))
+                : (dot(dPrev, gParams.prevCamRight.xyz) / (pz * aspect * gParams.prevCamPos.w));
+            float pyNdc = isOrtho
+                ? (dot(dPrev, gParams.prevCamUp.xyz) / prevOrtho)
+                : (dot(dPrev, gParams.prevCamUp.xyz) / (pz * gParams.prevCamPos.w));
             float2 prevUV = float2(pxNdc * 0.5 + 0.5, 0.5 - pyNdc * 0.5);
+            float  expectedPrevDepth = isOrtho ? pz : length(dPrev);
 
             if (prevUV.x > 0.001 && prevUV.x < 0.999 && prevUV.y > 0.001 && prevUV.y < 0.999)
             {
@@ -252,7 +272,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
                 if (prevGB.w > 0.0)
                 {
                     float nSim = dot(currN, prevGB.xyz);
-                    float dRel = abs(prevGB.w - length(dPrev)) / max(currDepth, 0.1);
+                    float dRel = abs(prevGB.w - expectedPrevDepth) / max(currDepth, 0.1);
                     if (nSim > 0.86 && dRel < 0.12)
                     {
                         float3 prevHist = gPrevHistory.SampleLevel(gSampler, prevUV, 0.0).rgb;

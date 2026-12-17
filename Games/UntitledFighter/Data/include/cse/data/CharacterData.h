@@ -1027,4 +1027,15 @@ bool LoadCharacterVariant(const std::string& baseDir,
                           LoadReport& report,
                           std::string* description = nullptr);
 
+// Patch authored frame-data, hurtbox, invincibility, and cancel fields from
+// `character` back into an existing JSON file under `baseDir/relPath`,
+// preserving existing notes, derivations, and untouched schema metadata.
+// Validated via LoadCharacterJson BEFORE writing to disk (fail-closed) and
+// contained via MyCoreEngine::PathIsContained.
+bool SaveCharacterFilePatch(const std::string& baseDir,
+                            const std::string& relPath,
+                            const CharacterData& character,
+                            const LoadOptions& options,
+                            LoadReport& report);
+
 } // namespace cse::data

@@ -23,7 +23,7 @@ struct SceneRayParams
     float4 sunColor;      // xyz = linear sun RGB,w = timeSeconds
     float4 envZenith;          // xyz = proc zenith,   w = drawSkybox (1/0)
     float4 envHorizon;         // xyz = proc horizon,  w = envSunIntensity
-    float4 envGround;          // xyz = proc ground,   w = 0
+    float4 envGround;          // xyz = proc ground,   w = orthoHalfHeight (>0 = orthographic camera)
     float4 fogColorAndDensity; // xyz = linear fog RGB,w = density
     float4 fogParams;          // x = heightFalloff, y = maxOpacity, z = scattering, w = enabled (1/0)
 };
@@ -457,16 +457,29 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     float aspect = float(gParams.width) / float(gParams.height);
 
-    float3 rayDir = normalize(
-        gParams.cameraForward.xyz +
-        gParams.cameraRight.xyz * (ndc.x * aspect * fovTan) +
-        gParams.cameraUp.xyz    * (ndc.y * fovTan));
+    float orthoHalfH = gParams.envGround.w;
+    float3 rayOrig = gParams.cameraPos.xyz;
+    float3 rayDir;
+    if (orthoHalfH > 0.0)
+    {
+        rayOrig = gParams.cameraPos.xyz
+                + gParams.cameraRight.xyz * (ndc.x * aspect * orthoHalfH)
+                + gParams.cameraUp.xyz    * (ndc.y * orthoHalfH);
+        rayDir  = normalize(gParams.cameraForward.xyz);
+    }
+    else
+    {
+        rayDir = normalize(
+            gParams.cameraForward.xyz +
+            gParams.cameraRight.xyz * (ndc.x * aspect * fovTan) +
+            gParams.cameraUp.xyz    * (ndc.y * fovTan));
+    }
 
     RayDesc primaryRay;
-    primaryRay.Origin    = gParams.cameraPos.xyz;
+    primaryRay.Origin    = rayOrig;
     primaryRay.Direction = rayDir;
     primaryRay.TMin      = 0.01;
-    primaryRay.TMax      = 1000.0;
+    primaryRay.TMax      = 4000.0;
 
     bool   hitFound = false;
     float  tHit     = 0.0;
@@ -513,7 +526,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     if (hitFound)
     {
         float3 hitPos = primaryRay.Origin + rayDir * tHit;
-        float  totalDist = length(hitPos - gParams.cameraPos.xyz);
+        float  totalDist = length(hitPos - rayOrig);
 
         float3 N = applyNormalMap(info, surfUV, geomN, worldT, bitangentSign);
         float3 albedo = albedoRGBA.rgb;
@@ -659,7 +672,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             }
         }
 
-        finalHDR = applyVolumetricFog(finalHDR, gParams.cameraPos.xyz, rayDir, totalDist,
+        finalHDR = applyVolumetricFog(finalHDR, rayOrig, rayDir, totalDist,
                                       featureFlags, skyIntensity, drawSkybox);
         gbuf = float4(N, totalDist);
     }

@@ -2406,4 +2406,244 @@ bool LoadCatalogueManifest(const std::string& charactersDir,
     return true;
 }
 
+namespace {
+
+const char* stanceToJsonString(Stance s) {
+    switch (s) {
+        case Stance::Standing:  return "standing";
+        case Stance::Crouching: return "crouching";
+        case Stance::Air:       return "air";
+        case Stance::Ground:    return "ground";
+        case Stance::Any:       return "any";
+    }
+    return "any";
+}
+
+const char* blockedAsToJsonString(BlockHeight b) {
+    switch (b) {
+        case BlockHeight::High: return "high";
+        case BlockHeight::Mid:  return "mid";
+        case BlockHeight::Low:  return "low";
+    }
+    return "mid";
+}
+
+const char* contactToJsonString(Contact c) {
+    switch (c) {
+        case Contact::Hit:    return "hit";
+        case Contact::Block:  return "block";
+        case Contact::Whiff:  return "whiff";
+        case Contact::Always: return "always";
+    }
+    return "hit";
+}
+
+json attackKindsToJsonArray(AttackKindMask mask) {
+    json arr = json::array();
+    if (mask == kAllAttackKinds) return arr; // empty means all kinds
+    if (mask & AttackKindBit(AttackKind::High))       arr.push_back("high");
+    if (mask & AttackKindBit(AttackKind::Mid))        arr.push_back("mid");
+    if (mask & AttackKindBit(AttackKind::Low))        arr.push_back("low");
+    if (mask & AttackKindBit(AttackKind::Aerial))     arr.push_back("aerial");
+    if (mask & AttackKindBit(AttackKind::Throw))      arr.push_back("throw");
+    if (mask & AttackKindBit(AttackKind::Projectile)) arr.push_back("projectile");
+    return arr;
+}
+
+} // namespace
+
+bool SaveCharacterFilePatch(const std::string& baseDir,
+                            const std::string& relPath,
+                            const CharacterData& character,
+                            const LoadOptions& options,
+                            LoadReport& report) {
+    report = LoadReport{};
+
+    std::filesystem::path resolved;
+    if (!MyCoreEngine::PathIsContained(baseDir, relPath, resolved)) {
+        report.error = relPath + ": path escapes content root '" + baseDir + "'";
+        return false;
+    }
+
+    std::string raw;
+    {
+        std::ifstream in(resolved, std::ios::binary);
+        if (!in.is_open()) {
+            report.error = relPath + ": cannot open file for patching";
+            return false;
+        }
+        raw.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+
+    json doc;
+    try {
+        doc = json::parse(raw);
+    } catch (const std::exception& ex) {
+        report.error = relPath + ": invalid JSON (" + ex.what() + ")";
+        return false;
+    }
+
+    if (!doc.is_object() || !doc.contains("moves") || !doc["moves"].is_array()) {
+        report.error = relPath + ": missing top-level `moves` array";
+        return false;
+    }
+
+    // Patch matching moves by id while preserving notes/derivations/extra fields.
+    for (json& jm : doc["moves"]) {
+        if (!jm.is_object() || !jm.contains("id") || !jm["id"].is_string()) continue;
+        const std::string id = jm["id"].get<std::string>();
+        const MoveIndex idx = character.FindMove(id);
+        if (idx == kInvalidMove || idx >= character.moves.size()) continue;
+        const Move& mv = character.moves[idx];
+
+        jm["startup"]  = mv.startup;
+        jm["active"]   = mv.active;
+        jm["recovery"] = mv.recovery;
+        jm["hitstun"]  = mv.hitstun;
+        jm["damage"]   = static_cast<double>(mv.damageHundredths) / 100.0;
+        jm["stance"]   = stanceToJsonString(mv.stance);
+        jm["blocked_as"] = blockedAsToJsonString(mv.blockedAs);
+        if (mv.priority != 0 || jm.contains("priority")) {
+            jm["priority"] = mv.priority;
+        }
+
+        constexpr double kSubPerReach = 256.0 * 100.0;
+        if (mv.reachSub == kNoReach) {
+            jm["reach"] = nullptr;
+        } else {
+            jm["reach"] = static_cast<double>(mv.reachSub) / kSubPerReach;
+        }
+        jm["pushback"] = static_cast<double>(mv.pushbackSub) / kSubPerReach;
+
+        if (!mv.invincibility.empty()) {
+            json invArr = json::array();
+            for (const InvincibilityWindow& w : mv.invincibility) {
+                json jw = json::object();
+                jw["from_tick"] = w.fromTick;
+                jw["ticks"]     = w.ticks;
+                json kinds = attackKindsToJsonArray(w.kinds);
+                if (!kinds.empty()) jw["attack_kinds"] = std::move(kinds);
+                invArr.push_back(std::move(jw));
+            }
+            jm["invincibility"] = std::move(invArr);
+        } else {
+            jm.erase("invincibility");
+        }
+
+        if (!jm.contains("engine") || !jm["engine"].is_object()) {
+            jm["engine"] = json::object();
+        }
+        json& eng = jm["engine"];
+        if (eng.contains("quantized") && eng["quantized"].is_object()) {
+            if (mv.reachSub == kNoReach) {
+                eng["quantized"].erase("reach_px");
+            } else {
+                eng["quantized"]["reach_px"] = mv.reachSub / 256;
+            }
+            if (eng["quantized"].contains("pushback_px")) {
+                eng["quantized"]["pushback_px"] = mv.pushbackSub / 256;
+            }
+        }
+        if (mv.hasCancelWindow) {
+            eng["cancel_window_ticks"] = json::array({ mv.cancelWindowOpen, mv.cancelWindowClose });
+        } else {
+            eng["cancel_window_ticks"] = json::array();
+        }
+        if (mv.hasHurtboxOverride) {
+            eng["hurtbox_sub"] = json::object({
+                {"x0", mv.hurtboxOverride.x0},
+                {"y0", mv.hurtboxOverride.y0},
+                {"x1", mv.hurtboxOverride.x1},
+                {"y1", mv.hurtboxOverride.y1}
+            });
+        } else {
+            eng.erase("hurtbox_sub");
+        }
+        if (mv.blockstunTicks > 0 || mv.hitstopTicks > 0 || eng.contains("reaction")) {
+            if (!eng.contains("reaction") || !eng["reaction"].is_object()) {
+                eng["reaction"] = json::object();
+            }
+            eng["reaction"]["blockstun_ticks"] = mv.blockstunTicks;
+            eng["reaction"]["hitstop_ticks"]   = mv.hitstopTicks;
+        }
+    }
+
+    // Patch cancels[] while retaining any untouched engine metadata on matching edges.
+    json existingCancels = doc.contains("cancels") && doc["cancels"].is_array()
+        ? doc["cancels"] : json::array();
+    json nextCancels = json::array();
+    for (const Cancel& c : character.cancels) {
+        if (c.from >= character.moves.size() || c.to >= character.moves.size()) continue;
+        const std::string& fromId = character.moves[c.from].id;
+        const std::string& toId   = character.moves[c.to].id;
+        const std::string  onStr  = contactToJsonString(c.on);
+
+        json jc = json::object();
+        for (const json& old : existingCancels) {
+            if (old.is_object() &&
+                old.value("from", std::string()) == fromId &&
+                old.value("to", std::string()) == toId &&
+                old.value("on", std::string("hit")) == onStr) {
+                jc = old;
+                break;
+            }
+        }
+        jc["from"]  = fromId;
+        jc["to"]    = toId;
+        jc["delay"] = c.delay;
+        jc["on"]    = onStr;
+        if (!c.certain) {
+            jc["certain"] = false;
+        } else if (jc.contains("certain")) {
+            jc["certain"] = true;
+        }
+        if (!c.effect.empty()) {
+            json eff = json::object();
+            for (const ResourceAmount& ra : c.effect) {
+                if (ra.resource < character.resources.size()) {
+                    eff[character.resources[ra.resource].name] = ra.value;
+                }
+            }
+            jc["effect"] = std::move(eff);
+        } else if (!jc.contains("effect")) {
+            jc["effect"] = json::object();
+        }
+        if (!c.guard.empty()) {
+            json grd = json::object();
+            for (const ResourceAmount& ra : c.guard) {
+                if (ra.resource < character.resources.size()) {
+                    grd[character.resources[ra.resource].name] = ra.value;
+                }
+            }
+            jc["guard"] = std::move(grd);
+        } else if (!jc.contains("guard")) {
+            jc["guard"] = json::object();
+        }
+        nextCancels.push_back(std::move(jc));
+    }
+    doc["cancels"] = std::move(nextCancels);
+
+    // Fail-closed validation: verify the patched JSON loads cleanly before touching disk!
+    const std::string serialized = doc.dump(1) + "\n";
+    LoadOptions valOpts = options;
+    if (valOpts.contentRoot.empty()) valOpts.contentRoot = baseDir;
+    valOpts.fileDir = std::filesystem::path(relPath).parent_path().generic_string();
+    CharacterData validated;
+    if (!LoadCharacterJson(relPath, serialized, valOpts, validated, report)) {
+        return false;
+    }
+
+    std::ofstream out(resolved, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        report.error = relPath + ": cannot open file for writing";
+        return false;
+    }
+    out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+    if (!out.good()) {
+        report.error = relPath + ": write failed";
+        return false;
+    }
+    return true;
+}
+
 } // namespace cse::data

@@ -409,6 +409,7 @@ namespace MyCoreEngine {
         glm::vec3 prevCamRight{ 1.f, 0.f, 0.f };
         glm::vec3 prevCamUp{ 0.f, 1.f, 0.f };
         float     prevFovTan = 0.577f;
+        float     prevOrthoHalfH = 0.0f;
 
         uint32_t    lastInstanceCount = 0;
         uint32_t    lastActiveLightCount = 0;
@@ -1585,7 +1586,13 @@ namespace MyCoreEngine {
         rtParams.sunColor[0]      = sunCol.r;          rtParams.sunColor[1]      = sunCol.g;          rtParams.sunColor[2]      = sunCol.b;          rtParams.sunColor[3]      = timeSeconds;
         rtParams.envZenith[0]     = env.zenith.r;      rtParams.envZenith[1]     = env.zenith.g;      rtParams.envZenith[2]     = env.zenith.b;      rtParams.envZenith[3]     = env.drawSkybox ? 1.0f : 0.0f;
         rtParams.envHorizon[0]    = env.horizon.r;     rtParams.envHorizon[1]    = env.horizon.g;     rtParams.envHorizon[2]    = env.horizon.b;     rtParams.envHorizon[3]    = env.sunIntensity;
-        rtParams.envGround[0]     = env.ground.r;      rtParams.envGround[1]     = env.ground.g;      rtParams.envGround[2]     = env.ground.b;      rtParams.envGround[3]     = 0.0f;
+        const float orthoHalfH = camera.orthographic
+            ? std::max(camera.orthoHalfHeight, 0.01f)
+            : 0.0f;
+        if ((orthoHalfH > 0.0f) != (impl_->prevOrthoHalfH > 0.0f)) {
+            impl_->historyValid = false;
+        }
+        rtParams.envGround[0]     = env.ground.r;      rtParams.envGround[1]     = env.ground.g;      rtParams.envGround[2]     = env.ground.b;      rtParams.envGround[3]     = orthoHalfH;
         rtParams.fogColorAndDensity[0] = pfx.fog.color.r;
         rtParams.fogColorAndDensity[1] = pfx.fog.color.g;
         rtParams.fogColorAndDensity[2] = pfx.fog.color.b;
@@ -1642,8 +1649,8 @@ namespace MyCoreEngine {
         dnParams.cameraRight[0]    = rgt.x;               dnParams.cameraRight[1]    = rgt.y;               dnParams.cameraRight[2]    = rgt.z;               dnParams.cameraRight[3]    = effectiveExposure;
         dnParams.cameraUp[0]       = up.x;                dnParams.cameraUp[1]       = up.y;                dnParams.cameraUp[2]       = up.z;                dnParams.cameraUp[3]       = static_cast<float>(static_cast<int>(pfx.toneMapper));
         dnParams.prevCamPos[0]     = impl_->prevCamPos.x; dnParams.prevCamPos[1]     = impl_->prevCamPos.y; dnParams.prevCamPos[2]     = impl_->prevCamPos.z; dnParams.prevCamPos[3]     = impl_->prevFovTan;
-        dnParams.prevCamForward[0] = impl_->prevCamFwd.x; dnParams.prevCamForward[1] = impl_->prevCamFwd.y; dnParams.prevCamForward[2] = impl_->prevCamFwd.z;
-        dnParams.prevCamRight[0]   = impl_->prevCamRight.x; dnParams.prevCamRight[1] = impl_->prevCamRight.y; dnParams.prevCamRight[2] = impl_->prevCamRight.z;
+        dnParams.prevCamForward[0] = impl_->prevCamFwd.x; dnParams.prevCamForward[1] = impl_->prevCamFwd.y; dnParams.prevCamForward[2] = impl_->prevCamFwd.z; dnParams.prevCamForward[3] = orthoHalfH;
+        dnParams.prevCamRight[0]   = impl_->prevCamRight.x; dnParams.prevCamRight[1] = impl_->prevCamRight.y; dnParams.prevCamRight[2] = impl_->prevCamRight.z; dnParams.prevCamRight[3] = impl_->prevOrthoHalfH;
         dnParams.prevCamUp[0]      = impl_->prevCamUp.x;  dnParams.prevCamUp[1]      = impl_->prevCamUp.y;  dnParams.prevCamUp[2]      = impl_->prevCamUp.z;
         dnParams.bloomParams[0]    = std::max(pfx.bloom.threshold, 0.0f);
         dnParams.bloomParams[1]    = std::max(pfx.bloom.intensity, 0.0f);
@@ -1693,7 +1700,8 @@ namespace MyCoreEngine {
         impl_->prevCamFwd   = fwd;
         impl_->prevCamRight = rgt;
         impl_->prevCamUp    = up;
-        impl_->prevFovTan   = fovTan;
+        impl_->prevFovTan     = fovTan;
+        impl_->prevOrthoHalfH = orthoHalfH;
         impl_->historyValid = true;
         impl_->frameIndex++;
 

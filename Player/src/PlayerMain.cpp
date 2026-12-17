@@ -720,6 +720,8 @@ public:
                 rtCam.right                 = camera().Right;
                 rtCam.up                    = camera().Up;
                 rtCam.fovDeg                = camera().Zoom;
+                rtCam.orthographic          = (camera().Projection == CameraProjection::Orthographic);
+                rtCam.orthoHalfHeight       = camera().OrthoHalfHeight;
                 rtCam.enableReflections     = settings.enableRayTracing;
                 rtCam.enableRtao            = true;
                 rtCam.enableSoftShadows     = true;

@@ -30,8 +30,10 @@ namespace MyCoreEngine {
         glm::vec3 position{ 0.0f, 3.0f, -6.0f };
         glm::vec3 forward{ 0.0f, -0.3f, 1.0f };
         glm::vec3 right{ 1.0f, 0.0f, 0.0f };
-        glm::vec3 up{ 1.0f, 1.0f, 0.0f };
+        glm::vec3 up{ 0.0f, 1.0f, 0.0f };
         float     fovDeg = 60.0f;
+        bool      orthographic = false;
+        float     orthoHalfHeight = 10.0f;
         bool      enableReflections = true;
         bool      enableRtao = true;
         bool      enableSoftShadows = true;

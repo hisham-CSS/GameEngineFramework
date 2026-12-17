@@ -553,6 +553,19 @@ engine_test(test_hub_launcher)
 target_link_libraries(test_hub_launcher PRIVATE LauncherModel)
 engine_test(test_animation_fsm)
 target_compile_definitions(test_animation_fsm PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+
+# Stage 5: Fighting Game Authoring Suite (headless: kernel-parity hitbox/hurtbox
+# geometry, live Combo Prover edit->verdict sync, fail-closed JSON patch save,
+# and EditorPanel overlay/preview contract). Links CseData only -- zero Engine,
+# zero CseKernel, zero GL -- so it runs on both Windows and Linux CI.
+add_executable(test_fighter_studio test_fighter_studio.cpp)
+target_include_directories(test_fighter_studio PRIVATE
+    ${CMAKE_SOURCE_DIR}/Editor/src
+    ${CMAKE_SOURCE_DIR}/Games/UntitledFighter/Editor/src)
+target_compile_definitions(test_fighter_studio PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+target_link_libraries(test_fighter_studio PRIVATE CseData GTest::gtest_main)
+add_test(NAME test_fighter_studio COMMAND $<TARGET_FILE:test_fighter_studio>)
+
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the
 # model load + 4 scenarios room to breathe.

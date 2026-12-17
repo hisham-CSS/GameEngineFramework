@@ -61,11 +61,91 @@
 // build incantation that nobody remembers to add to the second host.
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace editor {
+
+// World-space 3D debug/gizmo primitives emitted by any authoring panel and
+// projected onto the Editor's Scene Viewport (works identically in Native
+// Vulkan 1.3 RT and OpenGL because rendering happens in viewport overlay pass).
+struct WireBox3D {
+    float       min[3]    = { 0.0f, 0.0f, 0.0f };
+    float       max[3]    = { 0.0f, 0.0f, 0.0f };
+    float       color[4]  = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float       fillAlpha = 0.16f;
+    float       thickness = 2.0f;
+    std::string label;
+};
+
+struct Line3D {
+    float a[3]      = { 0.0f, 0.0f, 0.0f };
+    float b[3]      = { 0.0f, 0.0f, 0.0f };
+    float color[4]  = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float thickness = 1.5f;
+};
+
+struct Label3D {
+    float       pos[3]   = { 0.0f, 0.0f, 0.0f };
+    float       color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    std::string text;
+};
+
+struct ViewportOverlay {
+    std::vector<WireBox3D> boxes;
+    std::vector<Line3D>    lines;
+    std::vector<Label3D>   labels;
+
+    void Clear() {
+        boxes.clear();
+        lines.clear();
+        labels.clear();
+    }
+    bool Empty() const {
+        return boxes.empty() && lines.empty() && labels.empty();
+    }
+};
+
+// Generic transient 3D preview actor requested by an authoring panel.
+// The Editor spawns/updates these in its live Scene (excluded from Save/Play)
+// so any panel can preview skinned models, clips, and materials in real time
+// through the active renderer (Vulkan 1.3 RT or OpenGL) without linking Engine.
+struct PreviewActorDesc {
+    std::string   name;
+    std::string   modelPath;
+    std::string   clipName;
+    std::uint32_t frameIndex = 0;
+    float         position[3]    = { 0.0f, 0.0f, 0.0f };
+    float         rotationDeg[3] = { 0.0f, 0.0f, 0.0f };
+    float         scale[3]       = { 1.0f, 1.0f, 1.0f };
+    bool          overrideMaterial = false;
+    bool          toonShading      = false;
+    float         baseColor[3]     = { 1.0f, 1.0f, 1.0f };
+    float         metallic         = 0.15f;
+    float         roughness        = 0.42f;
+    float         emissive[3]      = { 0.0f, 0.0f, 0.0f };
+    bool          castsShadow      = true;
+};
+
+struct PreviewCameraRequest {
+    bool  focusRequested = false;
+    float position[3]    = { 0.0f, 0.0f, 0.0f };
+    float target[3]      = { 0.0f, 0.0f, 0.0f };
+    float farClip        = 2500.0f;
+};
+
+struct PreviewSceneRequest {
+    std::vector<PreviewActorDesc> actors;
+    PreviewCameraRequest          camera;
+
+    void Clear() {
+        actors.clear();
+        camera = PreviewCameraRequest{};
+    }
+    bool Active() const { return !actors.empty(); }
+};
 
 // What the editor can honestly tell a panel about the session, without the
 // panel having to know what a Scene or an entt::registry is.
@@ -89,6 +169,19 @@ struct PanelContext {
     // are gated: an edit made during play is discarded by Stop's restore, so it
     // looks like the editor ate it.
     bool playing = false;
+
+    // Frame delta time in seconds for panel animation playback / scrubbers.
+    float deltaTime = 0.0f;
+
+    // Per-frame 3D viewport overlay & transient model preview sinks owned by
+    // PanelRegistry (cleared before DrawVisible). Null only in unit tests that
+    // invoke IEditorPanel::Draw directly without a registry.
+    ViewportOverlay*     overlay = nullptr;
+    PreviewSceneRequest* preview = nullptr;
+
+    // Optional menu-label request to reveal another registered panel (e.g.
+    // clicking a diagnostic entry in one tool opens the inspector tool).
+    std::string*         openPanelRequest = nullptr;
 };
 
 // One panel, supplied by a title.
@@ -157,6 +250,14 @@ public:
     // Draw every visible panel. Call from the editor's UI loop.
     void DrawVisible(const PanelContext& ctx);
 
+    // Per-frame 3D overlay primitives and transient preview actors emitted by
+    // the visible panels during the most recent DrawVisible call.
+    const ViewportOverlay&     overlay() const { return overlay_; }
+    const PreviewSceneRequest& preview() const { return preview_; }
+
+    // Programmatically open/close a registered panel by MenuLabel (no-op if not found).
+    bool SetVisible(const char* menuLabel, bool visible);
+
     // Restore every panel to its own VisibleByDefault. This is what "Show All
     // Panels" does to registered panels, and note that it is not "show all of
     // them": the built-in reset is `panels_ = PanelVis{}`, which leaves the
@@ -168,7 +269,9 @@ private:
         std::unique_ptr<IEditorPanel> panel;
         bool visible = false;
     };
-    std::vector<Entry> entries_;
+    std::vector<Entry>  entries_;
+    ViewportOverlay     overlay_;
+    PreviewSceneRequest preview_;
 };
 
 #ifdef CSE_EDITOR_TITLE_PANELS

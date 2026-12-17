@@ -541,3 +541,130 @@ TEST(VulkanRTScene, LoadsAndRendersVulkanShowcaseDemoScene) {
     EXPECT_EQ(vk->LiveResourceCount(), 0u);
     vk->Shutdown();
 }
+
+TEST(VulkanRTScene, RendersOrthographicSkinnedFightersInTrainingRoom) {
+    RegisterBuiltinRHIBackends();
+    if (!ShaderCompiler::IsAvailable()) GTEST_SKIP() << "Slang compiler not enabled";
+    auto vk = CreateRHIBackend("Vulkan");
+    if (!vk || !vk->Initialize() || !vk->Capabilities().supportsRayQuery) {
+        if (vk) vk->Shutdown();
+        GTEST_SKIP() << "No Vulkan 1.3 RayQuery GPU available";
+    }
+
+    const std::filesystem::path fighterModelPath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Games" / "UntitledFighter" / "Assets" /
+        "Characters" / "fighter_a" / "model" / "fighter_a.gltf";
+    const std::filesystem::path stageModelPath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Games" / "UntitledFighter" / "Assets" /
+        "UntitledFighter" / "Stage" / "training_room.gltf";
+    ASSERT_TRUE(std::filesystem::exists(fighterModelPath)) << fighterModelPath.string();
+    ASSERT_TRUE(std::filesystem::exists(stageModelPath)) << stageModelPath.string();
+
+    const std::filesystem::path shaderPath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_scene_v2.slang";
+    const std::filesystem::path denoisePath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_temporal_denoise.slang";
+
+    Scene scene;
+    AssetManager assets;
+    auto fighterModel = assets.GetModel(fighterModelPath.string());
+    auto stageModel   = assets.GetModel(stageModelPath.string());
+    ASSERT_NE(fighterModel, nullptr);
+    ASSERT_NE(stageModel, nullptr);
+    ASSERT_TRUE(fighterModel->IsSkinned());
+    ASSERT_FALSE(fighterModel->GetClips().Empty());
+
+    // Training room backdrop
+    {
+        Entity st = scene.createEntity();
+        st.addComponent<Name>(Name{ "Training Room" });
+        st.addComponent<Transform>(Transform{});
+        st.addComponent<ModelComponent>(ModelComponent{ stageModel });
+        scene.registry.emplace<NoShadow>((entt::entity)st);
+    }
+
+    // P1 (warm orange PBR, stand_lp active frame 3) + P2 (cool blue PBR, idle)
+    const glm::vec3 tints[2] = { { 0.95f, 0.55f, 0.35f }, { 0.35f, 0.65f, 0.98f } };
+    const float posX[2]      = { -30.0f, 30.0f };
+    const float yaw[2]       = { 90.0f, -90.0f };
+    const char* clips[2]     = { "stand_lp", "idle" };
+    const uint32_t frames[2] = { 3u, 0u };
+
+    for (int slot = 0; slot < 2; ++slot) {
+        Entity f = scene.createEntity();
+        f.addComponent<Name>(Name{ slot == 0 ? "Fighter P1" : "Fighter P2" });
+        Transform tf{};
+        tf.position = { posX[slot], 0.0f, slot * 0.5f };
+        tf.rotation = { 0.0f, yaw[slot], 0.0f };
+        f.addComponent<Transform>(tf);
+        f.addComponent<ModelComponent>(ModelComponent{ fighterModel });
+
+        auto mat = std::make_shared<Material>();
+        mat->shadingModel = ShadingModel::PBR;
+        mat->baseColor    = tints[slot];
+        mat->metallic     = 0.25f;
+        mat->roughness    = 0.38f;
+        MaterialOverrides ov;
+        for (const Mesh& mesh : fighterModel->Meshes()) ov.byIndex[mesh.MaterialIndex()] = mat;
+        scene.registry.emplace<MaterialOverrides>((entt::entity)f, std::move(ov));
+
+        auto& pose = scene.registry.emplace<SkinnedPose>((entt::entity)f);
+        const Clip* c = fighterModel->GetClips().Find(clips[slot]);
+        ASSERT_NE(c, nullptr);
+        pose.palette.resize(fighterModel->GetSkeleton().joints.size());
+        SamplePalette(fighterModel->GetSkeleton(), *c, frames[slot], pose.palette.data());
+        pose.valid = true;
+    }
+    // Match fight_look.json front-top sun direction so fighters facing the
+    // +Z orthographic camera are directly key-lit rather than back-lit.
+    scene.LightDir()       = glm::normalize(glm::vec3(-0.35f, -1.0f, -0.45f));
+    scene.LightColor()     = glm::vec3(1.0f, 0.98f, 0.95f);
+    scene.LightIntensity() = 3.2f;
+    scene.UpdateTransforms();
+
+    VulkanRayTracingRenderer rt;
+    ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) << rt.LastError();
+
+    // Orthographic 2.5D fight camera (matching FightLook's pixel-unit stage)
+    RTCameraParams cam;
+    cam.position        = { 0.0f, 36.0f, 400.0f };
+    cam.forward         = { 0.0f, 0.0f, -1.0f };
+    cam.right           = { 1.0f, 0.0f, 0.0f };
+    cam.up              = { 0.0f, 1.0f, 0.0f };
+    cam.orthographic    = true;
+    cam.orthoHalfHeight = 55.0f;
+    cam.enableReflections     = true;
+    cam.enableRtao            = true;
+    cam.enableSoftShadows     = true;
+    cam.enableTemporalDenoise = true;
+    cam.enableSpatialDenoise  = true;
+
+    std::vector<uint8_t> rgba;
+    ASSERT_TRUE(rt.RenderScene(scene, cam, 320, 180, 0.0f, rgba)) << rt.LastError();
+    EXPECT_EQ(rt.SkinnedEntityCount(), 2u);
+
+    // Render a second frame to exercise orthographic temporal reprojection!
+    ASSERT_TRUE(rt.RenderScene(scene, cam, 320, 180, 1.0f / 60.0f, rgba)) << rt.LastError();
+
+    // Count P1 warm-orange pixels on left half and P2 cool-blue pixels on right half
+    uint32_t warmLeftPx = 0, coolRightPx = 0;
+    for (uint32_t y = 0; y < 180; ++y) {
+        for (uint32_t x = 0; x < 320; ++x) {
+            const size_t i = (static_cast<size_t>(y) * 320u + x) * 4u;
+            const int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+            if (x < 160 && r > b + 30 && r > 90) ++warmLeftPx;
+            if (x >= 160 && b > r + 25 && b > 90) ++coolRightPx;
+        }
+    }
+    std::cout << "[VulkanOrthoFighters] 320x180 skinned=" << rt.SkinnedEntityCount()
+              << " inst=" << rt.LastInstanceCount()
+              << " gpuMs=" << rt.LastGpuMs()
+              << " warmP1=" << warmLeftPx << " coolP2=" << coolRightPx << "\n";
+    EXPECT_GT(warmLeftPx, 250u);
+    EXPECT_GT(coolRightPx, 250u);
+
+    rt.Shutdown();
+    vk->EndFrame();
+    EXPECT_EQ(vk->LiveResourceCount(), 0u);
+    vk->Shutdown();
+}

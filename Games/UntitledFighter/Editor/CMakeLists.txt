@@ -29,7 +29,10 @@
 add_library(UntitledFighterEditor STATIC
     src/ComboProverPanel.h
     src/ComboProverPanel.cpp
-    # The adapter: presents the panel as an editor::IEditorPanel and defines
+    src/FighterStudioMath.h
+    src/FighterStudioPanel.h
+    src/FighterStudioPanel.cpp
+    # The adapter: presents the panels as editor::IEditorPanel and defines
     # editor::RegisterTitlePanels, which the Editor declares and never defines.
     src/UntitledFighterPanels.cpp
 )
