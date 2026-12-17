@@ -477,3 +477,67 @@ TEST(VulkanRTScene, UnifiedPostFXStackVolumetricFogAgXAndSerialization) {
     EXPECT_EQ(vk->LiveResourceCount(), 0u);
     vk->Shutdown();
 }
+
+TEST(VulkanRTScene, LoadsAndRendersVulkanShowcaseDemoScene) {
+    RegisterBuiltinRHIBackends();
+    if (!ShaderCompiler::IsAvailable()) GTEST_SKIP() << "Slang compiler not enabled";
+    auto vk = CreateRHIBackend("Vulkan");
+    if (!vk || !vk->Initialize() || !vk->Capabilities().supportsRayQuery) {
+        if (vk) vk->Shutdown();
+        GTEST_SKIP() << "No Vulkan 1.3 RayQuery GPU available";
+    }
+
+    const std::filesystem::path oldCwd = std::filesystem::current_path();
+    const std::filesystem::path editorSrcDir = std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src";
+    std::filesystem::current_path(editorSrcDir);
+    struct RestoreCwd {
+        std::filesystem::path prev;
+        ~RestoreCwd() { std::error_code ec; std::filesystem::current_path(prev, ec); }
+    } guard{ oldCwd };
+
+    Scene scene;
+    AssetManager assets;
+    SceneSerializer ser(scene, assets);
+    ASSERT_TRUE(ser.Load("Exported/vulkan_showcase.json"));
+    scene.UpdateTransforms();
+
+    VulkanRayTracingRenderer rt;
+    ASSERT_TRUE(rt.Initialize(vk.get(),
+                              "Exported/Shaders/rt_scene_v2.slang",
+                              "Exported/Shaders/rt_temporal_denoise.slang")) << rt.LastError();
+
+    RTCameraParams cam;
+    cam.position = { 0.0f, 3.1f, 9.6f };
+    cam.forward  = glm::normalize(glm::vec3(0.0f, -0.165f, -0.986f));
+    cam.right    = glm::normalize(glm::cross(cam.forward, glm::vec3(0.f, 1.f, 0.f)));
+    cam.up       = glm::cross(cam.right, cam.forward);
+    cam.fovDeg   = 50.0f;
+
+    std::vector<uint8_t> rgba;
+    ASSERT_TRUE(rt.RenderScene(scene, cam, 320, 180, 0.0f, rgba)) << rt.LastError();
+    EXPECT_GE(rt.LastInstanceCount(), 14u);
+    EXPECT_EQ(rt.LastActiveLightCount(), 6u); // 3 Point + 2 Spot + Sun
+    EXPECT_TRUE(rt.HasHdrEnvironment());
+
+    uint32_t nonBlack = 0;
+    uint32_t warmPx = 0, coolPx = 0;
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+        const int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        if (r + g + b > 30) ++nonBlack;
+        if (r > b + 35 && r > 110) ++warmPx;
+        if (b > r + 35 && b > 110) ++coolPx;
+    }
+    std::cout << "[VulkanShowcase] 320x180 inst=" << rt.LastInstanceCount()
+              << " lights=" << rt.LastActiveLightCount()
+              << " bindless=" << rt.BindlessTextureCount()
+              << " gpuMs=" << rt.LastGpuMs()
+              << " warmPx=" << warmPx << " coolPx=" << coolPx << "\n";
+    EXPECT_GT(nonBlack, 30000u);
+    EXPECT_GT(warmPx, 200u);
+    EXPECT_GT(coolPx, 200u);
+
+    rt.Shutdown();
+    vk->EndFrame();
+    EXPECT_EQ(vk->LiveResourceCount(), 0u);
+    vk->Shutdown();
+}

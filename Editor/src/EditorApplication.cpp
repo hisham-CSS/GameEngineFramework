@@ -1022,12 +1022,42 @@ void EditorApplication::Run() {
             MyCoreEngine::RegisterBuiltinRHIBackends();
             initRhiProbe_(activeRenderBackend_);
         }
-        const std::string startup = settings.startupScene.empty()
-            ? std::string("Exported/scene.json") : settings.startupScene;
+        // Allow launching directly into a specific scene (e.g. Editor.exe --vulkan Exported/vulkan_showcase.json)
+        std::string cliScene;
+        {
+            const auto& args = Application::StartupCommandLine();
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                const std::string& a = args[i];
+                if (a == "--scene" && i + 1 < args.size()) { cliScene = args[i + 1]; break; }
+                if (a == "--vulkan" || a == "--opengl") continue;
+                if (a.rfind("--project=", 0) == 0) continue;
+                if (a.size() >= 2 && a[0] == '-' && a[1] == '-') { ++i; continue; }
+                cliScene = a;
+                break;
+            }
+        }
+        const std::string startup = !cliScene.empty()
+            ? cliScene
+            : (settings.startupScene.empty() ? std::string("Exported/scene.json") : settings.startupScene);
 
         MyCoreEngine::SceneSerializer bootSerializer(scene, *assets_);
         if (bootSerializer.Load(startup)) {
+            std::snprintf(currentScenePath_, sizeof(currentScenePath_), "%s", startup.c_str());
             bootStatus_ = "Loaded startup scene: " + startup;
+            renderer().setExposure(scene.PostFX().exposure);
+            // Frame the Scene View fly camera on the scene's primary camera at startup
+            // so opening scenes like Exported/vulkan_showcase.json lands on the intended view.
+            scene.UpdateTransforms();
+            for (auto [ce, cxf, ccomp] : scene.registry.view<Transform, CameraComponent>().each()) {
+                if (!ccomp.enabled) continue;
+                const glm::vec3 pos(cxf.modelMatrix[3]);
+                const glm::vec3 fwd = glm::normalize(glm::vec3(cxf.modelMatrix * glm::vec4(0.f, 0.f, -1.f, 0.f)));
+                camera().Position = pos;
+                camera().Pitch = glm::clamp(glm::degrees(std::asin(glm::clamp(fwd.y, -1.f, 1.f))), -89.f, 89.f);
+                camera().Yaw   = glm::degrees(std::atan2(fwd.z, fwd.x));
+                camera().ProcessMouseMovement(0.f, 0.f);
+                break;
+            }
             // Same re-apply loadSceneFromFile_ does. The CSM half of a tier
             // lives on the Renderer and is deliberately not serialized, so
             // without this the boot path was the ONE entry into a file that

@@ -757,6 +757,8 @@ namespace hub {
 
                 copyFileIfPresent(srcExported / "Model" / "plane.obj", exportedDir / "Model" / "plane.obj");
                 copyFileIfPresent(srcExported / "Model" / "plane.mtl", exportedDir / "Model" / "plane.mtl");
+                copyFileIfPresent(srcExported / "Model" / "cube.obj",  exportedDir / "Model" / "cube.obj");
+                copyFileIfPresent(srcExported / "Model" / "cube.mtl",  exportedDir / "Model" / "cube.mtl");
                 copyFileIfPresent(srcExported / "Model" / "white.png", exportedDir / "Model" / "white.png");
 
                 if (tmpl == ProjectTemplate::Vulkan3DPBR &&

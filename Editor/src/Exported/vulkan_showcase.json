@@ -1,0 +1,596 @@
+{
+  "version": 1,
+  "settings": {
+    "pbrEnabled": true,
+    "normalMapEnabled": true,
+    "roughnessMapEnabled": true,
+    "metallicMapEnabled": true,
+    "aoMapEnabled": true,
+    "metallic": 0.0,
+    "roughness": 0.5,
+    "ao": 1.0,
+    "iblEnabled": true,
+    "iblIntensity": 0.42,
+    "instancingEnabled": true,
+    "lodEnabled": true,
+    "lodDistanceScale": 1.0,
+    "lightDir": [0.35, -0.58, -0.74],
+    "lightColor": [0.95, 0.82, 0.68],
+    "lightIntensity": 1.45,
+    "qualityLevel": 2,
+    "environment": {
+      "source": 1,
+      "hdriPath": "Exported/Env/kloofendal_puresky_2k.hdr",
+      "skyIntensity": 0.34,
+      "drawSkybox": true,
+      "zenith": [0.06, 0.10, 0.22],
+      "horizon": [0.22, 0.26, 0.36],
+      "ground": [0.04, 0.05, 0.07],
+      "sunIntensity": 0.8
+    },
+    "postFX": {
+      "toneMapper": 1,
+      "exposure": 1.15,
+      "bloomEnabled": true,
+      "bloomThreshold": 0.85,
+      "bloomIntensity": 0.75,
+      "fogEnabled": true,
+      "fogDensity": 0.016,
+      "fogHeightFalloff": 0.14,
+      "fogMaxOpacity": 0.52,
+      "fogScattering": 0.85,
+      "fogColor": [0.10, 0.13, 0.19],
+      "vignetteEnabled": true,
+      "vignetteIntensity": 0.34,
+      "vignetteRoundness": 0.85,
+      "vignetteSmoothness": 0.55,
+      "gradeEnabled": true,
+      "gradeContrast": 1.10,
+      "gradeSaturation": 1.08,
+      "gradeTemperature": -0.04,
+      "gradeTint": 0.0,
+      "gradeLift": -0.02,
+      "gradeGain": 1.04,
+      "outlineEnabled": false,
+      "outlineThickness": 1.5,
+      "outlineThreshold": 0.15,
+      "outlineStrength": 0.85,
+      "outlineColor": [0.02, 0.02, 0.03]
+    }
+  },
+  "entities": [
+    {
+      "name": "Obsidian_Reflective_Floor",
+      "model": "Exported/Model/plane.obj",
+      "noShadow": true,
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [60.0, 1.0, 60.0]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.08, 0.09, 0.11],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.78,
+          "roughness": 0.09,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pedestal_Center",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [0.0, 0.45, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [2.8, 0.9, 2.8]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.14, 0.15, 0.18],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.85,
+          "roughness": 0.22,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Hero_Backpack_4K_PBR",
+      "model": "Exported/Model/backpack.obj",
+      "transform": {
+        "position": [0.0, 2.45, 0.0],
+        "rotation": [0.0, 18.0, 0.0],
+        "scale": [0.85, 0.85, 0.85]
+      }
+    },
+    {
+      "name": "Pedestal_Gold_Left",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [-4.2, 0.45, -0.6],
+        "rotation": [0.0, 22.0, 0.0],
+        "scale": [2.0, 0.9, 2.0]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.96, 0.74, 0.26],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.96,
+          "roughness": 0.15,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Chrome_Mirror_Monolith",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [-4.2, 2.65, -0.6],
+        "rotation": [0.0, 28.0, 0.0],
+        "scale": [1.35, 3.4, 1.35]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.95, 0.96, 0.99],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 1.0,
+          "roughness": 0.05,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pedestal_Right",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [4.2, 0.45, -0.6],
+        "rotation": [0.0, -20.0, 0.0],
+        "scale": [2.2, 0.9, 2.2]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.16, 0.18, 0.22],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.25,
+          "roughness": 0.55,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Toon_Backpack_Stylized",
+      "model": "Exported/Model/backpack.obj",
+      "transform": {
+        "position": [4.2, 2.35, -0.6],
+        "rotation": [0.0, -28.0, 0.0],
+        "scale": [0.78, 0.78, 0.78]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [1.0, 1.0, 1.0],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.0,
+          "roughness": 0.5,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 1,
+          "toonBands": 4,
+          "toonSpecStrength": 0.65,
+          "toonSpecSize": 0.35,
+          "toonRimStrength": 0.95
+        }
+      ]
+    },
+    {
+      "name": "Smoked_Glass_Partition",
+      "model": "Exported/Model/cube.obj",
+      "noShadow": true,
+      "transform": {
+        "position": [0.0, 2.3, -4.4],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [6.4, 4.4, 0.14]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.22, 0.34, 0.48],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.15,
+          "roughness": 0.08,
+          "ao": 1.0,
+          "alphaMode": 2,
+          "opacity": 0.30,
+          "alphaCutoff": 0.5,
+          "doubleSided": true,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Emissive_Magenta_Core",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [0.0, 2.5, -6.4],
+        "rotation": [0.0, 45.0, 0.0],
+        "scale": [1.1, 4.6, 1.1]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.95, 0.18, 0.52],
+          "emissive": [6.0, 0.70, 2.4],
+          "metallic": 0.1,
+          "roughness": 0.2,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pillar_L1",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [-7.5, 3.5, 1.5],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.2, 7.0, 1.2]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.16, 0.17, 0.20],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.2,
+          "roughness": 0.65,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Neon_Amber_Bar_Left",
+      "model": "Exported/Model/cube.obj",
+      "noShadow": true,
+      "transform": {
+        "position": [-6.85, 3.2, 1.5],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [0.14, 5.2, 0.28]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [1.0, 0.58, 0.18],
+          "emissive": [7.5, 2.6, 0.35],
+          "metallic": 0.0,
+          "roughness": 0.2,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pillar_L2",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [-7.5, 3.5, -5.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.2, 7.0, 1.2]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.16, 0.17, 0.20],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.2,
+          "roughness": 0.65,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pillar_R1",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [7.5, 3.5, 1.5],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.2, 7.0, 1.2]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.16, 0.17, 0.20],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.2,
+          "roughness": 0.65,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Neon_Cyan_Bar_Right",
+      "model": "Exported/Model/cube.obj",
+      "noShadow": true,
+      "transform": {
+        "position": [6.85, 3.2, 1.5],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [0.14, 5.2, 0.28]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.22, 0.80, 1.0],
+          "emissive": [0.35, 4.4, 7.8],
+          "metallic": 0.0,
+          "roughness": 0.2,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Pillar_R2",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [7.5, 3.5, -5.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.2, 7.0, 1.2]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.16, 0.17, 0.20],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.2,
+          "roughness": 0.65,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Arch_Lintel_Top",
+      "model": "Exported/Model/cube.obj",
+      "transform": {
+        "position": [0.0, 7.2, -5.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [17.0, 0.85, 1.6]
+      },
+      "materialOverrides": [
+        {
+          "slot": 1,
+          "baseColor": [0.14, 0.15, 0.18],
+          "emissive": [0.0, 0.0, 0.0],
+          "metallic": 0.35,
+          "roughness": 0.50,
+          "ao": 1.0,
+          "alphaMode": 0,
+          "opacity": 1.0,
+          "alphaCutoff": 0.5,
+          "doubleSided": false,
+          "shadingModel": 0,
+          "toonBands": 3,
+          "toonSpecStrength": 0.5,
+          "toonSpecSize": 0.2,
+          "toonRimStrength": 0.0
+        }
+      ]
+    },
+    {
+      "name": "Warm_Amber_Key_Light",
+      "transform": {
+        "position": [-4.2, 3.6, 2.8],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "light": {
+        "type": 0,
+        "color": [1.0, 0.52, 0.16],
+        "intensity": 28.0,
+        "range": 17.0,
+        "innerAngleDeg": 20.0,
+        "outerAngleDeg": 30.0,
+        "enabled": true
+      }
+    },
+    {
+      "name": "Cool_Cyan_Rim_Light",
+      "transform": {
+        "position": [4.4, 3.4, 2.6],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "light": {
+        "type": 0,
+        "color": [0.14, 0.72, 1.0],
+        "intensity": 26.0,
+        "range": 17.0,
+        "innerAngleDeg": 20.0,
+        "outerAngleDeg": 30.0,
+        "enabled": true
+      }
+    },
+    {
+      "name": "Magenta_Core_Light",
+      "transform": {
+        "position": [0.0, 2.8, -5.6],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "light": {
+        "type": 0,
+        "color": [0.98, 0.18, 0.55],
+        "intensity": 24.0,
+        "range": 16.0,
+        "innerAngleDeg": 20.0,
+        "outerAngleDeg": 30.0,
+        "enabled": true
+      }
+    },
+    {
+      "name": "Hero_Overhead_Spotlight",
+      "transform": {
+        "position": [0.0, 8.2, 1.8],
+        "rotation": [-74.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "light": {
+        "type": 1,
+        "color": [1.0, 0.94, 0.84],
+        "intensity": 52.0,
+        "range": 24.0,
+        "innerAngleDeg": 18.0,
+        "outerAngleDeg": 34.0,
+        "enabled": true
+      }
+    },
+    {
+      "name": "Courtyard_Rake_Spotlight",
+      "transform": {
+        "position": [6.0, 6.2, 5.0],
+        "rotation": [-34.0, 38.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "light": {
+        "type": 1,
+        "color": [0.35, 0.72, 1.0],
+        "intensity": 34.0,
+        "range": 24.0,
+        "innerAngleDeg": 20.0,
+        "outerAngleDeg": 38.0,
+        "enabled": true
+      }
+    },
+    {
+      "name": "Main Camera",
+      "transform": {
+        "position": [0.0, 3.1, 9.6],
+        "rotation": [-9.5, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "camera": {
+        "fovDeg": 50.0,
+        "nearClip": 0.1,
+        "farClip": 1000.0,
+        "priority": 0,
+        "enabled": true
+      }
+    }
+  ]
+}

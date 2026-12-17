@@ -274,14 +274,18 @@ namespace {
             openNewProjectModal = true;
         }
 
-        void launchDemoWorkspace(const hub::EngineInstall& inst, const char* rendererFlag) {
+        void launchDemoWorkspace(const hub::EngineInstall& inst,
+                                 const char* rendererFlag,
+                                 const char* sceneArg = nullptr) {
             hub::LaunchCommand cmd;
             cmd.executable = inst.editorExe;
             cmd.workingDir = inst.binDir;
             cmd.args = {"--project", inst.binDir, rendererFlag};
+            if (sceneArg && *sceneArg) cmd.args.push_back(sceneArg);
             std::string err;
             if (hub::LaunchDetachedProcess(cmd, err)) {
-                setStatus(std::string("Launched ") + inst.name + " (" + rendererFlag + ") in default workspace.");
+                setStatus(std::string("Launched ") + inst.name + " (" + rendererFlag + ")" +
+                          (sceneArg ? (std::string(" -> ") + sceneArg) : " in default workspace."));
             } else {
                 setStatus("Launch failed: " + err, true);
             }
@@ -917,15 +921,19 @@ namespace {
                 if (st.fonts.small) ImGui::PopFont();
 
                 ImGui::Spacing();
-                if (AccentButton("Open Engine Demo (Vulkan RT)", st.fonts, ImVec2(248.0f * s, 36.0f * s))) {
+                if (AccentButton("Vulkan RT Showcase", st.fonts, ImVec2(204.0f * s, 36.0f * s))) {
+                    st.launchDemoWorkspace(*def, "--vulkan", "Exported/vulkan_showcase.json");
+                }
+                ImGui::SameLine();
+                if (SecondaryButton("Default Scene (Vulkan)", ImVec2(194.0f * s, 36.0f * s))) {
                     st.launchDemoWorkspace(*def, "--vulkan");
                 }
                 ImGui::SameLine();
-                if (SecondaryButton("Open Engine Demo (OpenGL)", ImVec2(226.0f * s, 36.0f * s))) {
+                if (SecondaryButton("Default Scene (OpenGL)", ImVec2(194.0f * s, 36.0f * s))) {
                     st.launchDemoWorkspace(*def, "--opengl");
                 }
                 ImGui::SameLine();
-                if (SecondaryButton("Open Folder", ImVec2(124.0f * s, 36.0f * s))) {
+                if (SecondaryButton("Folder", ImVec2(92.0f * s, 36.0f * s))) {
                     hub::RevealInExplorer(fs::path(def->binDir));
                 }
 
@@ -1411,7 +1419,7 @@ int main() {
         navButton("Installs", HubTab::Installs, st.model.installs().size());
 
         // Bottom quick-launch default workspace
-        const float bottomBlockH = 128.0f * s;
+        const float bottomBlockH = 172.0f * s;
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + 18.0f * s, bodyH - bottomBlockH));
         ImGui::Separator();
         ImGui::Spacing();
@@ -1420,11 +1428,15 @@ int main() {
         if (st.fonts.small) ImGui::PopFont();
         ImGui::Spacing();
         if (const auto* def = st.model.DefaultInstall()) {
-            if (SecondaryButton("Launch Vulkan RT", ImVec2(-1, 34.0f * s))) {
+            if (AccentButton("Vulkan RT Showcase", st.fonts, ImVec2(-1, 34.0f * s))) {
+                st.launchDemoWorkspace(*def, "--vulkan", "Exported/vulkan_showcase.json");
+            }
+            ImGui::Spacing();
+            if (SecondaryButton("Launch Vulkan RT", ImVec2(-1, 32.0f * s))) {
                 st.launchDemoWorkspace(*def, "--vulkan");
             }
             ImGui::Spacing();
-            if (SecondaryButton("Launch OpenGL", ImVec2(-1, 34.0f * s))) {
+            if (SecondaryButton("Launch OpenGL", ImVec2(-1, 32.0f * s))) {
                 st.launchDemoWorkspace(*def, "--opengl");
             }
         } else {
