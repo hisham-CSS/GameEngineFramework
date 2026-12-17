@@ -388,10 +388,12 @@ private:
                              const BuildPanelInputs& in);
 
     // Hardware Target Export (Engine v2, ADR-024) session UI state.
-    int  hwProfileIdx_ = 0; // 0=win-x64, 1=linux-steamdeck, 2=web-wasm32
+    int  hwProfileIdx_ = 0; // 0=win-vulkan, 1=win-opengl, 2=linux-steamdeck, 3=web-wasm32
     bool hwPackAssets_ = true;
-    char hwTemplateDirBuf_[260] = "";
-    char hwScriptWasmBuf_[260] = "";
+    bool hwLooseAssets_ = true;
+    bool hwTemplateSeeded_ = false;
+    char hwTemplateDirBuf_[512] = "";
+    char hwScriptWasmBuf_[512] = "";
     bool hwHaveReport_ = false;
     MyCoreEngine::HardwarePackageReport hwReport_{};
 

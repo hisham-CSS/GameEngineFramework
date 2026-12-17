@@ -1031,4 +1031,236 @@ namespace hub {
         return true;
     }
 
+    const char* ExportPresetId(ExportTargetPreset preset) {
+        switch (preset) {
+        case ExportTargetPreset::WindowsX64Vulkan:     return "win-x64-vulkan";
+        case ExportTargetPreset::WindowsX64OpenGL:     return "win-x64-opengl";
+        case ExportTargetPreset::LinuxSteamDeckVulkan: return "linux-x64-steamdeck";
+        case ExportTargetPreset::WebWasmWebGPU:        return "web-wasm32-webgpu";
+        }
+        return "win-x64-vulkan";
+    }
+
+    const char* ExportPresetDisplayName(ExportTargetPreset preset) {
+        switch (preset) {
+        case ExportTargetPreset::WindowsX64Vulkan:     return "Windows x64 Desktop (Vulkan 1.3 + Ray Tracing)";
+        case ExportTargetPreset::WindowsX64OpenGL:     return "Windows x64 Desktop (OpenGL 4.5 Compatibility)";
+        case ExportTargetPreset::LinuxSteamDeckVulkan: return "Linux x64 / Steam Deck (Vulkan 1.3)";
+        case ExportTargetPreset::WebWasmWebGPU:        return "Web Browser (WebGPU + WASM)";
+        }
+        return "Windows x64 Desktop (Vulkan 1.3 + Ray Tracing)";
+    }
+
+    ExportSummary HubModel::ExportProjectPackage(std::size_t projectIndex,
+                                                 ExportTargetPreset preset,
+                                                 const fs::path& outputDir,
+                                                 const fs::path& customTemplateDir) const {
+        ExportSummary sum;
+        sum.outputDir = outputDir.string();
+
+        if (projectIndex >= projects_.size()) {
+            sum.error = "Invalid project selection.";
+            return sum;
+        }
+        const HubProject& proj = projects_[projectIndex];
+        std::error_code ec;
+        const fs::path projRoot(proj.path);
+        const fs::path srcExported = projRoot / "Exported";
+        if (!fs::is_directory(srcExported, ec)) {
+            sum.error = "Project is missing Exported/ directory: " + srcExported.string();
+            return sum;
+        }
+        if (outputDir.empty()) {
+            sum.error = "Please choose an output folder for the exported package.";
+            return sum;
+        }
+
+        fs::path tmplDir = customTemplateDir;
+        if (tmplDir.empty()) {
+            const EngineInstall* inst = FindInstall(proj.installId);
+            if (!inst) inst = DefaultInstall();
+            if (inst) tmplDir = fs::path(inst->binDir);
+        }
+        if (tmplDir.empty() || !fs::is_directory(tmplDir, ec)) {
+            sum.error = "Export template directory not found. Select a valid Engine Install or custom template folder.";
+            return sum;
+        }
+
+        auto lowerStr = [](std::string s) {
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        };
+
+        // Validate required platform entry binaries
+        bool hasShippingPlayer = false;
+        if (preset == ExportTargetPreset::WindowsX64Vulkan ||
+            preset == ExportTargetPreset::WindowsX64OpenGL) {
+            const bool hasPlayer    = fs::is_regular_file(tmplDir / "Player.exe", ec);
+            const bool hasPlayerDbg = fs::is_regular_file(tmplDir / "PlayerDebug.exe", ec);
+            const bool hasEngine    = fs::is_regular_file(tmplDir / "Engine.dll", ec);
+            if ((!hasPlayer && !hasPlayerDbg) || !hasEngine) {
+                sum.error = "Windows export template is missing Player.exe/PlayerDebug.exe or Engine.dll in " + tmplDir.string();
+                return sum;
+            }
+            hasShippingPlayer = hasPlayer;
+        } else if (preset == ExportTargetPreset::LinuxSteamDeckVulkan) {
+            if (!fs::is_regular_file(tmplDir / "Player", ec) ||
+                !fs::is_regular_file(tmplDir / "libEngine.so", ec)) {
+                sum.error = "Linux/Steam Deck export template requires Player and libEngine.so in " + tmplDir.string();
+                return sum;
+            }
+            hasShippingPlayer = true;
+        } else if (preset == ExportTargetPreset::WebWasmWebGPU) {
+            if (!fs::is_regular_file(tmplDir / "index.html", ec) ||
+                !fs::is_regular_file(tmplDir / "Player.js", ec) ||
+                !fs::is_regular_file(tmplDir / "Player.wasm", ec)) {
+                sum.error = "Web/WASM export template requires index.html, Player.js, and Player.wasm in " + tmplDir.string();
+                return sum;
+            }
+            hasShippingPlayer = true;
+        }
+
+        fs::create_directories(outputDir, ec);
+        if (ec) {
+            sum.error = "Could not create export folder: " + outputDir.string();
+            return sum;
+        }
+
+        // 1. Copy stripped runtime files from template directory
+        for (const auto& entry : fs::recursive_directory_iterator(tmplDir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const fs::path rel = fs::relative(entry.path(), tmplDir, ec);
+            if (rel.empty()) continue;
+            const std::string top = lowerStr(rel.begin()->string());
+            const std::string fn  = lowerStr(rel.filename().string());
+            const std::string ext = lowerStr(rel.extension().string());
+
+            const bool isDevOnly =
+                top == "exported" || top == "layouts" ||
+                ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".ini" ||
+                fn == "editor.exe" || fn == "editor" ||
+                fn == "launcher.exe" || fn == "launcher" ||
+                fn == "assetcooker.exe" || fn == "assetcooker" ||
+                (hasShippingPlayer && (fn == "playerdebug.exe" || fn == "playerdebug"));
+
+            if (isDevOnly) {
+                sum.strippedFiles++;
+                continue;
+            }
+
+            const fs::path dst = outputDir / rel;
+            if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+            fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                sum.error = "Failed copying runtime file: " + rel.generic_string();
+                return sum;
+            }
+            sum.runtimeFiles++;
+            const auto sz = fs::file_size(dst, ec);
+            if (!ec) sum.totalBytes += sz;
+        }
+
+        // 2. Copy project's Exported/ directory (pruning .import and build.json sidecars)
+        const fs::path dstExported = outputDir / "Exported";
+        fs::create_directories(dstExported, ec);
+        for (const auto& entry : fs::recursive_directory_iterator(srcExported, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const fs::path rel = fs::relative(entry.path(), srcExported, ec);
+            const std::string fn  = lowerStr(rel.filename().string());
+            const std::string ext = lowerStr(rel.extension().string());
+            if (ext == ".import" || fn == "build.json" || fn == ".csebuild") {
+                sum.strippedFiles++;
+                continue;
+            }
+            const fs::path dst = dstExported / rel;
+            if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+            fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                sum.error = "Failed copying asset: " + rel.generic_string();
+                return sum;
+            }
+            sum.assetFiles++;
+            const auto sz = fs::file_size(dst, ec);
+            if (!ec) sum.totalBytes += sz;
+        }
+
+        // 3. Rewrite Exported/project.json for target hardware profile
+        const std::string targetApi =
+            (preset == ExportTargetPreset::WindowsX64OpenGL) ? "OpenGL"
+            : (preset == ExportTargetPreset::WebWasmWebGPU)  ? "WebGPU"
+                                                             : "Vulkan";
+        const bool targetRT = (preset == ExportTargetPreset::WindowsX64Vulkan);
+        {
+            nlohmann::json pj;
+            {
+                std::ifstream in(srcExported / "project.json");
+                if (in.is_open()) {
+                    try { pj = nlohmann::json::parse(in); } catch (...) { pj = nlohmann::json::object(); }
+                }
+            }
+            if (!pj.is_object()) pj = nlohmann::json::object();
+            if (!pj.contains("startupScene")) pj["startupScene"] = "Exported/scene.json";
+            if (!pj.contains("masterVolume")) pj["masterVolume"] = 1.0f;
+            pj["startupSceneFromBuild"] = true;
+            pj["renderBackend"]         = targetApi;
+            pj["scriptBackend"]         = proj.scriptBackend.empty() ? "CSharp" : proj.scriptBackend;
+            pj["enableRayTracing"]      = targetRT;
+
+            std::ofstream out(dstExported / "project.json");
+            if (!out.is_open()) {
+                sum.error = "Failed writing bundle Exported/project.json.";
+                return sum;
+            }
+            out << pj.dump(2) << "\n";
+        }
+
+        // 4. Write platform launcher script
+        const std::string flag = (targetApi == "Vulkan") ? "--vulkan" : "--opengl";
+        if (preset == ExportTargetPreset::WindowsX64Vulkan ||
+            preset == ExportTargetPreset::WindowsX64OpenGL) {
+            const std::string exeName = hasShippingPlayer ? "Player.exe" : "PlayerDebug.exe";
+            std::ofstream bat(outputDir / "Play.bat");
+            if (bat.is_open()) {
+                bat << "@echo off\r\n"
+                    << "cd /d \"%~dp0\"\r\n"
+                    << "start \"\" \"%~dp0" << exeName << "\" " << flag << "\r\n";
+            }
+        } else if (preset == ExportTargetPreset::LinuxSteamDeckVulkan) {
+            std::ofstream sh(outputDir / "play.sh");
+            if (sh.is_open()) {
+                sh << "#!/usr/bin/env bash\n"
+                   << "cd \"$(dirname \"$0\")\"\n"
+                   << "exec ./Player " << flag << " \"$@\"\n";
+            }
+        }
+
+        // 5. Emit hardware_manifest.json
+        sum.manifestPath = (outputDir / "hardware_manifest.json").string();
+        {
+            nlohmann::json mf;
+            mf["profileId"]         = ExportPresetId(preset);
+            mf["displayName"]       = ExportPresetDisplayName(preset);
+            mf["projectName"]       = proj.name;
+            mf["graphicsAPI"]       = targetApi;
+            mf["enableRayTracing"]  = targetRT;
+            mf["scriptBackend"]     = proj.scriptBackend;
+            mf["runtimeFiles"]      = sum.runtimeFiles;
+            mf["assetFiles"]        = sum.assetFiles;
+            mf["strippedDevFiles"]  = sum.strippedFiles;
+            mf["hasCSharpAssembly"] = fs::is_regular_file(
+                dstExported / "Scripts" / "bin" / "GameScripts.dll", ec);
+
+            std::ofstream mfOut(sum.manifestPath);
+            if (!mfOut.is_open()) {
+                sum.error = "Failed writing hardware_manifest.json.";
+                return sum;
+            }
+            mfOut << mf.dump(2) << "\n";
+        }
+
+        sum.ok = true;
+        return sum;
+    }
+
 } // namespace hub

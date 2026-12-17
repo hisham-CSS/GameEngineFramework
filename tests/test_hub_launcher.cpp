@@ -229,3 +229,47 @@ TEST(HubModelTest, CreateProjectsFromAllTemplatesStageAssetsAndSyncSettings) {
     EXPECT_EQ(restored.projects()[0].renderBackend, "OpenGL");
     EXPECT_EQ(restored.projects()[0].scriptBackend, "Wasm");
 }
+
+TEST(HubModelTest, ExportProjectPackageProducesStrippedRunnableBundle) {
+    ScopedTempDir tmp;
+    const fs::path binDir = tmp.path / "engine" / "RelWithDebInfo";
+    writeDummyFile(binDir / kEditorBin, "EDITOR");
+    writeDummyFile(binDir / kPlayerBin, "PLAYER");
+    writeDummyFile(binDir / "Engine.dll", "ENGINE");
+    writeDummyFile(binDir / "Engine.pdb", "PDB");
+    writeDummyFile(binDir / "Launcher.exe", "HUB");
+    writeDummyFile(binDir / "Exported" / "Shaders" / "rt_scene_v2.slang", "// shader");
+    writeDummyFile(binDir / "Exported" / "Model" / "plane.obj", "o plane\n");
+
+    hub::HubModel model;
+    ASSERT_EQ(model.DiscoverLocalInstalls(binDir), 1);
+    const std::string installId = model.DefaultInstall()->id;
+
+    std::string err;
+    ASSERT_TRUE(model.CreateProjectFromTemplate(
+        tmp.path / "projects", "ExportDemo", hub::ProjectTemplate::Vulkan3DPBR,
+        "Vulkan", "CSharp", installId, err)) << err;
+
+    // Simulate a compiled GameScripts.dll inside the project
+    const fs::path projPath(model.projects()[0].path);
+    writeDummyFile(projPath / "Exported" / "Scripts" / "bin" / "GameScripts.dll", "CS_DLL");
+
+    const fs::path exportOut = tmp.path / "dist" / "ExportDemo-Win64";
+    const hub::ExportSummary sum = model.ExportProjectPackage(
+        0, hub::ExportTargetPreset::WindowsX64Vulkan, exportOut);
+
+#ifdef _WIN32
+    ASSERT_TRUE(sum.ok) << sum.error;
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Player.exe"));
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Engine.dll"));
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Play.bat"));
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "hardware_manifest.json"));
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Exported" / "scene.json"));
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Exported" / "Scripts" / "bin" / "GameScripts.dll"));
+    EXPECT_FALSE(fs::exists(exportOut / "Editor.exe"));
+    EXPECT_FALSE(fs::exists(exportOut / "Launcher.exe"));
+    EXPECT_FALSE(fs::exists(exportOut / "Engine.pdb"));
+#else
+    (void)sum;
+#endif
+}

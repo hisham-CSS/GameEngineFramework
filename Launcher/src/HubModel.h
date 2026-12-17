@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -49,6 +50,27 @@ namespace hub {
         std::string executable;
         std::vector<std::string> args;
         std::string workingDir;
+    };
+
+    enum class ExportTargetPreset {
+        WindowsX64Vulkan = 0,
+        WindowsX64OpenGL = 1,
+        LinuxSteamDeckVulkan = 2,
+        WebWasmWebGPU = 3
+    };
+
+    const char* ExportPresetId(ExportTargetPreset preset);
+    const char* ExportPresetDisplayName(ExportTargetPreset preset);
+
+    struct ExportSummary {
+        bool          ok = false;
+        std::string   outputDir;
+        std::string   manifestPath;
+        int           runtimeFiles  = 0;
+        int           assetFiles    = 0;
+        int           strippedFiles = 0;
+        std::uint64_t totalBytes    = 0;
+        std::string   error;
     };
 
     // Pure, UI-free data model for Cat Splat Hub: persists hub.json, discovers
@@ -104,6 +126,13 @@ namespace hub {
                                 bool launchPlayer,
                                 LaunchCommand& outCmd,
                                 std::string& outError) const;
+
+        // Packages a standalone, stripped runnable game bundle for the target
+        // hardware preset using the project's Engine Install (or customTemplateDir).
+        ExportSummary ExportProjectPackage(std::size_t projectIndex,
+                                           ExportTargetPreset preset,
+                                           const std::filesystem::path& outputDir,
+                                           const std::filesystem::path& customTemplateDir = {}) const;
 
         const std::vector<EngineInstall>& installs() const { return installs_; }
         std::vector<EngineInstall>&       installs()       { return installs_; }

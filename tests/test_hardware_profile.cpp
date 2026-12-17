@@ -117,3 +117,123 @@ TEST(HardwareProfile, ProjectSettingsRoundTripEngineV2Fields) {
     EXPECT_EQ(reloaded.renderBackend, "Vulkan");
     EXPECT_FALSE(reloaded.enableRayTracing);
 }
+
+TEST(HardwareProfile, ExportHardwarePackageStripsDevFilesAndPackagesCSharpGame) {
+    TempDir dir("cse_test_hw_export_full");
+    const fs::path tmplDir = dir.path / "engine_bin";
+    const fs::path projDir = dir.path / "my_game";
+    const fs::path outDir  = dir.path / "dist" / "win-x64-vulkan";
+
+    // Simulate a realistic local Engine binary directory containing dev + runtime files
+    fs::create_directories(tmplDir / "Exported" / "Shaders");
+    { std::ofstream f(tmplDir / "Player.exe", std::ios::binary); f << "MZ_PLAYER"; }
+    { std::ofstream f(tmplDir / "PlayerDebug.exe", std::ios::binary); f << "MZ_PLAYER_DBG"; }
+    { std::ofstream f(tmplDir / "Editor.exe", std::ios::binary); f << "MZ_EDITOR"; }
+    { std::ofstream f(tmplDir / "Launcher.exe", std::ios::binary); f << "MZ_HUB"; }
+    { std::ofstream f(tmplDir / "AssetCooker.exe", std::ios::binary); f << "MZ_COOKER"; }
+    { std::ofstream f(tmplDir / "Engine.dll", std::ios::binary); f << "MZ_ENGINE"; }
+    { std::ofstream f(tmplDir / "slang.dll", std::ios::binary); f << "MZ_SLANG"; }
+    { std::ofstream f(tmplDir / "Engine.pdb", std::ios::binary); f << "PDB_DEBUG"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "demo_only.slang"); f << "// demo"; }
+
+    // Simulate an isolated project with scenes, .import sidecar, build.json, and compiled GameScripts.dll
+    fs::create_directories(projDir / "Exported" / "Scripts" / "bin");
+    fs::create_directories(projDir / "Exported" / "Shaders");
+    { std::ofstream f(projDir / "Exported" / "main.json"); f << R"({"version":1,"entities":[]})"; }
+    { std::ofstream f(projDir / "Exported" / "scratch_unused.json"); f << R"({"version":1,"entities":[]})"; }
+    { std::ofstream f(projDir / "Exported" / "build.json"); f << R"({"version":1})"; }
+    { std::ofstream f(projDir / "Exported" / "Shaders" / "rt_scene_v2.slang"); f << "// rt"; }
+    { std::ofstream f(projDir / "Exported" / "Shaders" / "rt_scene_v2.slang.import"); f << "meta"; }
+    { std::ofstream f(projDir / "Exported" / "Scripts" / "bin" / "GameScripts.dll", std::ios::binary); f << "MZ_GAME_CS"; }
+    { std::ofstream f(projDir / "Exported" / "Scripts" / "bin" / "CatSplat.SDK.dll", std::ios::binary); f << "MZ_SDK"; }
+
+    auto prof = HardwareBuildProfile::PresetWindowsX64Vulkan();
+    prof.templateDir       = tmplDir.string();
+    prof.packAssetsIntoPak = true;
+
+    HardwareExportRequest req;
+    req.projectDir         = projDir.string();
+    req.outputDir          = outDir.string();
+    req.includedScenes     = { "Exported/main.json" };
+    req.startupScene       = "Exported/main.json";
+    req.includeLooseAssets = true;
+    req.writeLaunchScript  = true;
+
+    const HardwarePackageReport rep = ExportHardwarePackage(prof, req);
+    ASSERT_TRUE(rep.ok) << (rep.errors.empty() ? "" : rep.errors[0]);
+    EXPECT_EQ(rep.templateFilesCopied, 3); // Player.exe, Engine.dll, slang.dll
+    EXPECT_GE(rep.strippedDevFiles, 8);    // Editor, Launcher, Cooker, PlayerDebug, PDB, demo Exported, .import, build.json, unused scene
+
+    // Runtime binaries present, dev binaries stripped
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Player.exe"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Engine.dll"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "slang.dll"));
+    EXPECT_FALSE(fs::exists(outDir / "Editor.exe"));
+    EXPECT_FALSE(fs::exists(outDir / "Launcher.exe"));
+    EXPECT_FALSE(fs::exists(outDir / "AssetCooker.exe"));
+    EXPECT_FALSE(fs::exists(outDir / "PlayerDebug.exe"));
+    EXPECT_FALSE(fs::exists(outDir / "Engine.pdb"));
+    EXPECT_FALSE(fs::exists(outDir / "Exported" / "Shaders" / "demo_only.slang"));
+
+    // Project assets + compiled C# scripts shipped, sidecars & excluded scenes pruned
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Exported" / "main.json"));
+    EXPECT_FALSE(fs::exists(outDir / "Exported" / "scratch_unused.json"));
+    EXPECT_FALSE(fs::exists(outDir / "Exported" / "build.json"));
+    EXPECT_FALSE(fs::exists(outDir / "Exported" / "Shaders" / "rt_scene_v2.slang.import"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Exported" / "Scripts" / "bin" / "GameScripts.dll"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Play.bat"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "hardware_manifest.json"));
+    EXPECT_TRUE(fs::is_regular_file(outDir / "game.pak"));
+
+    // Bundle project.json honors hardware profile + build manifest flag
+    ProjectSettings ps;
+    ASSERT_TRUE(ps.Load((outDir / "Exported" / "project.json").string()));
+    EXPECT_TRUE(ps.startupSceneFromBuild);
+    EXPECT_EQ(ps.startupScene, "Exported/main.json");
+    EXPECT_EQ(ps.renderBackend, "Vulkan");
+    EXPECT_EQ(ps.scriptBackend, "CSharp");
+    EXPECT_TRUE(ps.enableRayTracing);
+
+    // Packed game.pak mounts cleanly in VFS
+    VirtualFileSystem vfs;
+    ASSERT_TRUE(vfs.MountPak(rep.pakPath));
+    EXPECT_TRUE(vfs.Exists("main.json"));
+    EXPECT_TRUE(vfs.Exists("Scripts/bin/GameScripts.dll"));
+}
+
+TEST(HardwareProfile, ExportSteamDeckAndWebTemplates) {
+    TempDir dir("cse_test_hw_crossplat");
+    const fs::path projDir = dir.path / "proj";
+    fs::create_directories(projDir / "Exported");
+    { std::ofstream f(projDir / "Exported" / "scene.json"); f << R"({"version":1,"entities":[]})"; }
+
+    // Linux / Steam Deck template
+    const fs::path deckTmpl = dir.path / "tmpl_deck";
+    fs::create_directories(deckTmpl);
+    { std::ofstream f(deckTmpl / "Player"); f << "ELF_PLAYER"; }
+    { std::ofstream f(deckTmpl / "libEngine.so"); f << "ELF_ENGINE"; }
+    { std::ofstream f(deckTmpl / "Editor"); f << "ELF_EDITOR"; }
+
+    auto deck = HardwareBuildProfile::PresetLinuxSteamDeckVulkan();
+    deck.templateDir = deckTmpl.string();
+    HardwareExportRequest deckReq;
+    deckReq.projectDir = projDir.string();
+    deckReq.outputDir  = (dir.path / "out_deck").string();
+
+    const HardwarePackageReport deckRep = ExportHardwarePackage(deck, deckReq);
+    ASSERT_TRUE(deckRep.ok) << (deckRep.errors.empty() ? "" : deckRep.errors[0]);
+    EXPECT_TRUE(fs::is_regular_file(dir.path / "out_deck" / "Player"));
+    EXPECT_TRUE(fs::is_regular_file(dir.path / "out_deck" / "libEngine.so"));
+    EXPECT_TRUE(fs::is_regular_file(dir.path / "out_deck" / "play.sh"));
+    EXPECT_FALSE(fs::exists(dir.path / "out_deck" / "Editor"));
+
+    // Web/WASM template missing files fails with clear diagnostics
+    auto web = HardwareBuildProfile::PresetWebWasmWebGPU();
+    web.templateDir = deckTmpl.string(); // wrong platform template
+    HardwareExportRequest webReq;
+    webReq.projectDir = projDir.string();
+    webReq.outputDir  = (dir.path / "out_web").string();
+    const HardwarePackageReport webRep = ExportHardwarePackage(web, webReq);
+    EXPECT_FALSE(webRep.ok);
+    EXPECT_FALSE(webRep.errors.empty());
+}

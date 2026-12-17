@@ -1,5 +1,6 @@
 #include "BuildSettingsPanel.h"
 
+#include "../OsShell.h"
 #include "imgui.h"
 
 #include <cstdio>
@@ -857,71 +858,136 @@ BuildSettingsActions BuildSettingsPanel::Draw(BuildSettings& settings,
 void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
                                              const BuildPanelInputs& in)
 {
-    if (!ImGui::CollapsingHeader("Hardware Target Packaging (Engine v2)")) {
+    if (!ImGui::CollapsingHeader("Hardware Target Packaging (Standalone Export)",
+                                 ImGuiTreeNodeFlags_DefaultOpen)) {
         return;
     }
 
-    const MyCoreEngine::HardwareBuildProfile presets[3] = {
+    const MyCoreEngine::HardwareBuildProfile presets[4] = {
         MyCoreEngine::HardwareBuildProfile::PresetWindowsX64Vulkan(),
+        MyCoreEngine::HardwareBuildProfile::PresetWindowsX64OpenGL(),
         MyCoreEngine::HardwareBuildProfile::PresetLinuxSteamDeckVulkan(),
         MyCoreEngine::HardwareBuildProfile::PresetWebWasmWebGPU(),
     };
-    const char* presetLabels[3] = {
+    const char* presetLabels[4] = {
         presets[0].displayName.c_str(),
         presets[1].displayName.c_str(),
         presets[2].displayName.c_str(),
+        presets[3].displayName.c_str(),
     };
 
+    if (hwProfileIdx_ < 0 || hwProfileIdx_ >= 4) hwProfileIdx_ = 0;
+
+    // Auto-seed Windows Export Template Dir from the running Engine binary folder
+    // so 1-click standalone export works immediately with zero manual setup.
+    if (!hwTemplateSeeded_) {
+        hwTemplateSeeded_ = true;
+        const std::string localBin = MyCoreEngine::Application::CurrentExecutableDirectory();
+        if (!localBin.empty()) {
+            std::snprintf(hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_), "%s", localBin.c_str());
+        }
+    }
+
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::Combo("Target Hardware", &hwProfileIdx_, presetLabels, 3);
+    ImGui::Combo("Target Hardware", &hwProfileIdx_, presetLabels, 4);
 
     MyCoreEngine::HardwareBuildProfile active = presets[hwProfileIdx_];
     active.packAssetsIntoPak = hwPackAssets_;
     active.templateDir = hwTemplateDirBuf_;
 
-    ImGui::TextDisabled("Profile ID: %s | Platform: %s",
+    ImGui::TextDisabled("Profile: %s | Platform: %s | RHI: %s (Fallback: %s)",
                         active.id.c_str(),
-                        MyCoreEngine::TargetPlatformName(active.platform));
-    ImGui::TextDisabled("RHI: %s (Fallback: %s) | RT: %s",
+                        MyCoreEngine::TargetPlatformName(active.platform),
                         MyCoreEngine::GraphicsAPIName(active.graphicsAPI),
-                        MyCoreEngine::GraphicsAPIName(active.fallbackGraphicsAPI),
-                        MyCoreEngine::RayTracingTierName(active.rayTracing));
-    ImGui::TextDisabled("Scripting: %s | Package: %s",
+                        MyCoreEngine::GraphicsAPIName(active.fallbackGraphicsAPI));
+    ImGui::TextDisabled("Ray Tracing: %s | Scripting: %s | Textures: %s",
+                        MyCoreEngine::RayTracingTierName(active.rayTracing),
                         MyCoreEngine::ScriptingRuntimeModeName(active.scriptingMode),
-                        MyCoreEngine::PackageFormatName(active.packageFormat));
+                        MyCoreEngine::CookedTextureFormatName(active.textureFormat));
 
-    ImGui::Checkbox("Bundle Exported/ assets into game.pak (CSPK v1)", &hwPackAssets_);
-    ImGui::InputTextWithHint("Export Template Dir", "Optional prebuilt Player template dir",
+    std::error_code ec;
+    const bool hasProjectCSharp = std::filesystem::is_regular_file("Exported/Scripts/bin/GameScripts.dll", ec);
+    if (active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::CSharpCoreClr) {
+        if (hasProjectCSharp) {
+            ImGui::TextColored(kGood, "C# Game Assembly: Exported/Scripts/bin/GameScripts.dll (Ready)");
+        } else {
+            ImGui::TextColored(kWarn, "C# Game Assembly: Not built yet (rebuild C# scripts before exporting if this project uses C#)");
+        }
+    }
+
+    ImGui::Checkbox("Include runnable Exported/ folder", &hwLooseAssets_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Also pack game.pak (CSPK v1)", &hwPackAssets_);
+
+    const float useLocalW = 118.f;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - useLocalW - 8.f);
+    ImGui::InputTextWithHint("##hwTemplateDir", "Prebuilt Player runtime template folder",
                              hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_));
-    ImGui::InputTextWithHint("Compiled .wasm Scripts", "Optional NetWasm/WASM script module",
-                             hwScriptWasmBuf_, sizeof(hwScriptWasmBuf_));
+    ImGui::SameLine();
+    if (ImGui::Button("Use Local", ImVec2(useLocalW, 0))) {
+        const std::string localBin = MyCoreEngine::Application::CurrentExecutableDirectory();
+        std::snprintf(hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_), "%s", localBin.c_str());
+    }
+    tip("Point at the local Engine binary folder containing Player.exe + Engine.dll\n"
+        "(or a Linux/Steam Deck/Web export template folder for cross-platform builds).");
 
-    const std::string outDir =
-        (settings.outputDirectory.empty() ? std::string("Builds") : settings.outputDirectory)
-        + "/" + active.id;
-    ImGui::TextDisabled("Output bundle: %s", outDir.c_str());
+    if (active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::WasmNetWasm ||
+        active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::BrowserNativeWasm) {
+        ImGui::InputTextWithHint("Compiled .wasm Scripts", "Optional NetWasm/WASM script module",
+                                 hwScriptWasmBuf_, sizeof(hwScriptWasmBuf_));
+    }
+
+    const std::string baseOut = settings.outputDirectory.empty() ? std::string("Builds") : settings.outputDirectory;
+    const std::string outDir  = baseOut + "/" + active.id;
+    ImGui::TextDisabled("Export Destination: %s", outDir.c_str());
 
     ImGui::BeginDisabled(in.playing || in.building);
-    if (ImGui::Button("Package Hardware Build")) {
-        hwReport_ = MyCoreEngine::PackageHardwareBuild(
-            active, "Exported", outDir, hwScriptWasmBuf_);
+    if (ImGui::Button("Export Standalone Package")) {
+        MyCoreEngine::HardwareExportRequest req;
+        req.projectDir         = std::filesystem::current_path(ec).string();
+        req.outputDir          = outDir;
+        req.startupScene       = settings.StartupScene();
+        req.includedScenes     = settings.scenes;
+        req.scriptWasmPath     = hwScriptWasmBuf_;
+        req.includeLooseAssets = hwLooseAssets_;
+        req.writeLaunchScript  = true;
+
+        hwReport_ = MyCoreEngine::ExportHardwarePackage(active, req);
         hwHaveReport_ = true;
         if (hwReport_.ok) {
-            CSE_LOG_INFO("Build", "Packaged hardware target '" + active.id + "' -> " + hwReport_.outputDir);
+            CSE_LOG_INFO("Build", "Exported standalone package '" + active.id + "' -> " + hwReport_.outputDir);
         } else {
-            CSE_LOG_ERROR("Build", "Hardware package '" + active.id + "' failed");
+            CSE_LOG_ERROR("Build", "Hardware export '" + active.id + "' failed");
         }
     }
     ImGui::EndDisabled();
+    tip("Assembles a stripped, playable standalone bundle (Player + runtime DLLs +\n"
+        "project Exported/ + GameScripts.dll + hardware_manifest.json + Play.bat).\n"
+        "Requires ZERO C++ compilation and never hits locked Engine.dll errors.");
+
+    if (hwHaveReport_ && hwReport_.ok) {
+        ImGui::SameLine();
+        if (ImGui::Button("Open Export Folder")) {
+            editor::RevealInFileExplorer(std::filesystem::path(hwReport_.outputDir));
+        }
+    }
 
     if (hwHaveReport_) {
         if (hwReport_.ok) {
-            ImGui::TextColored(kGood, "Packaged OK -> %s (%zu pak entries, %d template files)",
-                               hwReport_.outputDir.c_str(),
-                               hwReport_.pakEntries,
-                               hwReport_.templateFilesCopied);
+            const double mb = static_cast<double>(hwReport_.totalBytes) / (1024.0 * 1024.0);
+            ImGui::TextColored(kGood,
+                "Exported OK -> %s (%.1f MB | %d runtime, %d assets, %d dev stripped, %zu pak entries)",
+                hwReport_.outputDir.c_str(),
+                mb,
+                hwReport_.templateFilesCopied,
+                hwReport_.assetFilesCopied,
+                hwReport_.strippedDevFiles,
+                hwReport_.pakEntries);
+            for (const auto& w : hwReport_.warnings) {
+                wrapped(kWarn, "Note: " + w);
+            }
         } else {
-            ImGui::TextColored(kBad, "Hardware packaging failed:");
+            ImGui::TextColored(kBad, "Hardware export failed:");
             for (const auto& e : hwReport_.errors) {
                 ImGui::BulletText("%s", e.c_str());
             }

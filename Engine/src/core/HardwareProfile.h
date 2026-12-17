@@ -35,7 +35,8 @@ namespace MyCoreEngine {
         NativeCppOnly = 0,
         WasmNetWasm,
         BrowserNativeWasm,
-        Lua
+        Lua,
+        CSharpCoreClr
     };
 
     enum class PackageFormat : uint8_t {
@@ -62,7 +63,7 @@ namespace MyCoreEngine {
         RayTracingTier       rayTracing = RayTracingTier::HybridRayQueryOptional;
         CookedTextureFormat  textureFormat = CookedTextureFormat::BC7;
         int                  maxTextureDimension = 0; // 0 = honor per-asset .import
-        ScriptingRuntimeMode scriptingMode = ScriptingRuntimeMode::WasmNetWasm;
+        ScriptingRuntimeMode scriptingMode = ScriptingRuntimeMode::CSharpCoreClr;
         PackageFormat        packageFormat = PackageFormat::Directory;
         Scene::QualityLevel  defaultQuality = Scene::QualityLevel::High;
         bool                 packAssetsIntoPak = true;
@@ -72,6 +73,7 @@ namespace MyCoreEngine {
 
         // Built-in Tier 1 hardware presets.
         static HardwareBuildProfile PresetWindowsX64Vulkan();
+        static HardwareBuildProfile PresetWindowsX64OpenGL();
         static HardwareBuildProfile PresetLinuxSteamDeckVulkan();
         static HardwareBuildProfile PresetWebWasmWebGPU();
 
@@ -79,13 +81,28 @@ namespace MyCoreEngine {
         static bool Load(const std::string& path, HardwareBuildProfile& out, std::string* err = nullptr);
     };
 
+    struct ENGINE_API HardwareExportRequest {
+        std::string              projectDir;             // Project root containing Exported/
+        std::string              outputDir;              // Destination standalone bundle folder
+        std::string              startupScene;           // Override startup scene (empty = keep project.json)
+        std::vector<std::string> includedScenes;         // Optional scene allowlist (empty = keep all scenes)
+        std::string              scriptWasmPath;         // Optional compiled .wasm module to pack
+        bool                     includeLooseAssets = true; // Ship runnable Exported/ beside optional game.pak
+        bool                     writeLaunchScript  = true; // Emit Play.bat / play.sh helper
+    };
+
     struct ENGINE_API HardwarePackageReport {
         bool                     ok = false;
         std::string              outputDir;
         std::string              pakPath;
         std::string              manifestPath;
+        std::string              launchScriptPath;
         int                      templateFilesCopied = 0;
-        std::size_t              pakEntries = 0;
+        int                      assetFilesCopied    = 0;
+        int                      strippedDevFiles    = 0;
+        std::size_t              pakEntries          = 0;
+        std::uint64_t            totalBytes          = 0;
+        std::vector<std::string> warnings;
         std::vector<std::string> errors;
     };
 
@@ -100,5 +117,13 @@ namespace MyCoreEngine {
                                                           const std::string& cookedAssetsDir,
                                                           const std::string& outputDir,
                                                           const std::string& scriptWasmPath = "");
+
+    // Full standalone project exporter: strips Editor/Cooker/Launcher/PDB dev
+    // artifacts from `profile.templateDir`, copies the project's Exported/
+    // assets + compiled C# GameScripts.dll, prunes .import/build.json sidecars,
+    // rewrites Exported/project.json for the target hardware profile, optionally
+    // packs game.pak, and emits hardware_manifest.json + launch helper.
+    ENGINE_API HardwarePackageReport ExportHardwarePackage(const HardwareBuildProfile& profile,
+                                                           const HardwareExportRequest& request);
 
 } // namespace MyCoreEngine

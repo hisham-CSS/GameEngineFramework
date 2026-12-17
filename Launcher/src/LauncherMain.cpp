@@ -249,6 +249,15 @@ namespace {
         char customInstallPath[512] = {};
         std::string customInstallError;
 
+        // Export Standalone Package modal
+        bool openExportModal = false;
+        int  exportProjectIdx = -1;
+        int  exportPresetIdx  = 0;
+        char exportOutputDir[512]   = {};
+        char exportTemplateDir[512] = {};
+        bool exportHaveResult = false;
+        hub::ExportSummary exportResult{};
+
         void setStatus(const std::string& msg, bool isErr = false) {
             statusMessage = msg;
             statusIsError = isErr;
@@ -604,6 +613,142 @@ namespace {
         ImGui::EndPopup();
     }
 
+    void DrawExportProjectModal(HubUiState& st) {
+        if (st.openExportModal) {
+            ImGui::OpenPopup("Export Standalone Package");
+            st.openExportModal  = false;
+            st.exportHaveResult = false;
+            st.exportResult     = {};
+            if (st.exportProjectIdx >= 0 &&
+                static_cast<std::size_t>(st.exportProjectIdx) < st.model.projects().size()) {
+                const auto& proj = st.model.projects()[static_cast<std::size_t>(st.exportProjectIdx)];
+                st.exportPresetIdx = (proj.renderBackend == "OpenGL") ? 1 : 0;
+                const auto preset = static_cast<hub::ExportTargetPreset>(st.exportPresetIdx);
+                const fs::path defOut = fs::path(proj.path) / "Builds" / hub::ExportPresetId(preset);
+                std::snprintf(st.exportOutputDir, sizeof(st.exportOutputDir), "%s", defOut.string().c_str());
+                st.exportTemplateDir[0] = '\0'; // auto-use project's Engine Install
+            }
+        }
+
+        const float s = st.dpiScale;
+        ImGui::SetNextWindowSize(ImVec2(660.0f * s, 0.0f), ImGuiCond_Appearing);
+        const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f * s, 20.0f * s));
+        const bool open = ImGui::BeginPopupModal(
+            "Export Standalone Package", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize);
+        ImGui::PopStyleVar();
+        if (!open) return;
+
+        if (st.exportProjectIdx < 0 ||
+            static_cast<std::size_t>(st.exportProjectIdx) >= st.model.projects().size()) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+
+        const auto& proj = st.model.projects()[static_cast<std::size_t>(st.exportProjectIdx)];
+        if (st.fonts.heading) ImGui::PushFont(st.fonts.heading);
+        ImGui::Text("Export '%s'", proj.name.c_str());
+        if (st.fonts.heading) ImGui::PopFont();
+        ImGui::TextColored(kMuted,
+            "Packages a stripped standalone Player bundle with your project's Exported/ assets and compiled C# scripts.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        const char* presetLabels[4] = {
+            hub::ExportPresetDisplayName(hub::ExportTargetPreset::WindowsX64Vulkan),
+            hub::ExportPresetDisplayName(hub::ExportTargetPreset::WindowsX64OpenGL),
+            hub::ExportPresetDisplayName(hub::ExportTargetPreset::LinuxSteamDeckVulkan),
+            hub::ExportPresetDisplayName(hub::ExportTargetPreset::WebWasmWebGPU),
+        };
+        if (st.fonts.bold) ImGui::PushFont(st.fonts.bold);
+        ImGui::TextUnformatted("Target Hardware Profile");
+        if (st.fonts.bold) ImGui::PopFont();
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::Combo("##ExportPreset", &st.exportPresetIdx, presetLabels, 4)) {
+            const auto preset = static_cast<hub::ExportTargetPreset>(st.exportPresetIdx);
+            const fs::path defOut = fs::path(proj.path) / "Builds" / hub::ExportPresetId(preset);
+            std::snprintf(st.exportOutputDir, sizeof(st.exportOutputDir), "%s", defOut.string().c_str());
+        }
+
+        ImGui::Spacing();
+        if (st.fonts.bold) ImGui::PushFont(st.fonts.bold);
+        ImGui::TextUnformatted("Output Folder");
+        if (st.fonts.bold) ImGui::PopFont();
+        const float browseW = 110.0f * s;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseW - 10.0f * s);
+        ImGui::InputText("##ExportOutDir", st.exportOutputDir, sizeof(st.exportOutputDir));
+        ImGui::SameLine();
+        if (SecondaryButton("Browse...", ImVec2(browseW, 0))) {
+            fs::path picked;
+            if (hub::BrowseForFolder("Select Export Output Folder", picked)) {
+                std::snprintf(st.exportOutputDir, sizeof(st.exportOutputDir), "%s", picked.string().c_str());
+            }
+        }
+
+        ImGui::Spacing();
+        if (st.fonts.bold) ImGui::PushFont(st.fonts.bold);
+        ImGui::TextUnformatted("Export Template Folder (optional)");
+        if (st.fonts.bold) ImGui::PopFont();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseW - 10.0f * s);
+        ImGui::InputTextWithHint("##ExportTemplateDir",
+                                 "Leave blank to use project's Engine Install (Windows x64)",
+                                 st.exportTemplateDir, sizeof(st.exportTemplateDir));
+        ImGui::SameLine();
+        if (SecondaryButton("Browse...##Tmpl", ImVec2(browseW, 0))) {
+            fs::path picked;
+            if (hub::BrowseForFolder("Select Cross-Platform Export Template Folder", picked)) {
+                std::snprintf(st.exportTemplateDir, sizeof(st.exportTemplateDir), "%s", picked.string().c_str());
+            }
+        }
+
+        if (st.exportHaveResult) {
+            ImGui::Spacing();
+            if (st.exportResult.ok) {
+                const double mb = static_cast<double>(st.exportResult.totalBytes) / (1024.0 * 1024.0);
+                ImGui::TextColored(kGreen,
+                    "Exported OK (%.1f MB | %d runtime, %d assets, %d dev files stripped)",
+                    mb, st.exportResult.runtimeFiles, st.exportResult.assetFiles, st.exportResult.strippedFiles);
+                if (SecondaryButton("Open Export Folder", ImVec2(170.0f * s, 32.0f * s))) {
+                    hub::RevealInExplorer(fs::path(st.exportResult.outputDir));
+                }
+            } else {
+                ImGui::TextColored(kRed, "%s", st.exportResult.error.c_str());
+            }
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        const float rightX = ImGui::GetContentRegionAvail().x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + rightX - 275.0f * s);
+        if (SecondaryButton("Close", ImVec2(105.0f * s, 36.0f * s))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (AccentButton("Export Package", st.fonts, ImVec2(160.0f * s, 36.0f * s))) {
+            const auto preset = static_cast<hub::ExportTargetPreset>(st.exportPresetIdx);
+            st.exportResult = st.model.ExportProjectPackage(
+                static_cast<std::size_t>(st.exportProjectIdx),
+                preset,
+                fs::path(st.exportOutputDir),
+                st.exportTemplateDir[0] ? fs::path(st.exportTemplateDir) : fs::path());
+            st.exportHaveResult = true;
+            if (st.exportResult.ok) {
+                st.setStatus("Exported '" + proj.name + "' (" + hub::ExportPresetId(preset) + ") -> " + st.exportResult.outputDir);
+            } else {
+                st.setStatus("Export failed: " + st.exportResult.error, true);
+            }
+        }
+
+        ImGui::EndPopup();
+    }
+
     void DrawProjectsTab(HubUiState& st) {
         const float s = st.dpiScale;
 
@@ -898,7 +1043,7 @@ namespace {
                     ImGui::EndCombo();
                 }
 
-                const float buttonsW = (128.0f + 72.0f + 78.0f + 80.0f + 30.0f) * s;
+                const float buttonsW = (122.0f + 66.0f + 76.0f + 74.0f + 78.0f + 40.0f) * s;
                 const float cardRight = ImGui::GetWindowContentRegionMax().x;
                 ImGui::SameLine();
                 if (ImGui::GetCursorPosX() + buttonsW < cardRight) {
@@ -906,21 +1051,26 @@ namespace {
                 }
 
                 ImGui::BeginDisabled(proj.missingOnDisk);
-                if (AccentButton("Open Editor", st.fonts, ImVec2(128.0f * s, 0))) {
+                if (AccentButton("Open Editor", st.fonts, ImVec2(122.0f * s, 0))) {
                     launchEditorIdx = static_cast<int>(i);
                 }
                 ImGui::SameLine();
-                if (SecondaryButton("Play", ImVec2(72.0f * s, 0))) {
+                if (SecondaryButton("Play", ImVec2(66.0f * s, 0))) {
                     launchPlayerIdx = static_cast<int>(i);
                 }
                 ImGui::SameLine();
-                if (SecondaryButton("Folder", ImVec2(78.0f * s, 0))) {
+                if (SecondaryButton("Export", ImVec2(76.0f * s, 0))) {
+                    st.exportProjectIdx = static_cast<int>(i);
+                    st.openExportModal  = true;
+                }
+                ImGui::SameLine();
+                if (SecondaryButton("Folder", ImVec2(74.0f * s, 0))) {
                     hub::RevealInExplorer(fs::path(proj.path));
                 }
                 ImGui::EndDisabled();
 
                 ImGui::SameLine();
-                if (SecondaryButton("Remove", ImVec2(80.0f * s, 0))) {
+                if (SecondaryButton("Remove", ImVec2(78.0f * s, 0))) {
                     removeIdx = static_cast<int>(i);
                 }
 
@@ -1332,6 +1482,7 @@ int main() {
         DrawNewProjectModal(st);
         DrawAddExistingProjectModal(st);
         DrawAddCustomInstallModal(st);
+        DrawExportProjectModal(st);
 
         ImGui::End();
 

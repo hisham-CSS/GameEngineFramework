@@ -1,12 +1,16 @@
 #include "HardwareProfile.h"
 
+#include "BuildSettings.h"
+#include "ProjectSettings.h"
 #include "../assets/VFS.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -38,8 +42,9 @@ namespace MyCoreEngine {
         case ScriptingRuntimeMode::WasmNetWasm:       return "WasmNetWasm";
         case ScriptingRuntimeMode::BrowserNativeWasm: return "BrowserNativeWasm";
         case ScriptingRuntimeMode::Lua:               return "Lua";
+        case ScriptingRuntimeMode::CSharpCoreClr:     return "CSharpCoreClr";
         }
-        return "WasmNetWasm";
+        return "CSharpCoreClr";
     }
 
     const char* PackageFormatName(PackageFormat f) {
@@ -63,8 +68,24 @@ namespace MyCoreEngine {
         p.rayTracing = RayTracingTier::HybridRayQueryOptional;
         p.textureFormat = CookedTextureFormat::BC7;
         p.maxTextureDimension = 0;
-        p.scriptingMode = ScriptingRuntimeMode::WasmNetWasm;
-        p.packageFormat = PackageFormat::Zip;
+        p.scriptingMode = ScriptingRuntimeMode::CSharpCoreClr;
+        p.packageFormat = PackageFormat::Directory;
+        p.defaultQuality = Scene::QualityLevel::High;
+        return p;
+    }
+
+    HardwareBuildProfile HardwareBuildProfile::PresetWindowsX64OpenGL() {
+        HardwareBuildProfile p;
+        p.id = "win-x64-opengl";
+        p.displayName = "Windows x64 Desktop (OpenGL 4.5 Compatibility)";
+        p.platform = TargetPlatform::WindowsX64;
+        p.graphicsAPI = GraphicsAPI::OpenGL;
+        p.fallbackGraphicsAPI = GraphicsAPI::OpenGL;
+        p.rayTracing = RayTracingTier::Disabled;
+        p.textureFormat = CookedTextureFormat::BC7;
+        p.maxTextureDimension = 0;
+        p.scriptingMode = ScriptingRuntimeMode::CSharpCoreClr;
+        p.packageFormat = PackageFormat::Directory;
         p.defaultQuality = Scene::QualityLevel::High;
         return p;
     }
@@ -156,7 +177,7 @@ namespace MyCoreEngine {
             p.rayTracing          = static_cast<RayTracingTier>(std::clamp(j.value("rayTracing", 0), 0, 2));
             p.textureFormat       = static_cast<CookedTextureFormat>(std::clamp(j.value("textureFormat", 1), 0, 4));
             p.maxTextureDimension = std::max(0, j.value("maxTextureDimension", 0));
-            p.scriptingMode       = static_cast<ScriptingRuntimeMode>(std::clamp(j.value("scriptingMode", 1), 0, 3));
+            p.scriptingMode       = static_cast<ScriptingRuntimeMode>(std::clamp(j.value("scriptingMode", 4), 0, 4));
             p.packageFormat       = static_cast<PackageFormat>(std::clamp(j.value("packageFormat", 0), 0, 4));
             p.defaultQuality      = static_cast<Scene::QualityLevel>(std::clamp(j.value("defaultQuality", 2), 0, 3));
             p.packAssetsIntoPak   = j.value("packAssetsIntoPak", true);
@@ -300,6 +321,306 @@ namespace MyCoreEngine {
         mfOut.close();
 
         rep.ok = !mfOut.fail();
+        return rep;
+    }
+
+    namespace {
+        std::string toLowerCopy(std::string s) {
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        }
+
+        bool isDevOnlyTemplateEntry(const fs::path& relPath, bool hasShippingPlayer, bool stripEditor) {
+            if (relPath.empty()) return true;
+            const std::string topDir = toLowerCopy(relPath.begin()->string());
+            // Never copy the engine's own staged demo Exported/ or Layouts/ into a game bundle
+            if (topDir == "exported" || topDir == "layouts") return true;
+
+            const std::string name = toLowerCopy(relPath.filename().string());
+            const std::string ext  = toLowerCopy(relPath.extension().string());
+
+            if (ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".ini") {
+                return true;
+            }
+            if (stripEditor) {
+                if (name == "editor.exe" || name == "editor" ||
+                    name == "launcher.exe" || name == "launcher" ||
+                    name == "assetcooker.exe" || name == "assetcooker") {
+                    return true;
+                }
+            }
+            if (hasShippingPlayer && (name == "playerdebug.exe" || name == "playerdebug")) {
+                return true;
+            }
+            return false;
+        }
+
+        bool isExcludedAssetSidecar(const fs::path& relUnderExported) {
+            const std::string name = toLowerCopy(relUnderExported.filename().string());
+            const std::string ext  = toLowerCopy(relUnderExported.extension().string());
+            if (ext == ".import" || name == "build.json" || name == ".csebuild") {
+                return true;
+            }
+            return false;
+        }
+
+        bool looksLikeSceneJson(const fs::path& filePath) {
+            if (toLowerCopy(filePath.extension().string()) != ".json") return false;
+            std::error_code ec;
+            if (fs::file_size(filePath, ec) > 32ull * 1024ull * 1024ull) return false;
+            std::ifstream in(filePath);
+            if (!in.is_open()) return false;
+            try {
+                const json j = json::parse(in);
+                return j.is_object() && j.contains("entities") && j["entities"].is_array();
+            } catch (...) {
+                return false;
+            }
+        }
+
+        std::string scriptBackendNameForMode(ScriptingRuntimeMode mode, const std::string& fallback) {
+            switch (mode) {
+            case ScriptingRuntimeMode::CSharpCoreClr:     return "CSharp";
+            case ScriptingRuntimeMode::WasmNetWasm:       return "Wasm";
+            case ScriptingRuntimeMode::BrowserNativeWasm: return "Wasm";
+            case ScriptingRuntimeMode::Lua:               return "Lua";
+            case ScriptingRuntimeMode::NativeCppOnly:     return fallback;
+            }
+            return fallback;
+        }
+
+        std::string renderBackendNameForApi(GraphicsAPI api) {
+            switch (api) {
+            case GraphicsAPI::Vulkan: return "Vulkan";
+            case GraphicsAPI::OpenGL: return "OpenGL";
+            case GraphicsAPI::WebGPU: return "WebGPU";
+            case GraphicsAPI::DX12:   return "DX12";
+            case GraphicsAPI::Null:   return "Null";
+            }
+            return "OpenGL";
+        }
+    } // namespace
+
+    HardwarePackageReport ExportHardwarePackage(const HardwareBuildProfile& profile,
+                                                const HardwareExportRequest& request) {
+        HardwarePackageReport rep;
+        rep.outputDir = request.outputDir;
+
+        std::error_code ec;
+        if (request.projectDir.empty() || !fs::is_directory(request.projectDir, ec)) {
+            rep.errors.push_back("Project directory not found: " + request.projectDir);
+            return rep;
+        }
+        const fs::path srcExported = fs::path(request.projectDir) / "Exported";
+        if (!fs::is_directory(srcExported, ec)) {
+            rep.errors.push_back("Project is missing Exported/ asset directory: " + srcExported.string());
+            return rep;
+        }
+        if (request.outputDir.empty()) {
+            rep.errors.push_back("Output directory is empty.");
+            return rep;
+        }
+
+        // Prevent exporting directly into the project's own Exported/ folder
+        const fs::path canonOut = fs::weakly_canonical(fs::path(request.outputDir), ec);
+        const fs::path canonSrc = fs::weakly_canonical(srcExported, ec);
+        if (!ec && canonOut == canonSrc) {
+            rep.errors.push_back("Output directory cannot be the project's Exported/ directory.");
+            return rep;
+        }
+
+        // Validate target export template binaries
+        std::vector<std::string> missing;
+        bool hasShippingPlayer = false;
+        if (!ValidateExportTemplate(profile, missing)) {
+            // For Windows desktop dev trees where only PlayerDebug.exe is built,
+            // allow PlayerDebug.exe as fallback with a clear warning.
+            if (profile.platform == TargetPlatform::WindowsX64 &&
+                missing.size() == 1 && missing[0] == "Player.exe" &&
+                fs::is_regular_file(fs::path(profile.templateDir) / "PlayerDebug.exe", ec)) {
+                rep.warnings.push_back("Player.exe not built in templateDir; falling back to PlayerDebug.exe.");
+                missing.clear();
+            } else {
+                for (const auto& m : missing) {
+                    rep.errors.push_back("Missing export template file for " +
+                                         std::string(TargetPlatformName(profile.platform)) + ": " + m);
+                }
+                return rep;
+            }
+        } else {
+            hasShippingPlayer = true;
+        }
+
+        fs::create_directories(request.outputDir, ec);
+        if (ec) {
+            rep.errors.push_back("Failed creating output directory: " + request.outputDir);
+            return rep;
+        }
+
+        // 1. Copy stripped runtime binaries from templateDir (skipping Editor, Launcher, Cooker, PDBs, demo Exported/)
+        for (const auto& entry : fs::recursive_directory_iterator(profile.templateDir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const fs::path rel = fs::relative(entry.path(), profile.templateDir, ec);
+            if (isDevOnlyTemplateEntry(rel, hasShippingPlayer, profile.stripEditor)) {
+                rep.strippedDevFiles++;
+                continue;
+            }
+            const fs::path dst = fs::path(request.outputDir) / rel;
+            if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+            fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                rep.errors.push_back("Failed copying runtime file: " + rel.generic_string());
+                return rep;
+            }
+            rep.templateFilesCopied++;
+            const auto sz = fs::file_size(dst, ec);
+            if (!ec) rep.totalBytes += sz;
+        }
+
+        // Build normalized scene allowlist when provided
+        std::unordered_set<std::string> allowedScenes;
+        for (const std::string& s : request.includedScenes) {
+            const std::string norm = BuildSettings::NormalizeScenePath(s);
+            if (!norm.empty()) allowedScenes.insert(toLowerCopy(norm));
+        }
+
+        // 2. Copy project's Exported/ assets (pruning .import, build.json, excluded scenes)
+        const fs::path dstExported = fs::path(request.outputDir) / "Exported";
+        if (request.includeLooseAssets || !profile.packAssetsIntoPak) {
+            fs::create_directories(dstExported, ec);
+            for (const auto& entry : fs::recursive_directory_iterator(srcExported, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const fs::path rel = fs::relative(entry.path(), srcExported, ec);
+                if (isExcludedAssetSidecar(rel)) {
+                    rep.strippedDevFiles++;
+                    continue;
+                }
+                if (!allowedScenes.empty() && looksLikeSceneJson(entry.path())) {
+                    const std::string fullRel = toLowerCopy(
+                        BuildSettings::NormalizeScenePath("Exported/" + rel.generic_string()));
+                    if (allowedScenes.find(fullRel) == allowedScenes.end()) {
+                        rep.strippedDevFiles++;
+                        continue;
+                    }
+                }
+                const fs::path dst = dstExported / rel;
+                if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+                fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    rep.errors.push_back("Failed copying project asset: " + rel.generic_string());
+                    return rep;
+                }
+                rep.assetFilesCopied++;
+                const auto sz = fs::file_size(dst, ec);
+                if (!ec) rep.totalBytes += sz;
+            }
+        }
+
+        // 3. Rewrite bundle's Exported/project.json with target hardware profile settings
+        {
+            ProjectSettings ps;
+            ps.Load((srcExported / "project.json").string());
+            if (!request.startupScene.empty()) {
+                ps.startupScene = BuildSettings::NormalizeScenePath(request.startupScene);
+            } else if (!request.includedScenes.empty()) {
+                ps.startupScene = BuildSettings::NormalizeScenePath(request.includedScenes.front());
+            }
+            ps.startupSceneFromBuild = true;
+            ps.renderBackend         = renderBackendNameForApi(profile.graphicsAPI);
+            ps.enableRayTracing      = (profile.rayTracing != RayTracingTier::Disabled);
+            const std::string mappedScript = scriptBackendNameForMode(profile.scriptingMode, ps.scriptBackend);
+            if (!mappedScript.empty()) ps.scriptBackend = mappedScript;
+
+            fs::create_directories(dstExported, ec);
+            if (!ps.Save((dstExported / "project.json").string())) {
+                rep.errors.push_back("Failed writing bundle Exported/project.json");
+                return rep;
+            }
+        }
+
+        // 4. Optional game.pak archive (packs Exported/ + optional .wasm script module)
+        if (profile.packAssetsIntoPak) {
+            PakWriter pak;
+            const fs::path packSource = fs::is_directory(dstExported, ec) ? dstExported : srcExported;
+            if (!pak.AddDirectory(packSource.string())) {
+                rep.errors.push_back("Failed scanning assets for game.pak");
+                return rep;
+            }
+            if (!request.scriptWasmPath.empty() && fs::is_regular_file(request.scriptWasmPath, ec)) {
+                if (!pak.AddFileFromDisk("Scripts/game.wasm", request.scriptWasmPath)) {
+                    rep.errors.push_back("Failed packing script wasm: " + request.scriptWasmPath);
+                    return rep;
+                }
+            }
+            rep.pakPath = (fs::path(request.outputDir) / "game.pak").string();
+            if (!pak.WriteToFile(rep.pakPath)) {
+                rep.errors.push_back("Failed writing game.pak");
+                return rep;
+            }
+            rep.pakEntries = pak.EntryCount();
+            const auto sz = fs::file_size(rep.pakPath, ec);
+            if (!ec) rep.totalBytes += sz;
+        }
+
+        // 5. Platform launch helper script
+        if (request.writeLaunchScript) {
+            const std::string flag = (profile.graphicsAPI == GraphicsAPI::Vulkan) ? "--vulkan" : "--opengl";
+            if (profile.platform == TargetPlatform::WindowsX64) {
+                const std::string exeName = hasShippingPlayer ? "Player.exe" : "PlayerDebug.exe";
+                rep.launchScriptPath = (fs::path(request.outputDir) / "Play.bat").string();
+                std::ofstream bat(rep.launchScriptPath);
+                if (bat.is_open()) {
+                    bat << "@echo off\r\n"
+                        << "cd /d \"%~dp0\"\r\n"
+                        << "start \"\" \"%~dp0" << exeName << "\" " << flag << "\r\n";
+                }
+            } else if (profile.platform == TargetPlatform::LinuxX64Desktop ||
+                       profile.platform == TargetPlatform::LinuxX64SteamDeck) {
+                rep.launchScriptPath = (fs::path(request.outputDir) / "play.sh").string();
+                std::ofstream sh(rep.launchScriptPath);
+                if (sh.is_open()) {
+                    sh << "#!/usr/bin/env bash\n"
+                       << "cd \"$(dirname \"$0\")\"\n"
+                       << "exec ./Player " << flag << " \"$@\"\n";
+                }
+            }
+        }
+
+        // 6. Write hardware_manifest.json describing the packaged build
+        rep.manifestPath = (fs::path(request.outputDir) / "hardware_manifest.json").string();
+        {
+            json mf;
+            mf["profileId"]          = profile.id;
+            mf["displayName"]        = profile.displayName;
+            mf["platform"]           = TargetPlatformName(profile.platform);
+            mf["graphicsAPI"]        = GraphicsAPIName(profile.graphicsAPI);
+            mf["fallbackAPI"]        = GraphicsAPIName(profile.fallbackGraphicsAPI);
+            mf["rayTracing"]         = RayTracingTierName(profile.rayTracing);
+            mf["textureFormat"]      = CookedTextureFormatName(profile.textureFormat);
+            mf["maxTextureDimension"] = profile.maxTextureDimension;
+            mf["scriptingMode"]      = ScriptingRuntimeModeName(profile.scriptingMode);
+            mf["packageFormat"]      = PackageFormatName(profile.packageFormat);
+            mf["defaultQuality"]     = static_cast<int>(profile.defaultQuality);
+            mf["assetContainer"]     = profile.packAssetsIntoPak
+                ? (request.includeLooseAssets ? "Exported/ + game.pak" : "game.pak")
+                : "Exported/";
+            mf["stripEditor"]        = profile.stripEditor;
+            mf["templateFiles"]      = rep.templateFilesCopied;
+            mf["assetFiles"]         = rep.assetFilesCopied;
+            mf["strippedDevFiles"]   = rep.strippedDevFiles;
+            mf["hasCSharpAssembly"]  = fs::is_regular_file(
+                dstExported / "Scripts" / "bin" / "GameScripts.dll", ec);
+
+            std::ofstream mfOut(rep.manifestPath);
+            if (!mfOut.is_open()) {
+                rep.errors.push_back("Failed writing hardware_manifest.json");
+                return rep;
+            }
+            mfOut << mf.dump(2) << "\n";
+        }
+
+        rep.ok = rep.errors.empty();
         return rep;
     }
 
