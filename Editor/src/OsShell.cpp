@@ -75,6 +75,11 @@ namespace editor {
             ? std::filesystem::current_path(ec) : sourceRoot;
 
         if (path.extension() == ".cs") {
+            const std::filesystem::path projectScript =
+                std::filesystem::current_path(ec) / "Exported" / "Scripts" / path.filename();
+            if (!ec && std::filesystem::exists(projectScript, ec)) {
+                return projectScript;
+            }
             const std::filesystem::path gameScript =
                 base / "Editor" / "src" / "Exported" / "Scripts" / path.filename();
             if (std::filesystem::exists(gameScript, ec)) {

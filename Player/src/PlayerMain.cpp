@@ -338,6 +338,8 @@ public:
         {
             ScriptSettings ss;
             ss.scriptDirectory = "Exported/Scripts";
+            ss.defaultAssemblyPath = CSharpProject::ResolveDefaultAssemblyPath(
+                "", Application::CurrentExecutableDirectory());
             InstallScripting(*this, scene, scripts_, &physics_, &input(),
                              settings.scriptBackend, ss);
             scripts_.SetScene(&scene, &assets);

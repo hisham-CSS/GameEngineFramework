@@ -49,6 +49,9 @@ namespace MyCoreEngine
 		// any directory (or via Cat Splat Hub with --project) finds Exported/.
 		static std::string ResolveStartupWorkingDirectory(int argc, char** argv);
 
+		// Returns the directory containing the currently running executable.
+		static std::string CurrentExecutableDirectory();
+
 		bool isVulkanWindow() const { return window_.isVulkanWindow(); }
 
 		Application(const Application&) = delete;

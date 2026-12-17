@@ -1059,6 +1059,18 @@ void EditorApplication::Run() {
         scripts_.SetScene(&scene, assets_.get());
         scripts_.Rebuild(scene.registry);
 
+        // If this project uses C# and already has .cs files but hasn't built its
+        // GameScripts.dll yet (e.g. freshly created via Cat Splat Hub), kick off
+        // a background build automatically so scripts reflect immediately.
+        {
+            std::error_code ec;
+            if (activeScriptBackend_ == "CSharp" &&
+                MyCoreEngine::CSharpProject::HasCSharpSourceFiles("") &&
+                (ss.defaultAssemblyPath.empty() || !std::filesystem::exists(ss.defaultAssemblyPath, ec))) {
+                startCSharpBuild_();
+            }
+        }
+
         // In-game UI on the GAME renderer only. The Scene view is the authoring
         // camera, so game UI would just be in the way there; the Game view is
         // the "what ships" preview and must show the same HUD the Player draws,
@@ -3594,23 +3606,12 @@ MyCoreEngine::ScriptSettings EditorApplication::makeEditorScriptSettings_() cons
     MyCoreEngine::ScriptSettings ss;
     ss.scriptDirectory = "Exported/Scripts";
 #ifdef CSE_BUILD_SOURCE_DIR
-    const std::filesystem::path projDir =
-        std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts";
+    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
 #else
-    const std::filesystem::path projDir = std::filesystem::path("Scripting") / "CatSplat.SampleScripts";
+    const std::string sourceHint;
 #endif
-    const std::filesystem::path releaseDll = projDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
-    const std::filesystem::path debugDll   = projDir / "bin" / "Debug"   / "net10.0" / "CatSplat.SampleScripts.dll";
-    std::error_code ec;
-    if (std::filesystem::exists(releaseDll, ec)) {
-        ss.defaultAssemblyPath = releaseDll.string();
-    } else if (std::filesystem::exists(debugDll, ec)) {
-        ss.defaultAssemblyPath = debugDll.string();
-    } else {
-        // Point at the Release output path even before first build so once
-        // "Rebuild C# Scripts" finishes, hot-reload picks it up immediately.
-        ss.defaultAssemblyPath = releaseDll.string();
-    }
+    ss.defaultAssemblyPath = MyCoreEngine::CSharpProject::ResolveDefaultAssemblyPath(
+        "", MyCoreEngine::Application::CurrentExecutableDirectory(), sourceHint);
     return ss;
 }
 
@@ -3671,11 +3672,21 @@ void EditorApplication::startCSharpBuild_()
     if (csBuildThread_.joinable()) csBuildThread_.join();
 
 #ifdef CSE_BUILD_SOURCE_DIR
-    const std::filesystem::path csproj =
-        std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" / "CatSplat.SampleScripts.csproj";
+    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
 #else
-    const std::filesystem::path csproj = "Scripting/CatSplat.SampleScripts/CatSplat.SampleScripts.csproj";
+    const std::string sourceHint;
 #endif
+    MyCoreEngine::CSharpProjectLayout layout;
+    std::string projErr;
+    if (!MyCoreEngine::CSharpProject::EnsureProjectFile(
+            "", MyCoreEngine::Application::CurrentExecutableDirectory(),
+            sourceHint, layout, projErr)) {
+        engineV2Status_ = "C# project setup failed: " + projErr;
+        CSE_LOG_ERROR("Editor", engineV2Status_);
+        return;
+    }
+
+    const std::filesystem::path csproj(layout.csprojPath);
     if (!std::filesystem::exists(csproj)) {
         engineV2Status_ = "C# project not found: " + csproj.string();
         CSE_LOG_ERROR("Editor", engineV2Status_);
@@ -3728,6 +3739,8 @@ void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
 
     if (rc == 0) {
         if (scripts_.BackendName() == "CSharp") {
+            scripts_.SetBackend("CSharp", makeEditorScriptSettings_());
+            scripts_.SetScene(&scene, assets_.get());
             scripts_.Rebuild(scene.registry);
             if (playing_) scripts_.Start(scene.registry);
         }
@@ -3755,18 +3768,54 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
     }
 
 #ifdef CSE_BUILD_SOURCE_DIR
-    const std::filesystem::path srcRoot(CSE_BUILD_SOURCE_DIR);
+    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
 #else
-    const std::filesystem::path srcRoot = std::filesystem::current_path();
+    const std::string sourceHint;
 #endif
-    const std::filesystem::path srcScriptsDir = srcRoot / "Editor" / "src" / "Exported" / "Scripts";
-    const std::filesystem::path runScriptsDir = std::filesystem::path("Exported") / "Scripts";
-    const std::filesystem::path sampleDir     = srcRoot / "Scripting" / "CatSplat.SampleScripts";
-    const std::filesystem::path srcCsFile     = srcScriptsDir / (rawName + ".cs");
-    const std::filesystem::path runCsFile     = runScriptsDir / (rawName + ".cs");
-    const std::filesystem::path sampleCsFile  = sampleDir / (rawName + ".cs");
+    const MyCoreEngine::CSharpProjectLayout layout = MyCoreEngine::CSharpProject::ResolveLayout(
+        "", MyCoreEngine::Application::CurrentExecutableDirectory(), sourceHint);
 
     std::error_code ec;
+    const std::filesystem::path runScriptsDir = std::filesystem::path("Exported") / "Scripts";
+    const std::filesystem::path runCsFile     = runScriptsDir / (rawName + ".cs");
+
+    if (layout.isIsolatedProject) {
+        if (std::filesystem::exists(runCsFile, ec)) {
+            lastCreatedCSharpFile_ = std::filesystem::absolute(runCsFile, ec);
+            engineV2Status_ = "C# script already exists: " + runCsFile.filename().string();
+            if (openAfterCreate) editor::OpenInExternalEditor(lastCreatedCSharpFile_);
+            return;
+        }
+        std::filesystem::create_directories(runScriptsDir, ec);
+        const std::string codeStr = MyCoreEngine::CSharpProject::StarterBehaviourSource(rawName, "GameScripts");
+        {
+            std::ofstream f(runCsFile);
+            if (!f.is_open()) {
+                engineV2Status_ = "Failed to write " + runCsFile.string();
+                return;
+            }
+            f << codeStr;
+        }
+        lastCreatedCSharpFile_ = std::filesystem::absolute(runCsFile, ec);
+        assetBrowser_.RefreshScriptTree();
+        assetIndex_.forceRescan();
+        if (openAfterCreate) {
+            editor::OpenInExternalEditor(lastCreatedCSharpFile_);
+        }
+        engineV2Status_ = "Created Exported/Scripts/" + runCsFile.filename().string() + " — compiling C# scripts...";
+        CSE_LOG_INFO("Editor", engineV2Status_);
+        startCSharpBuild_();
+        return;
+    }
+
+    const std::filesystem::path srcRoot = sourceHint.empty()
+        ? std::filesystem::current_path(ec)
+        : std::filesystem::path(sourceHint);
+    const std::filesystem::path srcScriptsDir = srcRoot / "Editor" / "src" / "Exported" / "Scripts";
+    const std::filesystem::path sampleDir     = srcRoot / "Scripting" / "CatSplat.SampleScripts";
+    const std::filesystem::path srcCsFile     = srcScriptsDir / (rawName + ".cs");
+    const std::filesystem::path sampleCsFile  = sampleDir / (rawName + ".cs");
+
     if (std::filesystem::exists(srcCsFile, ec)) {
         lastCreatedCSharpFile_ = srcCsFile;
         engineV2Status_ = "C# script already exists: " + srcCsFile.filename().string();
@@ -3783,27 +3832,7 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
     std::filesystem::create_directories(srcScriptsDir, ec);
     std::filesystem::create_directories(runScriptsDir, ec);
 
-    std::ostringstream code;
-    code << "using System.Numerics;\n"
-         << "using CatSplat.SDK;\n\n"
-         << "namespace SampleGame;\n\n"
-         << "[ScriptComponent(DisplayName = \"" << rawName << "\")]\n"
-         << "public sealed class " << rawName << " : EntityBehaviour\n"
-         << "{\n"
-         << "    [SerializeField(DisplayName = \"Speed\", Min = -100f, Max = 100f)]\n"
-         << "    public float Speed = 10.0f;\n\n"
-         << "    public override void OnStart()\n"
-         << "    {\n"
-         << "        Self.Log(\"" << rawName << " started!\");\n"
-         << "    }\n\n"
-         << "    public override void OnUpdate(float dt)\n"
-         << "    {\n"
-         << "        var rot = Self.EulerDegrees;\n"
-         << "        rot.Y += Speed * dt;\n"
-         << "        Self.EulerDegrees = rot;\n"
-         << "    }\n"
-         << "}\n";
-    const std::string codeStr = code.str();
+    const std::string codeStr = MyCoreEngine::CSharpProject::StarterBehaviourSource(rawName, "SampleGame");
 
     {
         std::ofstream f(srcCsFile);

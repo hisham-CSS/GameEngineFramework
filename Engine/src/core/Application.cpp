@@ -162,6 +162,11 @@ namespace MyCoreEngine
 		return curDir.string();
 	}
 
+	std::string Application::CurrentExecutableDirectory()
+	{
+		return currentExecutableDirectory(startupArgsStorage()).string();
+	}
+
 	Application::Application(int width, int height, const char* title, bool noClientApi)
 		: window_(width, height, title, noClientApi)
 		, input_(std::make_unique<InputMap>())

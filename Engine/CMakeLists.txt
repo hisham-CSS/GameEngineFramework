@@ -217,6 +217,8 @@ add_library(Engine SHARED
     src/script/ScriptWorld.h
     src/script/ScriptWorld.cpp
     src/script/ScriptInstall.h
+    src/script/CSharpProject.h
+    src/script/CSharpProject.cpp
     src/script/backends/NullScriptBackend.h
     src/script/backends/NullScriptBackend.cpp)
 

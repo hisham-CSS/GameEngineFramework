@@ -81,6 +81,7 @@
 #include "../src/script/ScriptBackendRegistry.h"
 #include "../src/script/ScriptWorld.h"
 #include "../src/script/ScriptInstall.h"
+#include "../src/script/CSharpProject.h"
 
 // Audio: same seam pattern. miniaudio stays behind the backend .cpp, so no
 // consumer includes <miniaudio.h>.

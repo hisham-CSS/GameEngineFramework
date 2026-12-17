@@ -653,6 +653,9 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                             (std::filesystem::path(sc->path).extension() == ".cs")
                                 ? std::filesystem::path(sc->path).filename()
                                 : std::filesystem::path(sc->path.substr(sc->path.find_last_of('.') + 1) + ".cs");
+                        const std::filesystem::path projectCs =
+                            std::filesystem::path("Exported/Scripts") / csFileName;
+                        if (std::filesystem::exists(projectCs, ec)) return projectCs;
 #ifdef CSE_BUILD_SOURCE_DIR
                         const std::filesystem::path gameCs =
                             std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Editor" / "src" / "Exported" / "Scripts" / csFileName;
