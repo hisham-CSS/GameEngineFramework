@@ -573,6 +573,20 @@ TEST(AnimationFSM, LoadsAndSimulates3DPlatformerExampleScene) {
         physics.Clear();
     }
 
+    // Verify 1D Blend Tree uses weighted effective duration so Run (24f = 0.4s)
+    // plays at full 1.0x speed instead of slow-mo Idle (60f = 1.0s) duration!
+    {
+        auto& heroAnim = scene.registry.get<AnimatorComponent>(player);
+        const AnimState* loco = heroAnim.FindState("Locomotion");
+        ASSERT_NE(loco, nullptr);
+        heroAnim.SetFloat("Speed", 0.0f);
+        EXPECT_NEAR(heroAnim.StateDurationSeconds(*loco, playerModel->GetClips()), 1.0f, 1e-4f);
+        heroAnim.SetFloat("Speed", 1.0f);
+        EXPECT_NEAR(heroAnim.StateDurationSeconds(*loco, playerModel->GetClips()), 0.4f, 1e-4f);
+        heroAnim.SetFloat("Speed", 0.5f);
+        EXPECT_NEAR(heroAnim.StateDurationSeconds(*loco, playerModel->GetClips()), 0.7f, 1e-4f);
+    }
+
     // Optional Vulkan 1.3 RT rendering of BOTH live skinned characters in the platformer courtyard
     RegisterBuiltinRHIBackends();
     if (ShaderCompiler::IsAvailable()) {
@@ -586,14 +600,31 @@ TEST(AnimationFSM, LoadsAndSimulates3DPlatformerExampleScene) {
                     fs::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_temporal_denoise.slang";
                 VulkanRayTracingRenderer rt;
                 if (rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) {
+                    auto& heroAnim = scene.registry.get<AnimatorComponent>(player);
+                    heroAnim.SetFloat("Speed", 1.0f);
+                    heroAnim.SetBool("Grounded", true);
+                    const glm::vec3 heroPos = scene.registry.get<Transform>(player).position;
                     RTCameraParams cam;
-                    cam.position = { 0.0f, 5.2f, 17.0f };
-                    cam.forward  = glm::normalize(glm::vec3(0.0f, -0.39f, -0.92f));
-                    cam.right    = { 1.0f, 0.0f, 0.0f };
+                    cam.position = heroPos + glm::vec3(2.2f, 1.4f, 2.8f);
+                    cam.forward  = glm::normalize((heroPos + glm::vec3(0.f, 0.9f, 0.f)) - cam.position);
+                    cam.right    = glm::normalize(glm::cross(cam.forward, glm::vec3(0.f, 1.f, 0.f)));
                     cam.up       = glm::cross(cam.right, cam.forward);
-                    cam.fovDeg   = 55.0f;
-                    std::vector<uint8_t> rgba;
-                    ASSERT_TRUE(rt.RenderScene(scene, cam, 160, 96, 0.1f, rgba)) << rt.LastError();
+                    cam.fovDeg   = 50.0f;
+
+                    std::vector<uint8_t> rgba0, rgba1;
+                    AnimatorSystem::UpdateRegistry(scene.registry, 0.0f, true);
+                    ASSERT_TRUE(rt.RenderScene(scene, cam, 160, 120, 0.0f, rgba0)) << rt.LastError();
+
+                    AnimatorSystem::UpdateRegistry(scene.registry, 0.10f, true);
+                    ASSERT_TRUE(rt.RenderScene(scene, cam, 160, 120, 0.10f, rgba1)) << rt.LastError();
+
+                    int diffPx = 0;
+                    for (size_t i = 0; i < rgba0.size(); i += 4) {
+                        if (std::abs((int)rgba0[i] - (int)rgba1[i]) +
+                            std::abs((int)rgba0[i+1] - (int)rgba1[i+1]) +
+                            std::abs((int)rgba0[i+2] - (int)rgba1[i+2]) > 15) ++diffPx;
+                    }
+                    EXPECT_GT(diffPx, 200) << "Animated hero BLAS did not visibly change between run frames";
                     EXPECT_EQ(rt.SkinnedEntityCount(), 2u); // BOTH Player + PatrolEnemy skinned BLAS!
                     rt.Shutdown();
                 }

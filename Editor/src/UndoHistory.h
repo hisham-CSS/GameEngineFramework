@@ -59,6 +59,10 @@ struct EntitySnapshot {
     // unrelated edit would silently strip an entity's UI document.
     bool hasUIDocument = false;     UIDocumentComponent uiDocument{};
 
+    // Animation State Machine: must be captured so Play -> Stop restores
+    // authored states, transitions, and initial parameter values cleanly.
+    bool hasAnimator = false;       MyCoreEngine::AnimatorComponent animator{};
+
     // Dynamic components registered via ComponentRegistry (Prefabs, plugins,
     // C# components, future subsystems) — captured automatically so undo/redo
     // and Play-Stop restore never silently strip newly registered components.

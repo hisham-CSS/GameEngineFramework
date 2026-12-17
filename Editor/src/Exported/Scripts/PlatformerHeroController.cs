@@ -40,6 +40,7 @@ public sealed class PlatformerHeroController : EntityBehaviour
     private float _knockbackTimer;
     private Vector3 _knockbackVel;
     private bool _celebrated;
+    private float _animSpeed;
 
     private readonly string[] _starNames = { "StarCrystal_1", "StarCrystal_2", "StarCrystal_3" };
     private readonly bool[] _starTaken = new bool[3];
@@ -157,9 +158,12 @@ public sealed class PlatformerHeroController : EntityBehaviour
         Self.Position = pos;
         Self.EulerDegrees = new Vector3(0f, _yawDeg, 0f);
 
-        // 5. Drive Stage 4 Animator State Machine parameters
+        // 5. Drive Stage 4 Animator State Machine parameters with smooth speed damping
+        float targetAnimSpeed = _grounded ? inputMag : 0f;
+        _animSpeed += (targetAnimSpeed - _animSpeed) * MathF.Min(1f, 14f * dt);
+        if (_animSpeed < 0.01f) _animSpeed = 0f;
         Self.SetAnimBool("Grounded", _grounded);
-        Self.SetAnimFloat("Speed", _grounded ? inputMag : 0f);
+        Self.SetAnimFloat("Speed", _animSpeed);
 
         // 6. Check Star Crystal collectibles
         CheckCollectibles(pos);

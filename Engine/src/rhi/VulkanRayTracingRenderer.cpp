@@ -1009,8 +1009,11 @@ namespace MyCoreEngine {
                 }
 
                 rhi->UpdateBuffer(g.vb, 0, g.posedPos.data(), g.posedPos.size() * sizeof(float));
+                // Full PreferFastBuild BLAS rebuild (not in-place PerformUpdate) keeps
+                // BVH bounds crisp under large limb rotations (e.g. 130-deg jump arms)
+                // and synchronizes the vertex write cleanly before TLAS build.
                 rhi->BuildBottomLevelAS(g.blas, g.vb, g.vertexCount, sizeof(float) * 3u,
-                                        {}, 0, /*performUpdate=*/g.blasBuiltOnce);
+                                        {}, 0, /*performUpdate=*/false);
                 g.blasBuiltOnce = true;
 
                 std::memcpy(allAttrs.data() + g.vertexOffset,

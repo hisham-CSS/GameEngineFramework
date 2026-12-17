@@ -101,6 +101,16 @@ namespace {
                                 a.uiDocument.scale.mode != b.uiDocument.scale.mode ||
                                 a.uiDocument.scale.reference != b.uiDocument.scale.reference ||
                                 a.uiDocument.scale.match != b.uiDocument.scale.match)) return false;
+        if (a.hasAnimator != b.hasAnimator) return false;
+        if (a.hasAnimator && (a.animator.enabled != b.animator.enabled ||
+                              a.animator.playing != b.animator.playing ||
+                              a.animator.previewInEditMode != b.animator.previewInEditMode ||
+                              a.animator.globalSpeed != b.animator.globalSpeed ||
+                              a.animator.defaultState != b.animator.defaultState ||
+                              a.animator.states.size() != b.animator.states.size() ||
+                              a.animator.transitions.size() != b.animator.transitions.size() ||
+                              a.animator.floatParams != b.animator.floatParams ||
+                              a.animator.boolParams != b.animator.boolParams)) return false;
         if (a.hasParent != b.hasParent) return false;
         if (a.hasParent && a.parent != b.parent) return false;
         if (a.hasOverrides != b.hasOverrides) return false;
@@ -155,6 +165,7 @@ EntitySnapshot UndoHistory::capture(entt::registry& reg, entt::entity e) {
     if (auto* c = reg.try_get<AudioSourceComponent>(e)) { s.hasAudioSource = true; s.audioSource = *c; }
     s.hasAudioListener = reg.any_of<AudioListenerComponent>(e);
     if (auto* c = reg.try_get<UIDocumentComponent>(e)) { s.hasUIDocument = true; s.uiDocument = *c; }
+    if (auto* c = reg.try_get<MyCoreEngine::AnimatorComponent>(e)) { s.hasAnimator = true; s.animator = *c; }
     s.extraReflected = MyCoreEngine::ComponentRegistry::Instance().CaptureEntity(reg, e, /*onlyDynamic=*/true);
     return s;
 }
@@ -238,6 +249,13 @@ void UndoHistory::apply(entt::registry& reg, MyCoreEngine::AssetManager* assets,
     else reg.remove<AudioListenerComponent>(e);
     if (s.hasUIDocument) reg.emplace_or_replace<UIDocumentComponent>(e, s.uiDocument);
     else reg.remove<UIDocumentComponent>(e);
+    if (s.hasAnimator) {
+        MyCoreEngine::AnimatorComponent ac = s.animator;
+        ac.ResetRuntime();
+        reg.emplace_or_replace<MyCoreEngine::AnimatorComponent>(e, std::move(ac));
+    } else {
+        reg.remove<MyCoreEngine::AnimatorComponent>(e);
+    }
 
     // parent link — skipped if the target doesn't exist (yet); batch paths
     // (multi-op entries, restoreScene) run a fixup pass afterwards

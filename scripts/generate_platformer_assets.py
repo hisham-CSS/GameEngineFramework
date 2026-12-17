@@ -265,13 +265,14 @@ def build_platformer_hero(path):
     p_joint = PrimitiveBuilder()
     p_visor = PrimitiveBuilder()
 
-    # Pelvis / hips (joint 1)
-    p_joint.add_box(0.0, 0.76, 0.0, 0.42, 0.16, 0.26, 1)
-    p_trim.add_box(0.0, 0.82, 0.0, 0.45, 0.06, 0.28, 1)
+    # Pelvis / hips + waist core (joint 1)
+    p_joint.add_box(0.0, 0.78, 0.0, 0.42, 0.22, 0.28, 1)
+    p_trim.add_box(0.0, 0.85, 0.0, 0.46, 0.08, 0.30, 1)
 
-    # Torso + backpack + shoulder plates (joint 2)
-    p_armor.add_box(0.0, 1.12, 0.0, 0.50, 0.46, 0.30, 2)
-    p_trim.add_box(0.0, 1.18, 0.16, 0.34, 0.24, 0.05, 2)       # chest plate
+    # Torso + lower waist overlap + backpack (joint 2)
+    p_joint.add_box(0.0, 0.90, 0.0, 0.36, 0.16, 0.24, 2)       # waist connector (zero gap!)
+    p_armor.add_box(0.0, 1.13, 0.0, 0.50, 0.48, 0.31, 2)
+    p_trim.add_box(0.0, 1.18, 0.165, 0.34, 0.24, 0.05, 2)      # chest plate
     p_trim.add_box(0.0, 1.15, -0.20, 0.34, 0.34, 0.16, 2)      # jetpack/backpack
     p_visor.add_box(0.0, 1.18, -0.29, 0.14, 0.12, 0.03, 2)     # backpack core glow
 
@@ -320,17 +321,17 @@ def build_platformer_hero(path):
     n_mesh = g.node("HeroMesh", mesh=mesh, skin=skin)
     g.doc["scenes"][0]["nodes"] = [n_root, n_mesh]
 
-    # --- Clip 1: idle (60 frames, 1.0s gentle breathing + alert head scan) ---
+    # --- Clip 1: idle (60 frames, 1.0s lively breathing + alert head scan) ---
     N = 60
     pelvis_t, torso_r, head_r, arm_l_r, arm_r_r = [], [], [], [], []
     for k in range(N):
         ph = 2.0 * math.pi * k / N
-        bob = 0.025 * math.sin(ph)
+        bob = 0.04 * math.sin(ph)
         pelvis_t.append([0.0, 0.72 + bob, 0.0])
-        torso_r.append(quat_euler_yxz(rx_deg=2.0 * math.sin(ph)))
-        head_r.append(quat_euler_yxz(ry_deg=10.0 * math.sin(ph), rx_deg=-2.0 * math.cos(ph)))
-        arm_l_r.append(quat_euler_yxz(rx_deg=4.0 * math.sin(ph), rz_deg=-8.0 - 2.5 * math.sin(ph)))
-        arm_r_r.append(quat_euler_yxz(rx_deg=-4.0 * math.sin(ph), rz_deg=8.0 + 2.5 * math.sin(ph)))
+        torso_r.append(quat_euler_yxz(rx_deg=3.5 * math.sin(ph), ry_deg=4.0 * math.sin(ph)))
+        head_r.append(quat_euler_yxz(ry_deg=18.0 * math.sin(ph), rx_deg=-3.5 * math.cos(ph)))
+        arm_l_r.append(quat_euler_yxz(rx_deg=8.0 * math.sin(ph), rz_deg=-10.0 - 4.0 * math.sin(ph)))
+        arm_r_r.append(quat_euler_yxz(rx_deg=-8.0 * math.sin(ph), rz_deg=10.0 + 4.0 * math.sin(ph)))
     g.add_clip("idle", N, [
         (n_pelvis, "translation", pelvis_t),
         (n_torso,  "rotation", torso_r),

@@ -246,15 +246,32 @@ namespace MyCoreEngine {
             if (c && c->frames > 0) return static_cast<float>(c->frames) / hz;
             return 0.0f;
         }
-        // Blend tree duration: longest clip in the blend tree (normalized sync).
-        float maxDur = 0.0f;
-        for (const auto& node : state.blendNodes) {
-            const Clip* c = clips.Find(node.clipName);
-            if (c && c->frames > 0) {
-                maxDur = std::max(maxDur, static_cast<float>(c->frames) / hz);
+        // Weighted effective duration of the active 1D blend pair so each clip
+        // plays at its true authored speed (e.g. 0.4s run plays at 1.0x, not 0.4x!).
+        std::vector<AnimBlendNode> nodes = state.blendNodes;
+        std::sort(nodes.begin(), nodes.end(),
+                  [](const AnimBlendNode& a, const AnimBlendNode& b) {
+                      return a.threshold < b.threshold;
+                  });
+        auto clipDur = [&](const std::string& name) -> float {
+            const Clip* c = clips.Find(name);
+            return (c && c->frames > 0) ? (static_cast<float>(c->frames) / hz) : 0.0f;
+        };
+        if (nodes.empty()) return 0.0f;
+        const float p = GetFloat(state.blendParam, 0.0f);
+        if (nodes.size() == 1 || p <= nodes.front().threshold) return clipDur(nodes.front().clipName);
+        if (p >= nodes.back().threshold) return clipDur(nodes.back().clipName);
+        for (std::size_t i = 0; i + 1 < nodes.size(); ++i) {
+            if (p >= nodes[i].threshold && p <= nodes[i + 1].threshold) {
+                const float span = nodes[i + 1].threshold - nodes[i].threshold;
+                const float w = (span > 1e-6f) ? ((p - nodes[i].threshold) / span) : 0.0f;
+                const float dA = clipDur(nodes[i].clipName);
+                const float dB = clipDur(nodes[i + 1].clipName);
+                if (dA > 0.0f && dB > 0.0f) return dA + (dB - dA) * w;
+                return std::max(dA, dB);
             }
         }
-        return maxDur;
+        return clipDur(nodes.back().clipName);
     }
 
     float AnimatorComponent::NormalizedTime(const ClipSet& clips) const {
@@ -313,45 +330,53 @@ namespace MyCoreEngine {
                       });
 
             const float paramVal = anim.GetFloat(state.blendParam, 0.0f);
-            const float refDur = anim.StateDurationSeconds(state, clips);
-            const float normPhase = (refDur > 1e-5f) ? (stateTimeSec / refDur) : 0.0f;
             const float hz = (anim.sampleRateHz > 1e-3f) ? anim.sampleRateHz : 60.0f;
 
-            auto sampleNode = [&](const AnimBlendNode& node, LocalPose& dst) {
+            auto sampleClipDirect = [&](const AnimBlendNode& node, LocalPose& dst) {
                 const Clip* c = clips.Find(node.clipName);
                 if (!c) {
                     SampleRestPose(skel, dst);
                     return;
                 }
-                // Phase-synchronized time so Walk and Run footfalls align across blend!
+                SampleClipSmooth(skel, *c, stateTimeSec, anim.sampleRateHz, state.loop, dst);
+            };
+
+            if (nodes.size() == 1 || paramVal <= nodes.front().threshold) {
+                sampleClipDirect(nodes.front(), outPose);
+                return;
+            }
+            if (paramVal >= nodes.back().threshold) {
+                sampleClipDirect(nodes.back(), outPose);
+                return;
+            }
+
+            const float effDur = anim.StateDurationSeconds(state, clips);
+            const float normPhase = (effDur > 1e-5f) ? (stateTimeSec / effDur) : 0.0f;
+            auto sampleNodeSynced = [&](const AnimBlendNode& node, LocalPose& dst) {
+                const Clip* c = clips.Find(node.clipName);
+                if (!c) {
+                    SampleRestPose(skel, dst);
+                    return;
+                }
                 const float nodeDur = static_cast<float>(c->frames) / hz;
-                const float syncedTime = (refDur > 1e-5f && nodeDur > 1e-5f)
+                const float syncedTime = (effDur > 1e-5f && nodeDur > 1e-5f)
                     ? (normPhase * nodeDur)
                     : stateTimeSec;
                 SampleClipSmooth(skel, *c, syncedTime, anim.sampleRateHz, state.loop, dst);
             };
-
-            if (nodes.size() == 1 || paramVal <= nodes.front().threshold) {
-                sampleNode(nodes.front(), outPose);
-                return;
-            }
-            if (paramVal >= nodes.back().threshold) {
-                sampleNode(nodes.back(), outPose);
-                return;
-            }
 
             for (std::size_t i = 0; i + 1 < nodes.size(); ++i) {
                 if (paramVal >= nodes[i].threshold && paramVal <= nodes[i + 1].threshold) {
                     const float span = nodes[i + 1].threshold - nodes[i].threshold;
                     const float w = (span > 1e-6f) ? ((paramVal - nodes[i].threshold) / span) : 0.0f;
                     LocalPose poseA, poseB;
-                    sampleNode(nodes[i], poseA);
-                    sampleNode(nodes[i + 1], poseB);
+                    sampleNodeSynced(nodes[i], poseA);
+                    sampleNodeSynced(nodes[i + 1], poseB);
                     BlendLocalPoses(poseA, poseB, w, outPose);
                     return;
                 }
             }
-            sampleNode(nodes.back(), outPose);
+            sampleClipDirect(nodes.back(), outPose);
         }
 
         bool conditionSatisfied(const AnimatorComponent& anim, const AnimCondition& cond) {
