@@ -170,7 +170,7 @@ jobs:
           path: vcpkg_cache
           # vcpkg.json pins WHAT is built; vcpkg-configuration.json pins the
           # baseline it is built from. Either changing invalidates the cache.
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}
           restore-keys: vcpkg-windows-
 
       - name: Prepare environment
@@ -277,7 +277,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg_cache
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}
           restore-keys: vcpkg-windows-
 
       - name: Prepare environment
@@ -399,16 +399,11 @@ jobs:
             libxinerama-dev libxcursor-dev libxi-dev libxrandr-dev \
             autoconf automake libtool pkg-config
 
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
       - name: Cache vcpkg binaries
         uses: actions/cache@v4
         with:
           path: vcpkg_cache
-          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}
           restore-keys: vcpkg-linux-
 
       - name: Toolchain versions
@@ -441,6 +436,9 @@ jobs:
           chmod +x scripts/linux-build.sh
           scripts/linux-build.sh RelWithDebInfo 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
+
+      - name: Build C# SDK & SampleScripts (net10.0)
+        run: dotnet build Scripting/CatSplat.SampleScripts/CatSplat.SampleScripts.csproj -c Release
 
       - name: Test — the same suite Windows runs
         working-directory: out/build/linux-RelWithDebInfo

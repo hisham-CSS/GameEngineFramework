@@ -323,6 +323,12 @@ if (CSE_ENABLE_NVRHI AND EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/nvrhi/CMakeLists
     set(NVRHI_WITH_VALIDATION ON CACHE BOOL "" FORCE)
     set(NVRHI_FETCH_VULKAN_HEADERS ON CACHE BOOL "" FORCE)
     add_subdirectory("${CMAKE_SOURCE_DIR}/ThirdParty/nvrhi" "${CMAKE_BINARY_DIR}/ThirdParty/nvrhi" EXCLUDE_FROM_ALL)
+    if (TARGET nvrhi)
+        set_target_properties(nvrhi PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    if (TARGET nvrhi_vk)
+        set_target_properties(nvrhi_vk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
     find_package(Vulkan QUIET)
     if (Vulkan_FOUND AND TARGET nvrhi_vk)
         add_library(EngineRHINvrhi STATIC src/rhi/nvrhi/NvrhiVulkanBackend.cpp)
@@ -426,16 +432,26 @@ set(CSE_DOTNET_HOST_DIR "" CACHE PATH "Optional override directory containing ne
 if (CSE_ENABLE_CORECLR)
     set(_cse_dotnet_native_dir "${CSE_DOTNET_HOST_DIR}")
     if (NOT _cse_dotnet_native_dir AND WIN32)
-        file(GLOB _cse_dotnet_packs LIST_DIRECTORIES true
+        set(_cse_dotnet_globs
             "C:/Program Files/dotnet/packs/Microsoft.NETCore.App.Host.win-x64/*/runtimes/win-x64/native")
+        if (DEFINED ENV{DOTNET_ROOT} AND NOT "$ENV{DOTNET_ROOT}" STREQUAL "")
+            list(PREPEND _cse_dotnet_globs
+                "$ENV{DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.win-x64/*/runtimes/win-x64/native")
+        endif()
+        file(GLOB _cse_dotnet_packs LIST_DIRECTORIES true ${_cse_dotnet_globs})
         if (_cse_dotnet_packs)
             list(SORT _cse_dotnet_packs COMPARE NATURAL ORDER DESCENDING)
             list(GET _cse_dotnet_packs 0 _cse_dotnet_native_dir)
         endif()
     elseif (NOT _cse_dotnet_native_dir AND UNIX)
-        file(GLOB _cse_dotnet_packs LIST_DIRECTORIES true
+        set(_cse_dotnet_globs
             "/usr/share/dotnet/packs/Microsoft.NETCore.App.Host.linux-x64/*/runtimes/linux-x64/native"
             "/usr/local/share/dotnet/packs/Microsoft.NETCore.App.Host.linux-x64/*/runtimes/linux-x64/native")
+        if (DEFINED ENV{DOTNET_ROOT} AND NOT "$ENV{DOTNET_ROOT}" STREQUAL "")
+            list(PREPEND _cse_dotnet_globs
+                "$ENV{DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.linux-x64/*/runtimes/linux-x64/native")
+        endif()
+        file(GLOB _cse_dotnet_packs LIST_DIRECTORIES true ${_cse_dotnet_globs})
         if (_cse_dotnet_packs)
             list(SORT _cse_dotnet_packs COMPARE NATURAL ORDER DESCENDING)
             list(GET _cse_dotnet_packs 0 _cse_dotnet_native_dir)
@@ -493,11 +509,11 @@ if (CSE_ENABLE_WASMTIME)
             set_target_properties(EngineScriptWasm PROPERTIES POSITION_INDEPENDENT_CODE ON)
             target_link_libraries(Engine PRIVATE EngineScriptWasm)
             target_compile_definitions(Engine PRIVATE CSE_WITH_WASMTIME)
-            if (WIN32 AND EXISTS "${_cse_wt_dll}")
+            if (EXISTS "${_cse_wt_dll}")
                 add_custom_command(TARGET Engine POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${_cse_wt_dll}" "$<TARGET_FILE_DIR:Engine>"
-                    COMMENT "Deploying wasmtime.dll beside Engine.dll"
+                    COMMENT "Deploying Wasmtime runtime library beside Engine"
                     VERBATIM)
                 install(FILES "${_cse_wt_dll}" DESTINATION .)
             endif()
