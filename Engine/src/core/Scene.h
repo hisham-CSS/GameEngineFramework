@@ -362,6 +362,24 @@ namespace MyCoreEngine {
                 float lift        = 0.0f; // black-point offset, -0.5..0.5
                 float gain        = 1.0f; // white-point scale, 0.5..2
             } colorGrade;
+
+            // Atmospheric height-fog + volumetric light scattering (sun & punctual halos).
+            struct Fog {
+                bool      enabled       = true;
+                float     density       = 0.0018f; // exponential distance fog density
+                float     heightFalloff = 0.06f;   // exponential falloff above ground
+                float     maxOpacity    = 0.45f;   // max fog blend factor, 0..1
+                float     scattering    = 0.30f;   // volumetric sun & point/spot light scattering
+                glm::vec3 color{ 0.62f, 0.72f, 0.84f };
+            } fog;
+
+            enum class ToneMapper : int {
+                ACES    = 0,
+                AgX     = 1,
+                Neutral = 2
+            };
+            ToneMapper toneMapper = ToneMapper::ACES;
+            float      exposure   = 1.0f;
         };
         PostFXSettings&       PostFX()       { return postFX_; }
         const PostFXSettings& PostFX() const { return postFX_; }

@@ -331,3 +331,149 @@ TEST(VulkanRTScene, RendersEcsSceneWithDynamicCameraAndCleansUpResources) {
     EXPECT_EQ(vk->LiveResourceCount(), 0u);
     vk->Shutdown();
 }
+
+TEST(VulkanRTScene, UnifiedPostFXStackVolumetricFogAgXAndSerialization) {
+    // 1. Verify SceneSerializer round-trip of Stage 3 PostFX (fog, toneMapper, exposure)
+    {
+        Scene src;
+        auto& p = src.PostFX();
+        p.fog.enabled       = true;
+        p.fog.density       = 0.015f;
+        p.fog.heightFalloff = 0.12f;
+        p.fog.maxOpacity    = 0.85f;
+        p.fog.scattering    = 0.75f;
+        p.fog.color         = { 0.30f, 0.45f, 0.65f };
+        p.toneMapper        = Scene::PostFXSettings::ToneMapper::AgX;
+        p.exposure          = 1.65f;
+        p.bloom.enabled     = true;
+        p.bloom.threshold   = 0.7f;
+        p.bloom.intensity   = 1.1f;
+
+        const auto tmpScene = std::filesystem::temp_directory_path() / "cse_stage3_postfx_scene.json";
+        AssetManager assets;
+        SceneSerializer saver(src, assets);
+        ASSERT_TRUE(saver.Save(tmpScene.string()));
+
+        Scene dst;
+        SceneSerializer loader(dst, assets);
+        ASSERT_TRUE(loader.Load(tmpScene.string()));
+        std::error_code ec;
+        std::filesystem::remove(tmpScene, ec);
+
+        const auto& lp = dst.PostFX();
+        EXPECT_TRUE(lp.fog.enabled);
+        EXPECT_NEAR(lp.fog.density, 0.015f, 1e-5f);
+        EXPECT_NEAR(lp.fog.heightFalloff, 0.12f, 1e-5f);
+        EXPECT_NEAR(lp.fog.maxOpacity, 0.85f, 1e-5f);
+        EXPECT_NEAR(lp.fog.scattering, 0.75f, 1e-5f);
+        EXPECT_NEAR(lp.fog.color.z, 0.65f, 1e-4f);
+        EXPECT_EQ(lp.toneMapper, Scene::PostFXSettings::ToneMapper::AgX);
+        EXPECT_NEAR(lp.exposure, 1.65f, 1e-4f);
+    }
+
+    // 2. Live GPU test: Bloom + AgX + Volumetric Fog + Vignette + Spot/Point lights
+    RegisterBuiltinRHIBackends();
+    if (!ShaderCompiler::IsAvailable()) GTEST_SKIP() << "Slang compiler not enabled";
+    auto vk = CreateRHIBackend("Vulkan");
+    if (!vk || !vk->Initialize() || !vk->Capabilities().supportsRayQuery) {
+        if (vk) vk->Shutdown();
+        GTEST_SKIP() << "No Vulkan 1.3 RayQuery GPU available";
+    }
+
+    const std::filesystem::path shaderPath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_scene_v2.slang";
+    const std::filesystem::path denoisePath =
+        std::filesystem::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_temporal_denoise.slang";
+
+    VulkanRayTracingRenderer rt;
+    ASSERT_TRUE(rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) << rt.LastError();
+
+    Scene scene;
+    auto& reg = scene.registry;
+    auto addCube = [&](const char* name, glm::vec3 pos, glm::vec3 scale) {
+        const entt::entity e = reg.create();
+        reg.emplace<Name>(e, name);
+        Transform xf;
+        xf.position = pos;
+        xf.scale    = scale;
+        reg.emplace<Transform>(e, xf);
+        return e;
+    };
+    addCube("Ground", { 0.f, -0.5f, 0.f }, { 40.f, 1.f, 40.f });
+    const entt::entity glowBox = addCube("EmissiveBeacon", { 0.f, 1.2f, 0.f }, { 1.4f, 1.4f, 1.4f });
+    {
+        auto mat = std::make_shared<Material>();
+        mat->baseColor = { 1.0f, 0.4f, 0.1f };
+        mat->emissive  = { 4.0f, 1.5f, 0.3f };
+        MaterialOverrides mo;
+        mo.byIndex[0] = mat;
+        reg.emplace<MaterialOverrides>(glowBox, std::move(mo));
+    }
+
+    // Add both a Point light and a Spot light
+    {
+        const entt::entity pl = reg.create();
+        Transform xf; xf.position = { -2.2f, 2.0f, -1.5f };
+        reg.emplace<Transform>(pl, xf);
+        LightComponent lc; lc.type = LightType::Point; lc.color = { 0.2f, 0.6f, 1.0f }; lc.intensity = 22.f; lc.range = 14.f;
+        reg.emplace<LightComponent>(pl, lc);
+
+        const entt::entity sl = reg.create();
+        Transform sxf; sxf.position = { 2.5f, 3.0f, -2.0f }; sxf.rotation = { -35.f, 35.f, 0.f };
+        reg.emplace<Transform>(sl, sxf);
+        LightComponent sc; sc.type = LightType::Spot; sc.color = { 1.0f, 0.85f, 0.4f }; sc.intensity = 30.f; sc.range = 18.f;
+        reg.emplace<LightComponent>(sl, sc);
+    }
+
+    RTCameraParams cam;
+    cam.position = { 0.f, 2.2f, -5.5f };
+    cam.forward  = glm::normalize(glm::vec3(0.f, -0.2f, 1.f));
+    cam.right    = glm::normalize(glm::cross(cam.forward, glm::vec3(0.f, 1.f, 0.f)));
+    cam.up       = glm::cross(cam.right, cam.forward);
+
+    constexpr uint32_t kW = 128, kH = 96;
+
+    // Baseline: ACES, fog off, bloom off, vignette off
+    scene.PostFX().fog.enabled        = false;
+    scene.PostFX().bloom.enabled      = false;
+    scene.PostFX().vignette.enabled   = false;
+    scene.PostFX().colorGrade.enabled = false;
+    scene.PostFX().toneMapper         = Scene::PostFXSettings::ToneMapper::ACES;
+    std::vector<uint8_t> baseFrame;
+    ASSERT_TRUE(rt.RenderScene(scene, cam, kW, kH, 0.0f, baseFrame)) << rt.LastError();
+    EXPECT_EQ(rt.LastActiveLightCount(), 3u); // Sun + Point + Spot
+
+    // Post-FX ON: AgX + Bloom + Volumetric Fog + Vignette + ColorGrade
+    scene.PostFX().fog.enabled        = true;
+    scene.PostFX().fog.density        = 0.04f;
+    scene.PostFX().fog.maxOpacity     = 0.80f;
+    scene.PostFX().fog.scattering     = 1.0f;
+    scene.PostFX().bloom.enabled      = true;
+    scene.PostFX().bloom.threshold    = 0.6f;
+    scene.PostFX().bloom.intensity    = 1.4f;
+    scene.PostFX().vignette.enabled   = true;
+    scene.PostFX().vignette.intensity = 0.7f;
+    scene.PostFX().colorGrade.enabled = true;
+    scene.PostFX().colorGrade.contrast = 1.25f;
+    scene.PostFX().toneMapper         = Scene::PostFXSettings::ToneMapper::AgX;
+
+    rt.ResetTemporalHistory();
+    std::vector<uint8_t> postFrame;
+    ASSERT_TRUE(rt.RenderScene(scene, cam, kW, kH, 0.1f, postFrame)) << rt.LastError();
+
+    uint32_t postDiff = 0;
+    for (size_t i = 0; i < baseFrame.size(); i += 4) {
+        const int d = std::abs(int(postFrame[i])     - int(baseFrame[i])) +
+                      std::abs(int(postFrame[i + 1]) - int(baseFrame[i + 1])) +
+                      std::abs(int(postFrame[i + 2]) - int(baseFrame[i + 2]));
+        if (d > 10) ++postDiff;
+    }
+    std::cout << "[VulkanRTScene] Unified PostFX + VolumetricFog + AgX diffPixels=" << postDiff
+              << " activeLights=" << rt.LastActiveLightCount() << "\n";
+    EXPECT_GT(postDiff, 1500u);
+
+    rt.Shutdown();
+    vk->EndFrame();
+    EXPECT_EQ(vk->LiveResourceCount(), 0u);
+    vk->Shutdown();
+}

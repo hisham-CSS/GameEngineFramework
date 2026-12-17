@@ -15,6 +15,13 @@ public:
         float uiMs = 0.0f;
         float swapMs = 0.0f;
         MyCoreEngine::RenderStats stats{};
+        bool     isVulkanRt = false;
+        uint32_t rtDispatches = 0;
+        uint32_t rtInstances = 0;
+        uint32_t rtBindlessMaps = 0;
+        uint32_t rtSkinnedBlas = 0;
+        uint32_t rtWidth = 0;
+        uint32_t rtHeight = 0;
     };
 
     void PushSample(const FrameSample& sample);

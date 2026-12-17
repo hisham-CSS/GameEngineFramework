@@ -554,6 +554,7 @@ private:
     uint32_t                                   swapW_ = 0;
     uint32_t                                   swapH_ = 0;
     bool                                       swapVsync_ = false;
+    float                                      lastVulkanSwapMs_ = 0.0f;
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
     MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
     MyCoreEngine::VulkanRayTracingRenderer     gameVkRtRenderer_;

@@ -139,6 +139,14 @@ namespace MyCoreEngine {
             post["bloomEnabled"]   = p.bloom.enabled;
             post["bloomThreshold"] = p.bloom.threshold;
             post["bloomIntensity"] = p.bloom.intensity;
+            post["fogEnabled"]       = p.fog.enabled;
+            post["fogDensity"]       = p.fog.density;
+            post["fogHeightFalloff"] = p.fog.heightFalloff;
+            post["fogMaxOpacity"]    = p.fog.maxOpacity;
+            post["fogScattering"]    = p.fog.scattering;
+            post["fogColor"]         = { p.fog.color.x, p.fog.color.y, p.fog.color.z };
+            post["toneMapper"]       = static_cast<int>(p.toneMapper);
+            post["exposure"]         = p.exposure;
             settings["postFX"] = post;
         }
         settings["qualityLevel"] = static_cast<int>(scene_.GetQualityLevel());
@@ -544,6 +552,20 @@ namespace MyCoreEngine {
                 p.bloom.enabled   = jp.value("bloomEnabled",   p.bloom.enabled);
                 p.bloom.threshold = jp.value("bloomThreshold", p.bloom.threshold);
                 p.bloom.intensity = jp.value("bloomIntensity", p.bloom.intensity);
+                p.fog.enabled       = jp.value("fogEnabled",       p.fog.enabled);
+                p.fog.density       = jp.value("fogDensity",       p.fog.density);
+                p.fog.heightFalloff = jp.value("fogHeightFalloff", p.fog.heightFalloff);
+                p.fog.maxOpacity    = jp.value("fogMaxOpacity",    p.fog.maxOpacity);
+                p.fog.scattering    = jp.value("fogScattering",    p.fog.scattering);
+                if (jp.contains("fogColor") && jp["fogColor"].is_array() && jp["fogColor"].size() == 3) {
+                    const auto& c = jp["fogColor"];
+                    p.fog.color = { c[0].get<float>(), c[1].get<float>(), c[2].get<float>() };
+                }
+                const int tm = jp.value("toneMapper", static_cast<int>(p.toneMapper));
+                if (tm >= 0 && tm <= 2) {
+                    p.toneMapper = static_cast<Scene::PostFXSettings::ToneMapper>(tm);
+                }
+                p.exposure = std::clamp(jp.value("exposure", p.exposure), 0.1f, 8.0f);
             }
 
             const int ql = s.value("qualityLevel",

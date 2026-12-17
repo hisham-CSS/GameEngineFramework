@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -803,6 +804,23 @@ void EditorApplication::Run() {
             fs.uiMs = frameUiMs();
             fs.swapMs = frameSwapMs();
             fs.stats = scene.GetRenderStats();
+            if (vulkanRtViewport_ && vkRtRenderer_.IsInitialized()) {
+                const bool gameRt = gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() && panels_.game;
+                const float rtMs = vkRtRenderer_.LastGpuMs() + (gameRt ? gameVkRtRenderer_.LastGpuMs() : 0.f);
+                fs.isVulkanRt     = true;
+                fs.sceneRenderMs  = rtMs;
+                fs.swapMs         = nativeVulkanMode_ ? lastVulkanSwapMs_ : frameSwapMs();
+                fs.uiMs           = std::max(0.f, frameUiMs() - rtMs - (nativeVulkanMode_ ? lastVulkanSwapMs_ : 0.f));
+                fs.rtDispatches   = 2u + (gameRt ? 2u : 0u);
+                fs.rtInstances    = vkRtRenderer_.LastInstanceCount();
+                fs.rtBindlessMaps = vkRtRenderer_.BindlessTextureCount();
+                fs.rtSkinnedBlas  = vkRtRenderer_.SkinnedEntityCount();
+                fs.rtWidth        = sceneRtInterop_.lastW;
+                fs.rtHeight       = sceneRtInterop_.lastH;
+                fs.stats.draws    = fs.rtDispatches + 1u;
+                fs.stats.instances = fs.rtInstances;
+                fs.stats.lightsActive = vkRtRenderer_.LastActiveLightCount();
+            }
             profiler_.PushSample(fs);
         }
         if (panels_.profiler) {
@@ -850,6 +868,7 @@ void EditorApplication::Run() {
         }
 
         if (nativeVulkanMode_) {
+            const auto tSwap0 = std::chrono::steady_clock::now();
             void* cmdBuf = nullptr;
             void* fb = nullptr;
             uint32_t sw = 0, sh = 0;
@@ -859,13 +878,16 @@ void EditorApplication::Run() {
             } else {
                 ImGui::EndFrame();
             }
+            if (rhiProbe_ && rhiProbe_->IsInitialized() && !rhiProbe_->IsDeviceLost()) {
+                rhiProbe_->EndFrame();
+            }
+            const auto tSwap1 = std::chrono::steady_clock::now();
+            lastVulkanSwapMs_ = std::chrono::duration<float, std::milli>(tSwap1 - tSwap0).count();
         } else {
             ui_.EndFrame();
-        }
-        // Drain NVRHI's retired command buffers and staging upload heaps every frame
-        // so Vulkan VRAM and command pool allocations stay strictly constant.
-        if (rhiProbe_ && rhiProbe_->IsInitialized() && !rhiProbe_->IsDeviceLost()) {
-            rhiProbe_->EndFrame();
+            if (rhiProbe_ && rhiProbe_->IsInitialized() && !rhiProbe_->IsDeviceLost()) {
+                rhiProbe_->EndFrame();
+            }
         }
     };
     SetUIDraw(drawEditorUi);
@@ -1551,7 +1573,9 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             ImGui::Checkbox("Soft Area Sun Shadows", &rtEnableSoftShadows_);
             ImGui::Checkbox("2nd-Bounce Reflections", &enableRayTracing_);
             ImGui::SetNextItemWidth(168.f);
-            ImGui::SliderFloat("Exposure", &rtExposure_, 0.25f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::SliderFloat("Exposure", &scene.PostFX().exposure, 0.2f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                renderer().setExposure(scene.PostFX().exposure);
+            }
             ImGui::SetNextItemWidth(168.f);
             {
                 static constexpr float kResScaleSteps[] = { 0.25f, 0.50f, 0.67f, 0.75f, 1.00f, 1.25f, 1.50f };
@@ -1612,7 +1636,7 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
         rtCam.enableSoftShadows     = rtEnableSoftShadows_;
         rtCam.enableTemporalDenoise = rtEnableTemporal_;
         rtCam.enableSpatialDenoise  = rtEnableSpatial_;
-        rtCam.exposure              = rtExposure_;
+        rtCam.exposure              = 1.0f; // driven by unified scene.PostFX().exposure
 
         bool deviceLost = false;
         const uint64_t rtTexId = renderVulkanRtViewport_(
@@ -2208,7 +2232,8 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
     // mirrored direction and sun edits never reach the Game view.
     gameRenderer_.setUseSunYawPitch(false);
     gameRenderer_.setSunDir(renderer().sunDir());
-    gameRenderer_.setExposure(renderer().exposure());
+    renderer().setExposure(scene.PostFX().exposure);
+    gameRenderer_.setExposure(scene.PostFX().exposure);
     // Every shadow/CSM setting, not just the enable flag. Only setCSMEnabled was
     // mirrored, so the Game view kept its own construction defaults (4 cascades
     // @2048) while the quality tier and every Sun & Shadows slider moved the
@@ -2235,7 +2260,7 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
         rtCam.enableSoftShadows     = rtEnableSoftShadows_;
         rtCam.enableTemporalDenoise = rtEnableTemporal_;
         rtCam.enableSpatialDenoise  = rtEnableSpatial_;
-        rtCam.exposure              = rtExposure_;
+        rtCam.exposure              = 1.0f; // driven by unified scene.PostFX().exposure
 
         bool deviceLost = false;
         gameVulkanTex = renderVulkanRtViewport_(
@@ -2822,8 +2847,11 @@ void EditorApplication::DrawIBLHDRControls(MyCoreEngine::Scene& scene)
     float iblInt = scene.GetIBLIntensity();
     if (ImGui::SliderFloat("IBL Intensity", &iblInt, 0.0f, 4.0f)) scene.SetIBLIntensity(iblInt);
 
-    float exposure = renderer().exposure();
-    if (ImGui::SliderFloat("Exposure", &exposure, 0.2f, 5.0f)) renderer().setExposure(exposure);
+    float exposure = scene.PostFX().exposure;
+    if (ImGui::SliderFloat("Exposure", &exposure, 0.2f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+        scene.PostFX().exposure = exposure;
+        renderer().setExposure(exposure);
+    }
 
     // (Anti-aliasing moved to Post & Toggles.)
 
@@ -3021,6 +3049,26 @@ void EditorApplication::DrawRenderingToggles(MyCoreEngine::Scene& scene)
     // ping-pong pair allocated only while at least one is enabled.
     if (ImGui::TreeNodeEx("Post-process", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto& pfx = scene.PostFX();
+
+        static constexpr const char* kToneMappers[] = {
+            "ACES Filmic",
+            "AgX (Highlight Preserving)",
+            "Neutral"
+        };
+        int tmIdx = static_cast<int>(pfx.toneMapper);
+        if (ImGui::Combo("Tone Mapper", &tmIdx, kToneMappers, 3)) {
+            pfx.toneMapper = static_cast<MyCoreEngine::Scene::PostFXSettings::ToneMapper>(tmIdx);
+        }
+
+        // Volumetric height-fog + sun/light forward scattering
+        ImGui::Checkbox("Volumetric Fog", &pfx.fog.enabled);
+        if (pfx.fog.enabled) {
+            ImGui::SliderFloat("Density##fog",       &pfx.fog.density,       0.0f, 0.05f, "%.4f");
+            ImGui::SliderFloat("Height Falloff##fog",&pfx.fog.heightFalloff, 0.0f, 0.5f,  "%.3f");
+            ImGui::SliderFloat("Max Opacity##fog",   &pfx.fog.maxOpacity,    0.0f, 1.0f,  "%.2f");
+            ImGui::SliderFloat("Scattering##fog",    &pfx.fog.scattering,    0.0f, 1.5f,  "%.2f");
+            ImGui::ColorEdit3("Fog Colour##fog",     &pfx.fog.color.x);
+        }
 
         // Bloom (HDR glow, composited before tonemap). The signature AAA
         // effect and the one real fill cost here, so it's tier-gated.

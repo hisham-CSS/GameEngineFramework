@@ -36,24 +36,33 @@ namespace MyCoreEngine {
             float    cameraUp[4];      // xyz = up,      w = skyIntensity
             float    sunDir[4];        // xyz = toSun,   w = sunIntensity
             float    sunColor[4];      // xyz = color,   w = timeSeconds
-            float    envZenith[4];     // xyz = zenith,  w = drawSkybox (1/0)
-            float    envHorizon[4];    // xyz = horizon, w = envSunIntensity
-            float    envGround[4];     // xyz = ground,  w = 0
+            float    envZenith[4];          // xyz = zenith,  w = drawSkybox (1/0)
+            float    envHorizon[4];         // xyz = horizon, w = envSunIntensity
+            float    envGround[4];          // xyz = ground,  w = 0
+            float    fogColorAndDensity[4]; // xyz = fog RGB, w = density
+            float    fogParams[4];          // x = heightFalloff, y = maxOpacity, z = scattering, w = enabled (1/0)
         };
 
         struct alignas(16) DenoiseParamsUBO {
             uint32_t width;
             uint32_t height;
             uint32_t frameIndex;
-            uint32_t flags;            // bit0=temporal, bit1=spatial, bit2=historyValid
+            uint32_t flags;            // bit0=temporal, bit1=spatial, bit2=historyValid,
+                                       // bit3=bloom, bit4=outline, bit5=colorGrade, bit6=vignette
             float    cameraPos[4];     // xyz = curr eye,     w = curr fovTan
             float    cameraForward[4]; // xyz = curr forward, w = temporalAlpha
             float    cameraRight[4];   // xyz = curr right,   w = exposure
-            float    cameraUp[4];      // xyz = curr up,      w = 0
+            float    cameraUp[4];      // xyz = curr up,      w = toneMapper (0=ACES, 1=AgX, 2=Neutral)
             float    prevCamPos[4];    // xyz = prev eye,     w = prev fovTan
             float    prevCamForward[4];
             float    prevCamRight[4];
             float    prevCamUp[4];
+            float    bloomParams[4];    // x = threshold, y = intensity, z = 0, w = 0
+            float    outlineColor[4];   // rgb = ink color, w = strength
+            float    outlineParams[4];  // x = thicknessPx, y = threshold, z = 0, w = 0
+            float    gradeParamsA[4];   // x = contrast, y = saturation, z = temperature, w = tint
+            float    gradeParamsB[4];   // x = lift, y = gain, z = 0, w = 0
+            float    vignetteParams[4]; // x = intensity, y = roundness, z = smoothness, w = 0
         };
 
         struct alignas(16) RTInstanceInfoGPU {
@@ -402,6 +411,7 @@ namespace MyCoreEngine {
         float     prevFovTan = 0.577f;
 
         uint32_t    lastInstanceCount = 0;
+        uint32_t    lastActiveLightCount = 0;
         float       lastGpuMs = 0.0f;
         std::string lastError;
 
@@ -1527,11 +1537,20 @@ namespace MyCoreEngine {
         rtParams.cameraRight[0]   = rgt.x;             rtParams.cameraRight[1]   = rgt.y;             rtParams.cameraRight[2]   = rgt.z;             rtParams.cameraRight[3]   = iblInt;
         rtParams.cameraUp[0]      = up.x;              rtParams.cameraUp[1]      = up.y;              rtParams.cameraUp[2]      = up.z;              rtParams.cameraUp[3]      = skyInt;
         const auto& env = scene.Environment();
+        const auto& pfx = scene.PostFX();
         rtParams.sunDir[0]        = sun.x;             rtParams.sunDir[1]        = sun.y;             rtParams.sunDir[2]        = sun.z;             rtParams.sunDir[3]        = sunInt;
         rtParams.sunColor[0]      = sunCol.r;          rtParams.sunColor[1]      = sunCol.g;          rtParams.sunColor[2]      = sunCol.b;          rtParams.sunColor[3]      = timeSeconds;
         rtParams.envZenith[0]     = env.zenith.r;      rtParams.envZenith[1]     = env.zenith.g;      rtParams.envZenith[2]     = env.zenith.b;      rtParams.envZenith[3]     = env.drawSkybox ? 1.0f : 0.0f;
         rtParams.envHorizon[0]    = env.horizon.r;     rtParams.envHorizon[1]    = env.horizon.g;     rtParams.envHorizon[2]    = env.horizon.b;     rtParams.envHorizon[3]    = env.sunIntensity;
         rtParams.envGround[0]     = env.ground.r;      rtParams.envGround[1]     = env.ground.g;      rtParams.envGround[2]     = env.ground.b;      rtParams.envGround[3]     = 0.0f;
+        rtParams.fogColorAndDensity[0] = pfx.fog.color.r;
+        rtParams.fogColorAndDensity[1] = pfx.fog.color.g;
+        rtParams.fogColorAndDensity[2] = pfx.fog.color.b;
+        rtParams.fogColorAndDensity[3] = std::max(pfx.fog.density, 0.0f);
+        rtParams.fogParams[0] = std::max(pfx.fog.heightFalloff, 0.0f);
+        rtParams.fogParams[1] = std::clamp(pfx.fog.maxOpacity, 0.0f, 1.0f);
+        rtParams.fogParams[2] = std::clamp(pfx.fog.scattering, 0.0f, 2.0f);
+        rtParams.fogParams[3] = pfx.fog.enabled ? 1.0f : 0.0f;
 
         if (!impl_->rhi->UpdateBuffer(impl_->rtUbo, 0, &rtParams, sizeof(rtParams))) {
             impl_->lastError = "Failed to update RTSceneParamsUBO";
@@ -1558,11 +1577,17 @@ namespace MyCoreEngine {
             return false;
         }
 
-        // ---- Pass 2: Temporal Reprojection + Edge-Aware Spatial Denoiser + ACES Tone Map ----
+        // ---- Pass 2: Temporal Reprojection + Edge-Aware Spatial Denoiser + Unified Post-FX Stack ----
         uint32_t denoiseFlags = 0;
         if (camera.enableTemporalDenoise) denoiseFlags |= 1u;
         if (camera.enableSpatialDenoise)  denoiseFlags |= 2u;
         if (impl_->historyValid)          denoiseFlags |= 4u;
+        if (pfx.bloom.enabled)            denoiseFlags |= 8u;
+        if (pfx.outline.enabled)          denoiseFlags |= 16u;
+        if (pfx.colorGrade.enabled)       denoiseFlags |= 32u;
+        if (pfx.vignette.enabled)         denoiseFlags |= 64u;
+
+        const float effectiveExposure = std::clamp(camera.exposure * pfx.exposure, 0.05f, 16.0f);
 
         DenoiseParamsUBO dnParams{};
         dnParams.width      = width;
@@ -1571,12 +1596,29 @@ namespace MyCoreEngine {
         dnParams.flags      = denoiseFlags;
         dnParams.cameraPos[0]      = camera.position.x;   dnParams.cameraPos[1]      = camera.position.y;   dnParams.cameraPos[2]      = camera.position.z;   dnParams.cameraPos[3]      = fovTan;
         dnParams.cameraForward[0]  = fwd.x;               dnParams.cameraForward[1]  = fwd.y;               dnParams.cameraForward[2]  = fwd.z;               dnParams.cameraForward[3]  = 0.14f;
-        dnParams.cameraRight[0]    = rgt.x;               dnParams.cameraRight[1]    = rgt.y;               dnParams.cameraRight[2]    = rgt.z;               dnParams.cameraRight[3]    = std::max(camera.exposure, 0.1f);
-        dnParams.cameraUp[0]       = up.x;                dnParams.cameraUp[1]       = up.y;                dnParams.cameraUp[2]       = up.z;                dnParams.cameraUp[3]       = 0.0f;
+        dnParams.cameraRight[0]    = rgt.x;               dnParams.cameraRight[1]    = rgt.y;               dnParams.cameraRight[2]    = rgt.z;               dnParams.cameraRight[3]    = effectiveExposure;
+        dnParams.cameraUp[0]       = up.x;                dnParams.cameraUp[1]       = up.y;                dnParams.cameraUp[2]       = up.z;                dnParams.cameraUp[3]       = static_cast<float>(static_cast<int>(pfx.toneMapper));
         dnParams.prevCamPos[0]     = impl_->prevCamPos.x; dnParams.prevCamPos[1]     = impl_->prevCamPos.y; dnParams.prevCamPos[2]     = impl_->prevCamPos.z; dnParams.prevCamPos[3]     = impl_->prevFovTan;
         dnParams.prevCamForward[0] = impl_->prevCamFwd.x; dnParams.prevCamForward[1] = impl_->prevCamFwd.y; dnParams.prevCamForward[2] = impl_->prevCamFwd.z;
         dnParams.prevCamRight[0]   = impl_->prevCamRight.x; dnParams.prevCamRight[1] = impl_->prevCamRight.y; dnParams.prevCamRight[2] = impl_->prevCamRight.z;
         dnParams.prevCamUp[0]      = impl_->prevCamUp.x;  dnParams.prevCamUp[1]      = impl_->prevCamUp.y;  dnParams.prevCamUp[2]      = impl_->prevCamUp.z;
+        dnParams.bloomParams[0]    = std::max(pfx.bloom.threshold, 0.0f);
+        dnParams.bloomParams[1]    = std::max(pfx.bloom.intensity, 0.0f);
+        dnParams.outlineColor[0]   = pfx.outline.color.r;
+        dnParams.outlineColor[1]   = pfx.outline.color.g;
+        dnParams.outlineColor[2]   = pfx.outline.color.b;
+        dnParams.outlineColor[3]   = std::clamp(pfx.outline.strength, 0.0f, 1.0f);
+        dnParams.outlineParams[0]  = std::clamp(pfx.outline.thickness, 0.5f, 4.0f);
+        dnParams.outlineParams[1]  = std::clamp(pfx.outline.threshold, 0.01f, 1.0f);
+        dnParams.gradeParamsA[0]   = std::clamp(pfx.colorGrade.contrast, 0.25f, 3.0f);
+        dnParams.gradeParamsA[1]   = std::clamp(pfx.colorGrade.saturation, 0.0f, 3.0f);
+        dnParams.gradeParamsA[2]   = std::clamp(pfx.colorGrade.temperature, -1.0f, 1.0f);
+        dnParams.gradeParamsA[3]   = std::clamp(pfx.colorGrade.tint, -1.0f, 1.0f);
+        dnParams.gradeParamsB[0]   = std::clamp(pfx.colorGrade.lift, -0.5f, 0.5f);
+        dnParams.gradeParamsB[1]   = std::clamp(pfx.colorGrade.gain, 0.25f, 3.0f);
+        dnParams.vignetteParams[0] = std::clamp(pfx.vignette.intensity, 0.0f, 1.0f);
+        dnParams.vignetteParams[1] = std::clamp(pfx.vignette.roundness, 0.0f, 1.0f);
+        dnParams.vignetteParams[2] = std::clamp(pfx.vignette.smoothness, 0.05f, 1.0f);
 
         if (!impl_->rhi->UpdateBuffer(impl_->denoiseUbo, 0, &dnParams, sizeof(dnParams))) {
             impl_->lastError = "Failed to update RTDenoiseParamsUBO";
@@ -1613,6 +1655,7 @@ namespace MyCoreEngine {
         impl_->frameIndex++;
 
         impl_->lastInstanceCount = static_cast<uint32_t>(instances.size());
+        impl_->lastActiveLightCount = activeLights + 1u; // punctual lights + directional sun
         impl_->lastGpuMs = impl_->rhi->LastGpuFrameMs();
         return true;
     }
@@ -1656,6 +1699,7 @@ namespace MyCoreEngine {
     }
 
     uint32_t VulkanRayTracingRenderer::LastInstanceCount() const { return impl_->lastInstanceCount; }
+    uint32_t VulkanRayTracingRenderer::LastActiveLightCount() const { return impl_->lastActiveLightCount; }
     uint32_t VulkanRayTracingRenderer::BindlessTextureCount() const {
         return impl_ ? static_cast<uint32_t>(impl_->ownedBindlessTextures.size()) : 0u;
     }

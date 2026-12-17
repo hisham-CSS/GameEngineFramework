@@ -43,15 +43,24 @@ void ProfilerPanel::Draw(const MyCoreEngine::IRHIBackend* rhi,
     }
     ImGui::PlotLines("Frame ms", ordered, n, 0, nullptr, 0.0f, maxMs * 1.15f, ImVec2(-1, 64.0f));
 
-    if (ImGui::CollapsingHeader("CPU Breakdown", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Text("Scene Submit:  %.2f ms", latest_.sceneRenderMs);
+    if (ImGui::CollapsingHeader("CPU / GPU Breakdown", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Text(latest_.isVulkanRt ? "RT Dispatch:   %.2f ms" : "Scene Submit:  %.2f ms",
+                    latest_.sceneRenderMs);
         ImGui::Text("Editor UI:     %.2f ms", latest_.uiMs);
-        ImGui::Text("Swap / GPU:    %.2f ms", latest_.swapMs);
+        ImGui::Text("Swap / Present:%.2f ms", latest_.swapMs);
         ImGui::Separator();
-        ImGui::Text("Draws: %u (Instanced: %u, Instances: %u)",
-                    latest_.stats.draws, latest_.stats.instancedDraws, latest_.stats.instances);
-        ImGui::Text("Culled: %u (Small: %u) | Active Lights: %u",
-                    latest_.stats.culled, latest_.stats.culledSmall, latest_.stats.lightsActive);
+        if (latest_.isVulkanRt) {
+            ImGui::Text("RT Dispatches: %u | TLAS Instances: %u (%ux%u)",
+                        latest_.rtDispatches, latest_.rtInstances,
+                        latest_.rtWidth, latest_.rtHeight);
+            ImGui::Text("Bindless Maps: %u | Skinned BLAS: %u | Active Lights: %u",
+                        latest_.rtBindlessMaps, latest_.rtSkinnedBlas, latest_.stats.lightsActive);
+        } else {
+            ImGui::Text("Draws: %u (Instanced: %u, Instances: %u)",
+                        latest_.stats.draws, latest_.stats.instancedDraws, latest_.stats.instances);
+            ImGui::Text("Culled: %u (Small: %u) | Active Lights: %u",
+                        latest_.stats.culled, latest_.stats.culledSmall, latest_.stats.lightsActive);
+        }
     }
 
     if (ImGui::CollapsingHeader("RHI & Hardware Capabilities", ImGuiTreeNodeFlags_DefaultOpen)) {

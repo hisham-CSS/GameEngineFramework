@@ -21,9 +21,11 @@ struct SceneRayParams
     float4 cameraUp;      // xyz = up,            w = skyIntensity
     float4 sunDir;        // xyz = to-sun dir,    w = sunIntensity
     float4 sunColor;      // xyz = linear sun RGB,w = timeSeconds
-    float4 envZenith;     // xyz = proc zenith,   w = drawSkybox (1/0)
-    float4 envHorizon;    // xyz = proc horizon,  w = envSunIntensity
-    float4 envGround;     // xyz = proc ground,   w = 0
+    float4 envZenith;          // xyz = proc zenith,   w = drawSkybox (1/0)
+    float4 envHorizon;         // xyz = proc horizon,  w = envSunIntensity
+    float4 envGround;          // xyz = proc ground,   w = 0
+    float4 fogColorAndDensity; // xyz = linear fog RGB,w = density
+    float4 fogParams;          // x = heightFalloff, y = maxOpacity, z = scattering, w = enabled (1/0)
 };
 
 struct RTInstanceInfo
@@ -298,8 +300,124 @@ float3 evalIBLAmbient(float3 albedo, float metallic, float roughness, float ao,
            ao * max(iblIntensity, 0.05);
 }
 
+float3 evalPunctualLightsNoShadow(float3 hitPos, float3 albedo, float metallic, float roughness,
+                                  bool isToon, float4 toonParams, float3 N, float3 V, uint maxCount)
+{
+    float3 sum = float3(0.0, 0.0, 0.0);
+    uint count = min(gParams.lightCount, maxCount);
+    for (uint li = 0u; li < count; ++li)
+    {
+        RTLight lt = gLights[li];
+        float3 toL = lt.posAndRange.xyz - hitPos;
+        float dist2 = dot(toL, toL);
+        float range = max(lt.posAndRange.w, 0.01);
+        if (dist2 >= range * range || dist2 < 1e-6) continue;
+
+        float dist = sqrt(dist2);
+        float3 L = toL / dist;
+        if (dot(N, L) <= 0.0) continue;
+
+        float rRatio = dist / range;
+        float r2 = rRatio * rRatio;
+        float window = saturate(1.0 - r2 * r2);
+        float atten = (window * window) / (dist2 + 0.15);
+
+        if (lt.dirAndType.w > 0.5)
+        {
+            float theta = dot(-L, normalize(lt.dirAndType.xyz));
+            float spot = saturate((theta - lt.coneCos.y) / max(lt.coneCos.x - lt.coneCos.y, 1e-4));
+            atten *= spot * spot;
+            if (atten <= 1e-4) continue;
+        }
+
+        float3 rad = lt.colorAndInt.xyz * lt.colorAndInt.w * atten;
+        sum += isToon
+            ? evalDirectToon(albedo, toonParams, N, V, L, rad)
+            : evalDirectPBR(albedo, metallic, roughness, N, V, L, rad);
+    }
+    return sum;
+}
+
+// Analytic height-fog + Henyey-Greenstein sun scatter + volumetric point/spot light halos.
+float3 applyVolumetricFog(float3 baseColor, float3 rayOrigin, float3 rayDir, float dist,
+                          uint featureFlags, float skyIntensity, bool drawSkybox)
+{
+    if (gParams.fogParams.w < 0.5 || gParams.fogColorAndDensity.w <= 1e-6)
+        return baseColor;
+
+    float density       = gParams.fogColorAndDensity.w;
+    float heightFalloff = gParams.fogParams.x;
+    float maxOpacity    = saturate(gParams.fogParams.y);
+    float scatterAmt    = max(gParams.fogParams.z, 0.0);
+
+    // Analytic exponential height-fog integral along ray segment [0, dist]
+    float clampedDist = min(dist, 400.0);
+    float h0 = max(rayOrigin.y + 3.0, 0.0);
+    float opticalDepth = density * clampedDist;
+    if (heightFalloff > 1e-4)
+    {
+        float dy = rayDir.y * clampedDist * heightFalloff;
+        float heightFactor = exp(-h0 * heightFalloff);
+        if (abs(dy) > 1e-3)
+        {
+            heightFactor *= (1.0 - exp(-dy)) / dy;
+        }
+        opticalDepth *= saturate(heightFactor);
+    }
+    float fogFactor = saturate((1.0 - exp(-opticalDepth)) * maxOpacity);
+
+    float3 skyTint = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : gParams.fogColorAndDensity.xyz;
+    float3 fogCol  = lerp(gParams.fogColorAndDensity.xyz, skyTint, 0.45);
+
+    // Henyey-Greenstein sun forward in-scattering
+    if (scatterAmt > 1e-4)
+    {
+        float3 sunDir = normalize(gParams.sunDir.xyz);
+        float cosTheta = dot(rayDir, sunDir);
+        float g = 0.65;
+        float g2 = g * g;
+        float hg = (1.0 - g2) / (4.0 * kPi * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 0.05), 1.5));
+        fogCol += gParams.sunColor.xyz * (hg * scatterAmt * 0.45 * max(gParams.sunDir.w, 1.0));
+    }
+
+    float3 result = lerp(baseColor, fogCol, fogFactor);
+
+    // Analytic volumetric light scattering halos around active Point / Spot lights
+    if (scatterAmt > 1e-4 && gParams.lightCount > 0u)
+    {
+        uint vCount = min(gParams.lightCount, 16u);
+        for (uint li = 0u; li < vCount; ++li)
+        {
+            RTLight lt = gLights[li];
+            float range = max(lt.posAndRange.w, 0.1);
+            float3 toLight = lt.posAndRange.xyz - rayOrigin;
+            float tClosest = clamp(dot(toLight, rayDir), 0.0, clampedDist);
+            float3 closestPt = rayOrigin + rayDir * tClosest;
+            float3 delta = closestPt - lt.posAndRange.xyz;
+            float d2 = dot(delta, delta);
+            if (d2 >= range * range) continue;
+
+            float d = sqrt(d2);
+            float falloff = saturate(1.0 - d / range);
+            float vol = falloff * falloff / (d2 + 0.35);
+
+            if (lt.dirAndType.w > 0.5)
+            {
+                float3 lToPt = (d > 1e-4) ? (delta / d) : lt.dirAndType.xyz;
+                float theta = dot(lToPt, normalize(lt.dirAndType.xyz));
+                float spot = saturate((theta - lt.coneCos.y) / max(lt.coneCos.x - lt.coneCos.y, 1e-4));
+                vol *= spot * spot;
+            }
+            float mediaScale = saturate(density * 18.0 + 0.08) * scatterAmt * 0.12;
+            result += lt.colorAndInt.xyz * (lt.colorAndInt.w * vol * mediaScale);
+        }
+    }
+
+    return result;
+}
+
 float3 shadeSurfaceSimple(uint instId, uint primIdx, float2 bary, float3x4 o2w, float3 rayDir,
-                          float3 sunDir, float3 sunRad, uint featureFlags, float iblIntensity)
+                          float3 hitPos, float3 sunDir, float3 sunRad, uint featureFlags, float iblIntensity)
 {
     RTInstanceInfo info = gInstances[instId];
     float3 geomN, worldT;
@@ -315,6 +433,7 @@ float3 shadeSurfaceSimple(uint instId, uint primIdx, float2 bary, float3x4 o2w, 
     float3 direct = isToon
         ? evalDirectToon(albedo, info.toonParams, N, V, sunDir, sunRad)
         : evalDirectPBR(albedo, metal, rough, N, V, sunDir, sunRad);
+    direct += evalPunctualLightsNoShadow(hitPos, albedo, metal, rough, isToon, info.toonParams, N, V, 8u);
     return evalIBLAmbient(albedo, metal, rough, ao, N, V, featureFlags, iblIntensity) +
            direct + sampleEmissive(info, uv);
 }
@@ -452,8 +571,11 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             float3 L = toL / dist;
             if (dot(N, L) <= 0.0) continue;
 
-            float atten = saturate(1.0 - dist / range);
-            atten = (atten * atten) / (1.0 + dist2 * 0.25);
+            // Smooth physically-windowed inverse-square attenuation
+            float rRatio = dist / range;
+            float r2 = rRatio * rRatio;
+            float window = saturate(1.0 - r2 * r2);
+            float atten = (window * window) / (dist2 + 0.15);
 
             if (lt.dirAndType.w > 0.5)
             {
@@ -463,7 +585,14 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
                 if (atten <= 1e-4) continue;
             }
 
-            if (!traceShadowSegment(shadowOrig, L, max(dist - 0.03, 0.02)))
+            // Soft area shadow cone for punctual lights when soft shadows are enabled
+            float3 shadowDir = L;
+            if ((featureFlags & 4u) != 0u)
+            {
+                float lightCone = clamp(0.18 / max(dist, 0.5), 0.005, 0.06);
+                shadowDir = sampleCone(L, lightCone, rand01(seed), rand01(seed));
+            }
+            if (!traceShadowSegment(shadowOrig, shadowDir, max(dist - 0.03, 0.02)))
             {
                 float3 rad = lt.colorAndInt.xyz * lt.colorAndInt.w * atten;
                 accum += isToon
@@ -493,10 +622,11 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             rq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, reflRay);
             while (rq.Proceed()) {}
 
+            float3 reflHitPos = reflRay.Origin + reflDir * rq.CommittedRayT();
             float3 reflCol = (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                 ? shadeSurfaceSimple(rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                      rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(),
-                                     reflDir, sunDir, sunRad, featureFlags, iblIntensity)
+                                     reflDir, reflHitPos, sunDir, sunRad, featureFlags, iblIntensity)
                 : (drawSkybox ? sampleSky(reflDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05));
 
             float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
@@ -519,23 +649,25 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
                 tq.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, transRay);
                 while (tq.Proceed()) {}
 
+                float3 behindHitPos = transRay.Origin + rayDir * tq.CommittedRayT();
                 float3 behindCol = (tq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                     ? shadeSurfaceSimple(tq.CommittedInstanceID(), tq.CommittedPrimitiveIndex(),
                                          tq.CommittedTriangleBarycentrics(), tq.CommittedObjectToWorld3x4(),
-                                         rayDir, sunDir, sunRad, featureFlags, iblIntensity)
+                                         rayDir, behindHitPos, sunDir, sunRad, featureFlags, iblIntensity)
                     : (drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05));
                 finalHDR = lerp(behindCol, finalHDR, alpha);
             }
         }
 
-        float fog = 1.0 - exp(-totalDist * 0.0018);
-        float3 fogCol = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05);
-        finalHDR = lerp(finalHDR, fogCol, saturate(fog * 0.35));
+        finalHDR = applyVolumetricFog(finalHDR, gParams.cameraPos.xyz, rayDir, totalDist,
+                                      featureFlags, skyIntensity, drawSkybox);
         gbuf = float4(N, totalDist);
     }
     else
     {
-        finalHDR = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05);
+        float3 skyCol = drawSkybox ? sampleSky(rayDir, featureFlags, skyIntensity) : float3(0.04, 0.04, 0.05);
+        finalHDR = applyVolumetricFog(skyCol, gParams.cameraPos.xyz, rayDir, 250.0,
+                                      featureFlags, skyIntensity, drawSkybox);
         gbuf = float4(0.0, 0.0, 0.0, 0.0);
     }
 

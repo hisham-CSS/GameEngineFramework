@@ -218,9 +218,7 @@ void BuildSettingsPanel::drawScenes_(BuildSettings& settings,
     int moveFrom = -1, moveTo = -1;
 
     if (settings.scenes.empty()) {
-        ImGui::TextColored(kWarn, "This build has no scenes.");
-        ImGui::TextWrapped("A build with no scenes has nothing to boot, and "
-                           "preflight refuses it. Add one below.");
+        ImGui::TextColored(kWarn, "No scenes in build — add one below.");
     }
 
     for (std::size_t i = 0; i < settings.scenes.size(); ++i) {
@@ -342,22 +340,9 @@ void BuildSettingsPanel::drawScenes_(BuildSettings& settings,
             a.settingsChanged = true;
     }
 
-    // What boots, spelled out under the list rather than left implicit in a
-    // green row -- and the caveat with it, because the caveat is the difference
-    // between what this panel says and what the bundle does. See note 7.
     if (!settings.scenes.empty()) {
-        ImGui::Spacing();
-        ImGui::TextWrapped("The built game boots index 0: %s",
-                           settings.StartupScene().c_str());
-        textDim("...provided the player honours the build manifest flag the build "
-                "writes (ProjectSettings::startupSceneFromBuild). A build linking "
-                "a title whose player still resolves its own front end first will "
-                "start there instead.");
+        textDim(("Boot scene [0]: " + settings.StartupScene()).c_str());
     }
-    ImGui::Spacing();
-    textDim("Dropping a scene removes the scene, not its assets: the models, "
-            "textures and UI it used still ship. Trimming a bundle needs an asset "
-            "dependency graph, which does not exist yet.");
 }
 
 void BuildSettingsPanel::drawAddRow_(BuildSettings& settings,
@@ -463,30 +448,10 @@ void BuildSettingsPanel::drawOutput_(BuildSettings& settings,
         lastSeenOutput_ = settings.outputDirectory;
         a.settingsChanged = true;
     }
-    textDim("Relative to the project. The build creates this directory and owns it.");
+    tip("Project-relative output root (e.g. Builds). Each target writes to <Output>/<profile-id>.");
 
     if (!output_.spellingOk) {
         wrapped(kBad, output_.refusal);
-    }
-
-    if (output_.haveResolved && in.preflight) {
-        ImGui::TextWrapped("-> %s", in.preflight->resolvedOutputDir.c_str());
-        if (in.preflightStale) textDim("(resolved at the last check)");
-        if (output_.resolvedExists) {
-            // A statement of CONSEQUENCE, not a verdict. Whether an existing
-            // directory may be used at all is preflight's call (it looks for the
-            // marker a previous build left), and the panel does not second-guess
-            // it -- but the mirroring is worth saying either way, because it is
-            // the part that deletes.
-            wrapped(kWarn,
-                    "This directory already exists. A build MIRRORS its output: "
-                    "files it did not write are removed, so a stale PlayerDebug.exe "
-                    "from a previous profile does not survive into a Shipping "
-                    "bundle.");
-        }
-    }
-    else {
-        textDim("Where this lands is resolved by the check below.");
     }
 }
 
@@ -517,30 +482,11 @@ void BuildSettingsPanel::drawProfile_(BuildSettings& settings,
         ImGui::EndCombo();
     }
 
-    // What the profile RESOLVES TO, from the accessors rather than from
-    // preflight: these three are pure functions of the profile, they are correct
-    // the instant the combo changes, and waiting for a preflight to restate them
-    // would leave the page showing the previous profile's target.
     ImGui::SameLine();
     textDim((std::string(MyCoreEngine::BuildProfileCMakeConfig(settings.profile)) +
-             "  /  " + MyCoreEngine::BuildProfileCMakeTarget(settings.profile) +
-             "  ->  " + MyCoreEngine::BuildPlayerExecutableName(settings.profile))
+             " / " + MyCoreEngine::BuildProfileCMakeTarget(settings.profile) +
+             " -> " + MyCoreEngine::BuildPlayerExecutableName(settings.profile))
                 .c_str());
-
-    switch (settings.profile) {
-    case BuildProfile::Shipping:
-        textDim("What you give somebody: no console, and a startup failure becomes "
-                "a message box instead of a silent exit.");
-        break;
-    case BuildProfile::Development:
-        textDim("Optimized, with symbols and a console. The one that is both "
-                "playable and diagnosable.");
-        break;
-    case BuildProfile::Debug:
-        textDim("Unoptimized. For attaching a debugger to the PLAYER; too slow to "
-                "judge a game by.");
-        break;
-    }
 }
 
 void BuildSettingsPanel::drawPreflight_(const BuildPanelInputs& in,
@@ -815,41 +761,44 @@ BuildSettingsActions BuildSettingsPanel::Draw(BuildSettings& settings,
 
         drawFileState_(in, a);
 
-        // MALFORMED IS READ-ONLY, and it is one BeginDisabled rather than a
-        // condition threaded through nine sections -- which is the version where
-        // one section is missed and a widget below a red banner quietly edits
-        // settings that are about to be thrown away. Save and Build are refused
-        // by their own conditions too, so the two agree even if this changes.
         const bool readOnly = (in.load.status == BuildSettingsStatus::Malformed);
         ImGui::BeginDisabled(readOnly);
 
         ImGui::SameLine();
+        if (ImGui::SmallButton("Save") && in.load.safeToSave() && in.dirty && !in.building) {
+            a.saveRequested = true;
+        }
+        ImGui::SameLine();
         if (ImGui::SmallButton("Recheck")) {
-            // Bumps both fingerprints, so a file deleted outside the editor is
-            // noticed without a timer re-statting the list forever.
             ++recheckNonce_;
             a.preflightRequested = true;
         }
-        tip("Re-stat the listed scenes and the output directory, and re-run the check.");
+        tip("Re-stat the scene list and output directory.");
 
         drawScenes_(settings, in, a);
         drawAddRow_(settings, in, a);
         drawExcluded_(settings, in, a);
         drawOutput_(settings, in, a);
-        drawProfile_(settings, a);
-        drawPreflight_(in, a);
 
-        ImGui::EndDisabled();
-
-        // Outside the disabled block: the Build bar has its own, more specific
-        // refusals (including the malformed one) and says which applies.
-        drawBuildBar_(settings, in, a);
-        drawReport_(in);
-        drawLog_(in);
+        // Unified primary workflow: Hardware-targeted standalone export (no C++ recompile needed)
+        drawHardwareExport_(settings, in);
 
         ImGui::Spacing();
         ImGui::Separator();
-        drawHardwareExport_(settings, in);
+
+        // Collapsed by default: native C++ Player rebuild via CMake (for engine/C++ title work)
+        const ImGuiTreeNodeFlags advFlags = in.building ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+        if (ImGui::CollapsingHeader("Advanced: Rebuild C++ Player from Source (CMake)", advFlags)) {
+            drawProfile_(settings, a);
+            drawPreflight_(in, a);
+            ImGui::EndDisabled();
+            drawBuildBar_(settings, in, a);
+            drawReport_(in);
+            drawLog_(in);
+            ImGui::BeginDisabled(readOnly);
+        }
+
+        ImGui::EndDisabled();
     }
     ImGui::End();
     return a;
@@ -858,10 +807,7 @@ BuildSettingsActions BuildSettingsPanel::Draw(BuildSettings& settings,
 void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
                                              const BuildPanelInputs& in)
 {
-    if (!ImGui::CollapsingHeader("Hardware Target Packaging (Standalone Export)",
-                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-        return;
-    }
+    ImGui::SeparatorText("Target & Export");
 
     const MyCoreEngine::HardwareBuildProfile presets[4] = {
         MyCoreEngine::HardwareBuildProfile::PresetWindowsX64Vulkan(),
@@ -878,8 +824,6 @@ void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
 
     if (hwProfileIdx_ < 0 || hwProfileIdx_ >= 4) hwProfileIdx_ = 0;
 
-    // Auto-seed Windows Export Template Dir from the running Engine binary folder
-    // so 1-click standalone export works immediately with zero manual setup.
     if (!hwTemplateSeeded_) {
         hwTemplateSeeded_ = true;
         const std::string localBin = MyCoreEngine::Application::CurrentExecutableDirectory();
@@ -889,60 +833,59 @@ void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
     }
 
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::Combo("Target Hardware", &hwProfileIdx_, presetLabels, 4);
+    ImGui::Combo("##TargetHardware", &hwProfileIdx_, presetLabels, 4);
 
     MyCoreEngine::HardwareBuildProfile active = presets[hwProfileIdx_];
     active.packAssetsIntoPak = hwPackAssets_;
     active.templateDir = hwTemplateDirBuf_;
 
-    ImGui::TextDisabled("Profile: %s | Platform: %s | RHI: %s (Fallback: %s)",
-                        active.id.c_str(),
-                        MyCoreEngine::TargetPlatformName(active.platform),
-                        MyCoreEngine::GraphicsAPIName(active.graphicsAPI),
-                        MyCoreEngine::GraphicsAPIName(active.fallbackGraphicsAPI));
-    ImGui::TextDisabled("Ray Tracing: %s | Scripting: %s | Textures: %s",
-                        MyCoreEngine::RayTracingTierName(active.rayTracing),
-                        MyCoreEngine::ScriptingRuntimeModeName(active.scriptingMode),
-                        MyCoreEngine::CookedTextureFormatName(active.textureFormat));
-
     std::error_code ec;
     const bool hasProjectCSharp = std::filesystem::is_regular_file("Exported/Scripts/bin/GameScripts.dll", ec);
+    ImGui::TextDisabled("%s | %s | RT: %s | %s",
+                        MyCoreEngine::TargetPlatformName(active.platform),
+                        MyCoreEngine::GraphicsAPIName(active.graphicsAPI),
+                        MyCoreEngine::RayTracingTierName(active.rayTracing),
+                        MyCoreEngine::ScriptingRuntimeModeName(active.scriptingMode));
     if (active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::CSharpCoreClr) {
-        if (hasProjectCSharp) {
-            ImGui::TextColored(kGood, "C# Game Assembly: Exported/Scripts/bin/GameScripts.dll (Ready)");
-        } else {
-            ImGui::TextColored(kWarn, "C# Game Assembly: Not built yet (rebuild C# scripts before exporting if this project uses C#)");
+        ImGui::SameLine();
+        ImGui::TextColored(hasProjectCSharp ? kGood : kWarn,
+                           hasProjectCSharp ? "[C# Ready]" : "[C# Not Built]");
+        tip(hasProjectCSharp
+                ? "Exported/Scripts/bin/GameScripts.dll will be bundled automatically."
+                : "Click Rebuild C# Scripts if this project uses C# scripts.");
+    }
+
+    ImGui::Checkbox("Loose Exported/", &hwLooseAssets_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Pack game.pak", &hwPackAssets_);
+
+    // Custom runtime template path only needed when cross-exporting (Linux/Steam Deck/Web)
+    const bool needsCustomTemplate = (active.platform != MyCoreEngine::TargetPlatform::WindowsX64);
+    if (needsCustomTemplate || ImGui::TreeNode("Runtime Template Path")) {
+        const float useLocalW = 92.f;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - useLocalW - 6.f);
+        ImGui::InputTextWithHint("##hwTemplateDir", "Prebuilt Player runtime folder",
+                                 hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_));
+        ImGui::SameLine();
+        if (ImGui::Button("Use Local", ImVec2(useLocalW, 0))) {
+            const std::string localBin = MyCoreEngine::Application::CurrentExecutableDirectory();
+            std::snprintf(hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_), "%s", localBin.c_str());
         }
-    }
-
-    ImGui::Checkbox("Include runnable Exported/ folder", &hwLooseAssets_);
-    ImGui::SameLine();
-    ImGui::Checkbox("Also pack game.pak (CSPK v1)", &hwPackAssets_);
-
-    const float useLocalW = 118.f;
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - useLocalW - 8.f);
-    ImGui::InputTextWithHint("##hwTemplateDir", "Prebuilt Player runtime template folder",
-                             hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_));
-    ImGui::SameLine();
-    if (ImGui::Button("Use Local", ImVec2(useLocalW, 0))) {
-        const std::string localBin = MyCoreEngine::Application::CurrentExecutableDirectory();
-        std::snprintf(hwTemplateDirBuf_, sizeof(hwTemplateDirBuf_), "%s", localBin.c_str());
-    }
-    tip("Point at the local Engine binary folder containing Player.exe + Engine.dll\n"
-        "(or a Linux/Steam Deck/Web export template folder for cross-platform builds).");
-
-    if (active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::WasmNetWasm ||
-        active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::BrowserNativeWasm) {
-        ImGui::InputTextWithHint("Compiled .wasm Scripts", "Optional NetWasm/WASM script module",
-                                 hwScriptWasmBuf_, sizeof(hwScriptWasmBuf_));
+        if (active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::WasmNetWasm ||
+            active.scriptingMode == MyCoreEngine::ScriptingRuntimeMode::BrowserNativeWasm) {
+            ImGui::SetNextItemWidth(-1.f);
+            ImGui::InputTextWithHint("##hwWasmPath", "Optional compiled .wasm script module",
+                                     hwScriptWasmBuf_, sizeof(hwScriptWasmBuf_));
+        }
+        if (!needsCustomTemplate) ImGui::TreePop();
     }
 
     const std::string baseOut = settings.outputDirectory.empty() ? std::string("Builds") : settings.outputDirectory;
     const std::string outDir  = baseOut + "/" + active.id;
-    ImGui::TextDisabled("Export Destination: %s", outDir.c_str());
 
-    ImGui::BeginDisabled(in.playing || in.building);
-    if (ImGui::Button("Export Standalone Package")) {
+    ImGui::Spacing();
+    ImGui::BeginDisabled(in.playing || in.building || settings.scenes.empty() || !output_.spellingOk);
+    if (ImGui::Button("Export Build", ImVec2(140.f, 28.f))) {
         MyCoreEngine::HardwareExportRequest req;
         req.projectDir         = std::filesystem::current_path(ec).string();
         req.outputDir          = outDir;
@@ -961,33 +904,30 @@ void BuildSettingsPanel::drawHardwareExport_(const BuildSettings& settings,
         }
     }
     ImGui::EndDisabled();
-    tip("Assembles a stripped, playable standalone bundle (Player + runtime DLLs +\n"
-        "project Exported/ + GameScripts.dll + hardware_manifest.json + Play.bat).\n"
-        "Requires ZERO C++ compilation and never hits locked Engine.dll errors.");
+    tip("Packages stripped Player + runtime DLLs + project Exported/ + GameScripts.dll\n"
+        "+ hardware_manifest.json + Play.bat into the destination folder.");
 
+    ImGui::SameLine();
     if (hwHaveReport_ && hwReport_.ok) {
-        ImGui::SameLine();
-        if (ImGui::Button("Open Export Folder")) {
+        if (ImGui::Button("Open Folder", ImVec2(108.f, 28.f))) {
             editor::RevealInFileExplorer(std::filesystem::path(hwReport_.outputDir));
         }
+        ImGui::SameLine();
     }
+    textDim(("-> " + outDir).c_str());
 
     if (hwHaveReport_) {
         if (hwReport_.ok) {
             const double mb = static_cast<double>(hwReport_.totalBytes) / (1024.0 * 1024.0);
             ImGui::TextColored(kGood,
-                "Exported OK -> %s (%.1f MB | %d runtime, %d assets, %d dev stripped, %zu pak entries)",
-                hwReport_.outputDir.c_str(),
-                mb,
-                hwReport_.templateFilesCopied,
-                hwReport_.assetFilesCopied,
-                hwReport_.strippedDevFiles,
-                hwReport_.pakEntries);
+                "Exported OK (%.1f MB | %d runtime, %d assets, %d dev stripped, %zu pak)",
+                mb, hwReport_.templateFilesCopied, hwReport_.assetFilesCopied,
+                hwReport_.strippedDevFiles, hwReport_.pakEntries);
             for (const auto& w : hwReport_.warnings) {
-                wrapped(kWarn, "Note: " + w);
+                wrapped(kWarn, w);
             }
         } else {
-            ImGui::TextColored(kBad, "Hardware export failed:");
+            ImGui::TextColored(kBad, "Export failed:");
             for (const auto& e : hwReport_.errors) {
                 ImGui::BulletText("%s", e.c_str());
             }
