@@ -11,6 +11,7 @@
 #include "Model.h"
 #include "Camera.h"
 #include "Material.h"
+#include "../anim/AnimationStateMachine.h"
 
 using namespace MyCoreEngine;
 

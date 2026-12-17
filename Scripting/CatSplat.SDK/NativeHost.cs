@@ -30,7 +30,7 @@ public struct CseRayHit
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct CseScriptHostVTable
 {
-    public const uint ExpectedAbiVersion = 2u;
+    public const uint ExpectedAbiVersion = 3u;
     public const ulong InvalidEntity = ulong.MaxValue;
 
     public uint AbiVersion;
@@ -72,4 +72,10 @@ public unsafe struct CseScriptHostVTable
     public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3, byte> SetLinearVelocity;
     public delegate* unmanaged[Cdecl]<nint, ulong, CseVec3*, byte> GetLinearVelocity;
     public delegate* unmanaged[Cdecl]<nint, CseVec3, CseVec3, float, CseRayHit*, byte> Raycast;
+
+    public delegate* unmanaged[Cdecl]<nint, ulong, byte*, float, byte> PlayAnimation;
+    public delegate* unmanaged[Cdecl]<nint, ulong, byte*, float, byte> SetAnimFloat;
+    public delegate* unmanaged[Cdecl]<nint, ulong, byte*, float*, byte> GetAnimFloat;
+    public delegate* unmanaged[Cdecl]<nint, ulong, byte*, byte, byte> SetAnimBool;
+    public delegate* unmanaged[Cdecl]<nint, ulong, byte*, byte> SetAnimTrigger;
 }

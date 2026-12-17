@@ -14,6 +14,7 @@
 #include "../src/core/CameraDirector.h"
 #include "../src/core/Model.h"
 #include "../src/anim/ClipSampler.h"
+#include "../src/anim/AnimationStateMachine.h"
 #include "../src/render/SkinPalette.h"
 #include "../src/core/Shader.h"
 //#include "../src/core/Mesh.h"

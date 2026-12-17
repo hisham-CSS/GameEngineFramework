@@ -284,6 +284,77 @@ namespace MyCoreEngine {
                 je["script"] = std::move(js);
             }
 
+            if (auto* ac = reg.try_get<AnimatorComponent>(e)) {
+                json ja = {
+                    { "enabled",           ac->enabled },
+                    { "playing",           ac->playing },
+                    { "previewInEditMode", ac->previewInEditMode },
+                    { "sampleRateHz",      ac->sampleRateHz },
+                    { "globalSpeed",       ac->globalSpeed },
+                    { "defaultState",      ac->defaultState },
+                };
+                if (!ac->states.empty()) {
+                    json jstates = json::array();
+                    for (const auto& st : ac->states) {
+                        json jst = {
+                            { "name",       st.name },
+                            { "clipName",   st.clipName },
+                            { "blendParam", st.blendParam },
+                            { "speed",      st.speed },
+                            { "loop",       st.loop },
+                        };
+                        if (!st.blendNodes.empty()) {
+                            json jnodes = json::array();
+                            for (const auto& bn : st.blendNodes) {
+                                jnodes.push_back({
+                                    { "threshold", bn.threshold },
+                                    { "clipName",  bn.clipName },
+                                });
+                            }
+                            jst["blendNodes"] = std::move(jnodes);
+                        }
+                        jstates.push_back(std::move(jst));
+                    }
+                    ja["states"] = std::move(jstates);
+                }
+                if (!ac->transitions.empty()) {
+                    json jtrs = json::array();
+                    for (const auto& tr : ac->transitions) {
+                        json jtr = {
+                            { "fromState",        tr.fromState },
+                            { "toState",          tr.toState },
+                            { "crossfadeSeconds", tr.crossfadeSeconds },
+                            { "hasExitTime",      tr.hasExitTime },
+                            { "exitTime",         tr.exitTime },
+                        };
+                        if (!tr.conditions.empty()) {
+                            json jconds = json::array();
+                            for (const auto& cond : tr.conditions) {
+                                jconds.push_back({
+                                    { "param",     cond.param },
+                                    { "op",        static_cast<int>(cond.op) },
+                                    { "threshold", cond.threshold },
+                                });
+                            }
+                            jtr["conditions"] = std::move(jconds);
+                        }
+                        jtrs.push_back(std::move(jtr));
+                    }
+                    ja["transitions"] = std::move(jtrs);
+                }
+                if (!ac->floatParams.empty()) {
+                    json fp = json::object();
+                    for (const auto& [k, v] : ac->floatParams) fp[k] = v;
+                    ja["floatParams"] = std::move(fp);
+                }
+                if (!ac->boolParams.empty()) {
+                    json bp = json::object();
+                    for (const auto& [k, v] : ac->boolParams) bp[k] = v;
+                    ja["boolParams"] = std::move(bp);
+                }
+                je["animator"] = std::move(ja);
+            }
+
             // --- physics: body + whichever collider shape the entity has.
             // Backend-agnostic by construction (these are engine enums and
             // plain floats), so a scene authored against Jolt loads under
@@ -805,6 +876,73 @@ namespace MyCoreEngine {
                     }
                 }
                 reg.emplace<ScriptComponent>(entity, sc);
+            }
+
+            if (je.contains("animator") && je["animator"].is_object()) {
+                const json& ja = je["animator"];
+                AnimatorComponent ac;
+                ac.enabled           = ja.value("enabled", ac.enabled);
+                ac.playing           = ja.value("playing", ac.playing);
+                ac.previewInEditMode = ja.value("previewInEditMode", ac.previewInEditMode);
+                ac.sampleRateHz      = std::max(1.0f, ja.value("sampleRateHz", ac.sampleRateHz));
+                ac.globalSpeed       = ja.value("globalSpeed", ac.globalSpeed);
+                ac.defaultState      = ja.value("defaultState", ac.defaultState);
+                if (ja.contains("states") && ja["states"].is_array()) {
+                    for (const json& jst : ja["states"]) {
+                        if (!jst.is_object()) continue;
+                        AnimState st;
+                        st.name       = jst.value("name", st.name);
+                        st.clipName   = jst.value("clipName", st.clipName);
+                        st.blendParam = jst.value("blendParam", st.blendParam);
+                        st.speed      = jst.value("speed", st.speed);
+                        st.loop       = jst.value("loop", st.loop);
+                        if (jst.contains("blendNodes") && jst["blendNodes"].is_array()) {
+                            for (const json& jbn : jst["blendNodes"]) {
+                                if (!jbn.is_object()) continue;
+                                AnimBlendNode bn;
+                                bn.threshold = jbn.value("threshold", 0.0f);
+                                bn.clipName  = jbn.value("clipName", std::string());
+                                st.blendNodes.push_back(std::move(bn));
+                            }
+                        }
+                        ac.states.push_back(std::move(st));
+                    }
+                }
+                if (ja.contains("transitions") && ja["transitions"].is_array()) {
+                    for (const json& jtr : ja["transitions"]) {
+                        if (!jtr.is_object()) continue;
+                        AnimTransition tr;
+                        tr.fromState        = jtr.value("fromState", tr.fromState);
+                        tr.toState          = jtr.value("toState", tr.toState);
+                        tr.crossfadeSeconds = std::max(0.0f, jtr.value("crossfadeSeconds", tr.crossfadeSeconds));
+                        tr.hasExitTime      = jtr.value("hasExitTime", tr.hasExitTime);
+                        tr.exitTime         = std::clamp(jtr.value("exitTime", tr.exitTime), 0.0f, 1.0f);
+                        if (jtr.contains("conditions") && jtr["conditions"].is_array()) {
+                            for (const json& jcond : jtr["conditions"]) {
+                                if (!jcond.is_object()) continue;
+                                AnimCondition cond;
+                                cond.param = jcond.value("param", std::string());
+                                const int op = jcond.value("op", 0);
+                                cond.op = (op >= 0 && op <= static_cast<int>(AnimCompareOp::Trigger))
+                                    ? static_cast<AnimCompareOp>(op) : AnimCompareOp::FloatGreater;
+                                cond.threshold = jcond.value("threshold", 0.0f);
+                                tr.conditions.push_back(std::move(cond));
+                            }
+                        }
+                        ac.transitions.push_back(std::move(tr));
+                    }
+                }
+                if (ja.contains("floatParams") && ja["floatParams"].is_object()) {
+                    for (auto it = ja["floatParams"].begin(); it != ja["floatParams"].end(); ++it) {
+                        if (it.value().is_number()) ac.floatParams[it.key()] = it.value().get<float>();
+                    }
+                }
+                if (ja.contains("boolParams") && ja["boolParams"].is_object()) {
+                    for (auto it = ja["boolParams"].begin(); it != ja["boolParams"].end(); ++it) {
+                        if (it.value().is_boolean()) ac.boolParams[it.key()] = it.value().get<bool>();
+                    }
+                }
+                reg.emplace<AnimatorComponent>(entity, std::move(ac));
             }
 
             // --- physics (see the save side). Every field falls back to the

@@ -154,6 +154,26 @@ namespace MyCoreEngine {
             out->distance = hit.distance;
             return 1u;
         }
+        uint8_t c_playAnimation(void* ud, CseEntityId e, const char* stateOrClip, float crossfadeSeconds) {
+            auto* h = asHost(ud);
+            return (h && h->playAnimation(e, stateOrClip, crossfadeSeconds)) ? 1u : 0u;
+        }
+        uint8_t c_setAnimFloat(void* ud, CseEntityId e, const char* param, float value) {
+            auto* h = asHost(ud);
+            return (h && h->setAnimFloat(e, param, value)) ? 1u : 0u;
+        }
+        uint8_t c_getAnimFloat(void* ud, CseEntityId e, const char* param, float* outVal) {
+            auto* h = asHost(ud);
+            return (h && outVal && h->getAnimFloat(e, param, *outVal)) ? 1u : 0u;
+        }
+        uint8_t c_setAnimBool(void* ud, CseEntityId e, const char* param, uint8_t value) {
+            auto* h = asHost(ud);
+            return (h && h->setAnimBool(e, param, value != 0)) ? 1u : 0u;
+        }
+        uint8_t c_setAnimTrigger(void* ud, CseEntityId e, const char* param) {
+            auto* h = asHost(ud);
+            return (h && h->setAnimTrigger(e, param)) ? 1u : 0u;
+        }
     } // namespace
 
     CseScriptHostVTable MakeScriptHostCAbi(IScriptHost* host) {
@@ -191,6 +211,11 @@ namespace MyCoreEngine {
         t.setLinearVelocity = &c_setLinVel;
         t.getLinearVelocity = &c_getLinVel;
         t.raycast           = &c_raycast;
+        t.playAnimation     = &c_playAnimation;
+        t.setAnimFloat      = &c_setAnimFloat;
+        t.getAnimFloat      = &c_getAnimFloat;
+        t.setAnimBool       = &c_setAnimBool;
+        t.setAnimTrigger    = &c_setAnimTrigger;
         return t;
     }
 

@@ -217,6 +217,47 @@ public sealed unsafe class Entity
     public bool AddForce(Vector3 force) =>
         _vtable != null && _vtable->ApplyForce(_vtable->UserData, Id, CseVec3.FromVector3(force)) != 0;
 
+    public bool PlayAnimation(string stateOrClip, float crossfadeSeconds = 0.15f)
+    {
+        if (_vtable == null || _vtable->PlayAnimation == null) return false;
+        byte[] s = ToUtf8Z(stateOrClip);
+        fixed (byte* ps = s)
+            return _vtable->PlayAnimation(_vtable->UserData, Id, ps, crossfadeSeconds) != 0;
+    }
+
+    public bool SetAnimFloat(string param, float value)
+    {
+        if (_vtable == null || _vtable->SetAnimFloat == null) return false;
+        byte[] p = ToUtf8Z(param);
+        fixed (byte* pp = p)
+            return _vtable->SetAnimFloat(_vtable->UserData, Id, pp, value) != 0;
+    }
+
+    public float GetAnimFloat(string param, float fallback = 0f)
+    {
+        if (_vtable == null || _vtable->GetAnimFloat == null) return fallback;
+        byte[] p = ToUtf8Z(param);
+        float outVal = fallback;
+        fixed (byte* pp = p)
+            return _vtable->GetAnimFloat(_vtable->UserData, Id, pp, &outVal) != 0 ? outVal : fallback;
+    }
+
+    public bool SetAnimBool(string param, bool value)
+    {
+        if (_vtable == null || _vtable->SetAnimBool == null) return false;
+        byte[] p = ToUtf8Z(param);
+        fixed (byte* pp = p)
+            return _vtable->SetAnimBool(_vtable->UserData, Id, pp, value ? (byte)1 : (byte)0) != 0;
+    }
+
+    public bool SetAnimTrigger(string param)
+    {
+        if (_vtable == null || _vtable->SetAnimTrigger == null) return false;
+        byte[] p = ToUtf8Z(param);
+        fixed (byte* pp = p)
+            return _vtable->SetAnimTrigger(_vtable->UserData, Id, pp) != 0;
+    }
+
     public bool Destroy() => _vtable != null && _vtable->DestroyEntity(_vtable->UserData, Id) != 0;
 
     internal static byte[] ToUtf8Z(string s)

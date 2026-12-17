@@ -35,6 +35,8 @@ add_library(Engine SHARED
     src/anim/ClipSet.h
     src/anim/ClipSampler.h
     src/anim/ClipSampler.cpp
+    src/anim/AnimationStateMachine.h
+    src/anim/AnimationStateMachine.cpp
     src/core/Shader.cpp
     src/core/Camera.cpp
     src/core/CameraDirector.h

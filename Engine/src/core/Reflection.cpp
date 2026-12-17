@@ -328,6 +328,15 @@ namespace MyCoreEngine {
             .Field("regionW",     "Region W",            &UIDocumentComponent::regionW,     FieldType::Float, 0.f, 1.f, 0.01f)
             .Field("regionH",     "Region H",            &UIDocumentComponent::regionH,     FieldType::Float, 0.f, 1.f, 0.01f)
             .Build());
+
+        Register(ComponentBuilder<AnimatorComponent>("AnimatorComponent", "Animator", "Animation", true, true)
+            .Field("enabled",           "Enabled",             &AnimatorComponent::enabled,           FieldType::Bool)
+            .Field("playing",           "Playing",             &AnimatorComponent::playing,           FieldType::Bool)
+            .Field("previewInEditMode", "Preview In Edit Mode",&AnimatorComponent::previewInEditMode, FieldType::Bool)
+            .Field("globalSpeed",       "Global Speed",        &AnimatorComponent::globalSpeed,       FieldType::Float, 0.f, 4.f, 0.05f)
+            .Field("sampleRateHz",      "Sample Rate (Hz)",    &AnimatorComponent::sampleRateHz,      FieldType::Float, 1.f, 240.f, 1.f)
+            .Field("defaultState",      "Default State",       &AnimatorComponent::defaultState,      FieldType::String)
+            .Build());
     }
 
 } // namespace MyCoreEngine

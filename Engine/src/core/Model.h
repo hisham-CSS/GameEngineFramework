@@ -118,6 +118,14 @@ namespace MyCoreEngine {
         const MyCoreEngine::MaterialHandle& GetMaterial() const { return material_; }
         size_t MaterialIndex() const { return materialIndex_; }
 
+        // Thread-safe lookup for embedded glTF/GLB textures decoded into RGBA8
+        // (flipped vertically to match stbi_load convention). Used by multi-RHI
+        // renderers such as VulkanRayTracingRenderer to upload bindless maps.
+        static bool FindEmbeddedTextureRGBA(const std::string& virtualPath,
+                                            int& outWidth,
+                                            int& outHeight,
+                                            std::vector<unsigned char>& outRgba);
+
     private:
         std::vector<Vertex>       vertices_;
         std::vector<unsigned int> indices_;
@@ -143,11 +151,12 @@ namespace MyCoreEngine {
     struct ModelCPUData {
         struct TextureData {
             std::string key;    // Model texture-cache key (path + colorspace)
-            std::string file;   // resolved filename (logging)
+            std::string file;   // resolved filename or virtual embedded key ("model.glb#embedded:*0")
             int width = 0, height = 0;
             std::vector<unsigned char> pixels; // RGBA8, stb-decoded (flipped)
             bool srgb = false;
             bool decoded = false; // false: stbi failed — finalize caches id 0
+            bool embedded = false; // true: decoded from glTF/GLB embedded texture or data URI
         };
         struct MaterialData {
             std::string name;   // the file's own material name (AI_MATKEY_NAME); empty if none
@@ -252,6 +261,14 @@ namespace MyCoreEngine {
         const ClipSet&  GetClips() const { return clips_; }
         const ModelCPUData::PoseBounds& GetPoseBounds() const { return poseBounds_; }
 
+        // Thread-safe lookup for embedded glTF/GLB textures decoded into RGBA8
+        // (flipped vertically to match stbi_load convention). Used by multi-RHI
+        // renderers such as VulkanRayTracingRenderer to upload bindless maps.
+        static bool FindEmbeddedTextureRGBA(const std::string& virtualPath,
+                                            int& outWidth,
+                                            int& outHeight,
+                                            std::vector<unsigned char>& outRgba);
+
     private:
         std::vector<Mesh> meshes_;
         std::string       directory_;
@@ -271,8 +288,9 @@ namespace MyCoreEngine {
         static ModelCPUData decodeSyncWithCache_(const std::string& path, bool gamma);
         static std::string makeTexKey_(const std::string & file, const std::string & directory, bool isSRGB);
         // Decode helper: probe primary-then-fallback texture slot, stb-decode
-        // it into cpu.textures (deduped by key). Returns the index or -1.
-        static int decodeTextureSlot_(ModelCPUData& cpu, ::aiMaterial* mat,
+        // it into cpu.textures (deduped by key), supporting both external files
+        // and embedded glTF/GLB textures. Returns the index or -1.
+        static int decodeTextureSlot_(ModelCPUData& cpu, const ::aiScene* scene, ::aiMaterial* mat,
                                       aiTextureType primary, aiTextureType fallback,
                                       bool isSRGB, const std::string& directory,
                                       const std::unordered_set<std::string>* skipDecodeKeys);

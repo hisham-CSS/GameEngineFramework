@@ -551,6 +551,8 @@ set_tests_properties(test_wasm_scripting PROPERTIES TIMEOUT 60)
 engine_test(test_hardware_profile)
 engine_test(test_hub_launcher)
 target_link_libraries(test_hub_launcher PRIVATE LauncherModel)
+engine_test(test_animation_fsm)
+target_compile_definitions(test_animation_fsm PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the
 # model load + 4 scenarios room to breathe.

@@ -6,8 +6,12 @@
 
 #include <meshoptimizer.h>
 
+#include <assimp/GltfMaterial.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <mutex>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -492,13 +496,30 @@ namespace {
     #endif
         }
 
+        // Thread-safe store for embedded glTF/GLB textures decoded during Model::Decode
+        // so non-GL backends (Vulkan RT bindless) can upload them without touching disk.
+        struct EmbeddedImageEntry {
+            int width = 0;
+            int height = 0;
+            std::vector<unsigned char> rgba;
+        };
+        std::mutex gEmbeddedTexMutex;
+        std::unordered_map<std::string, EmbeddedImageEntry> gEmbeddedTexStore;
+
+        void storeEmbeddedTextureRGBA(const std::string& virtualPath, int w, int h,
+                                      const std::vector<unsigned char>& rgba) {
+            std::lock_guard<std::mutex> lk(gEmbeddedTexMutex);
+            gEmbeddedTexStore[virtualPath] = EmbeddedImageEntry{ w, h, rgba };
+        }
+
         // probe primary-then-fallback slot for the first texture path
         std::string texFileFromSlot(::aiMaterial* mat, aiTextureType primary, aiTextureType fallback) {
             if (!mat) return {};
             aiString str;
-            if (mat->GetTexture(primary, 0, &str) == AI_SUCCESS && str.length > 0)
+            if (primary != aiTextureType_NONE &&
+                mat->GetTexture(primary, 0, &str) == AI_SUCCESS && str.length > 0)
                 return normPath(std::string(str.C_Str()));
-            if (fallback != aiTextureType_UNKNOWN &&
+            if (fallback != aiTextureType_NONE &&
                 mat->GetTexture(fallback, 0, &str) == AI_SUCCESS && str.length > 0)
                 return normPath(std::string(str.C_Str()));
             return {};
@@ -837,7 +858,21 @@ namespace {
         }
     } // namespace
 
-    int Model::decodeTextureSlot_(ModelCPUData& cpu, ::aiMaterial* mat,
+    bool Model::FindEmbeddedTextureRGBA(const std::string& virtualPath,
+                                        int& outWidth,
+                                        int& outHeight,
+                                        std::vector<unsigned char>& outRgba) {
+        if (virtualPath.find("#embedded:") == std::string::npos) return false;
+        std::lock_guard<std::mutex> lk(gEmbeddedTexMutex);
+        auto it = gEmbeddedTexStore.find(virtualPath);
+        if (it == gEmbeddedTexStore.end() || it->second.rgba.empty()) return false;
+        outWidth  = it->second.width;
+        outHeight = it->second.height;
+        outRgba   = it->second.rgba;
+        return true;
+    }
+
+    int Model::decodeTextureSlot_(ModelCPUData& cpu, const ::aiScene* scene, ::aiMaterial* mat,
                                   aiTextureType primary, aiTextureType fallback,
                                   bool isSRGB, const std::string& directory,
                                   const std::unordered_set<std::string>* skipDecodeKeys)
@@ -845,7 +880,13 @@ namespace {
         const std::string file = texFileFromSlot(mat, primary, fallback);
         if (file.empty()) return -1; // slot absent on the material
 
-        const std::string key = makeTexKey_(file, directory, isSRGB);
+        const ::aiTexture* embeddedTex = scene ? scene->GetEmbeddedTexture(file.c_str()) : nullptr;
+        const std::string virtualName = embeddedTex
+            ? (cpu.sourcePath + "#embedded:" + file)
+            : file;
+        const std::string key = embeddedTex
+            ? (virtualName + (isSRGB ? "|srgb" : "|lin"))
+            : makeTexKey_(file, directory, isSRGB);
         for (size_t i = 0; i < cpu.textures.size(); ++i) {
             if (cpu.textures[i].key == key) return (int)i; // deduped within this model
         }
@@ -853,7 +894,8 @@ namespace {
         ModelCPUData::TextureData t;
         t.key = key;
         t.srgb = isSRGB;
-        t.file = resolveTexFilename(file, directory);
+        t.embedded = (embeddedTex != nullptr);
+        t.file = embeddedTex ? virtualName : resolveTexFilename(file, directory);
 
         // already uploaded (caller snapshotted the cache on the main
         // thread): record the slot, skip disk + decode entirely — finalize
@@ -861,6 +903,52 @@ namespace {
         // reloads as cheap as the pre-split loader's cache-first lookup.
         if (skipDecodeKeys && skipDecodeKeys->count(key)) {
             cpu.textures.push_back(std::move(t)); // decoded=false, no pixels
+            return (int)cpu.textures.size() - 1;
+        }
+
+        if (embeddedTex) {
+            if (embeddedTex->mHeight == 0 && embeddedTex->mWidth > 0 && embeddedTex->pcData) {
+                // Compressed embedded image (PNG/JPEG/WebP/etc. in .glb or data URI).
+                stbi_set_flip_vertically_on_load_thread(1);
+                int w = 0, h = 0, c = 0;
+                unsigned char* data = stbi_load_from_memory(
+                    reinterpret_cast<const unsigned char*>(embeddedTex->pcData),
+                    static_cast<int>(embeddedTex->mWidth), &w, &h, &c, 4);
+                if (data && w > 0 && h > 0) {
+                    t.width = w;
+                    t.height = h;
+                    t.pixels.assign(data, data + (size_t)w * (size_t)h * 4);
+                    stbi_image_free(data);
+                    t.decoded = true;
+                    storeEmbeddedTextureRGBA(t.file, t.width, t.height, t.pixels);
+                    MLOG("embedded texture decoded: %s (%dx%d)", t.file.c_str(), w, h);
+                } else {
+                    if (data) stbi_image_free(data);
+                    MLOG("stbi_load_from_memory failed: %s", t.file.c_str());
+                }
+            } else if (embeddedTex->mWidth > 0 && embeddedTex->mHeight > 0 && embeddedTex->pcData) {
+                // Raw uncompressed BGRA aiTexel buffer; flip vertically to match stbi convention.
+                const int w = static_cast<int>(embeddedTex->mWidth);
+                const int h = static_cast<int>(embeddedTex->mHeight);
+                t.width = w;
+                t.height = h;
+                t.pixels.resize((size_t)w * (size_t)h * 4);
+                for (int y = 0; y < h; ++y) {
+                    const int srcY = h - 1 - y;
+                    for (int x = 0; x < w; ++x) {
+                        const ::aiTexel& tx = embeddedTex->pcData[(size_t)srcY * w + x];
+                        const size_t dst = ((size_t)y * w + x) * 4;
+                        t.pixels[dst + 0] = tx.r;
+                        t.pixels[dst + 1] = tx.g;
+                        t.pixels[dst + 2] = tx.b;
+                        t.pixels[dst + 3] = tx.a;
+                    }
+                }
+                t.decoded = true;
+                storeEmbeddedTextureRGBA(t.file, t.width, t.height, t.pixels);
+                MLOG("embedded raw texture decoded: %s (%dx%d)", t.file.c_str(), w, h);
+            }
+            cpu.textures.push_back(std::move(t));
             return (int)cpu.textures.size() - 1;
         }
 
@@ -958,24 +1046,49 @@ namespace {
             if (AI_SUCCESS == aim->Get(AI_MATKEY_NAME, authoredName))
                 md.name = authoredName.C_Str();
 
+            aiColor4D baseCol4;
             aiColor3D col;
-            if (AI_SUCCESS == aim->Get(AI_MATKEY_COLOR_DIFFUSE, col)) {
+            if (AI_SUCCESS == aim->Get(AI_MATKEY_BASE_COLOR, baseCol4)) {
+                md.base.baseColor = { baseCol4.r, baseCol4.g, baseCol4.b };
+                md.base.opacity   = std::clamp(baseCol4.a, 0.f, 1.f);
+            } else if (AI_SUCCESS == aim->Get(AI_MATKEY_COLOR_DIFFUSE, col)) {
                 md.base.baseColor = { col.r, col.g, col.b };
             }
             if (AI_SUCCESS == aim->Get(AI_MATKEY_COLOR_EMISSIVE, col)) {
                 md.base.emissive = { col.r, col.g, col.b };
             }
-            float f;
+            float f = 0.0f;
             if (AI_SUCCESS == aim->Get(AI_MATKEY_METALLIC_FACTOR, f))  md.base.metallic = std::clamp(f, 0.f, 1.f);
             if (AI_SUCCESS == aim->Get(AI_MATKEY_ROUGHNESS_FACTOR, f)) md.base.roughness = std::clamp(f, 0.f, 1.f);
 
-            // linear formats for MR/AO/normal, sRGB for albedo/emissive
-            md.albedo    = decodeTextureSlot_(cpu, aim, aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE, /*srgb=*/true, cpu.directory, skipDecodeKeys);
-            md.normal    = decodeTextureSlot_(cpu, aim, aiTextureType_NORMALS, aiTextureType_HEIGHT,   /*srgb=*/false, cpu.directory, skipDecodeKeys);
-            md.metallic  = decodeTextureSlot_(cpu, aim, aiTextureType_METALNESS, aiTextureType_UNKNOWN,  /*srgb=*/false, cpu.directory, skipDecodeKeys);
-            md.roughness = decodeTextureSlot_(cpu, aim, aiTextureType_DIFFUSE_ROUGHNESS, aiTextureType_UNKNOWN, /*srgb=*/false, cpu.directory, skipDecodeKeys);
-            md.ao        = decodeTextureSlot_(cpu, aim, aiTextureType_AMBIENT_OCCLUSION, aiTextureType_AMBIENT, /*srgb=*/false, cpu.directory, skipDecodeKeys);
-            md.emissive  = decodeTextureSlot_(cpu, aim, aiTextureType_EMISSIVE, aiTextureType_EMISSIVE, /*srgb=*/true, cpu.directory, skipDecodeKeys);
+            int twoSided = 0;
+            if (AI_SUCCESS == aim->Get(AI_MATKEY_TWOSIDED, twoSided)) {
+                md.base.doubleSided = (twoSided != 0);
+            }
+            aiString alphaMode;
+            if (AI_SUCCESS == aim->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode)) {
+                const std::string modeStr(alphaMode.C_Str());
+                if (modeStr == "MASK")       md.base.alphaMode = AlphaMode::Mask;
+                else if (modeStr == "BLEND") md.base.alphaMode = AlphaMode::Blend;
+                else                         md.base.alphaMode = AlphaMode::Opaque;
+            }
+            if (AI_SUCCESS == aim->Get(AI_MATKEY_GLTF_ALPHACUTOFF, f)) {
+                md.base.alphaCutoff = std::clamp(f, 0.f, 1.f);
+            }
+
+            // linear formats for MR/AO/normal, sRGB for albedo/emissive.
+            // glTF 2.0 packs metallic (B) + roughness (G) on aiTextureType_UNKNOWN
+            // (AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE) and
+            // occlusion on aiTextureType_AMBIENT_OCCLUSION or aiTextureType_LIGHTMAP.
+            md.albedo    = decodeTextureSlot_(cpu, scene, aim, aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE, /*srgb=*/true, cpu.directory, skipDecodeKeys);
+            md.normal    = decodeTextureSlot_(cpu, scene, aim, aiTextureType_NORMALS, aiTextureType_HEIGHT,   /*srgb=*/false, cpu.directory, skipDecodeKeys);
+            md.metallic  = decodeTextureSlot_(cpu, scene, aim, aiTextureType_METALNESS, aiTextureType_UNKNOWN,  /*srgb=*/false, cpu.directory, skipDecodeKeys);
+            md.roughness = decodeTextureSlot_(cpu, scene, aim, aiTextureType_DIFFUSE_ROUGHNESS, aiTextureType_UNKNOWN, /*srgb=*/false, cpu.directory, skipDecodeKeys);
+            md.ao        = decodeTextureSlot_(cpu, scene, aim, aiTextureType_AMBIENT_OCCLUSION, aiTextureType_LIGHTMAP, /*srgb=*/false, cpu.directory, skipDecodeKeys);
+            if (md.ao < 0) {
+                md.ao    = decodeTextureSlot_(cpu, scene, aim, aiTextureType_AMBIENT, aiTextureType_NONE, /*srgb=*/false, cpu.directory, skipDecodeKeys);
+            }
+            md.emissive  = decodeTextureSlot_(cpu, scene, aim, aiTextureType_EMISSIVE, aiTextureType_NONE, /*srgb=*/true, cpu.directory, skipDecodeKeys);
         }
 
         buildSkeleton(scene, cpu);

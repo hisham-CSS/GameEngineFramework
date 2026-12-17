@@ -71,9 +71,15 @@ extern "C" {
         uint8_t     (*setLinearVelocity)(void* ud, CseEntityId e, CseVec3 vel);
         uint8_t     (*getLinearVelocity)(void* ud, CseEntityId e, CseVec3* outVel);
         uint8_t     (*raycast)(void* ud, CseVec3 origin, CseVec3 dir, float maxDistance, CseRayHit* outHit);
+
+        uint8_t     (*playAnimation)(void* ud, CseEntityId e, const char* stateOrClip, float crossfadeSeconds);
+        uint8_t     (*setAnimFloat)(void* ud, CseEntityId e, const char* param, float value);
+        uint8_t     (*getAnimFloat)(void* ud, CseEntityId e, const char* param, float* outValue);
+        uint8_t     (*setAnimBool)(void* ud, CseEntityId e, const char* param, uint8_t value);
+        uint8_t     (*setAnimTrigger)(void* ud, CseEntityId e, const char* param);
     } CseScriptHostVTable;
 
-    static const uint32_t CSE_SCRIPT_ABI_VERSION = 2u;
+    static const uint32_t CSE_SCRIPT_ABI_VERSION = 3u;
 
 } // extern "C"
 

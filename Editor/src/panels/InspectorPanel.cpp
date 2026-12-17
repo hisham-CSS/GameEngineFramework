@@ -286,7 +286,22 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                         }
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Rest")) reg.remove<SkinnedPose>(selected);
-                        ImGui::TextDisabled("Derived, never saved: the fight mode overwrites it every frame.");
+                        if (!reg.any_of<MyCoreEngine::AnimatorComponent>(selected)) {
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("+ Animator")) {
+                                undo.record(reg, selected, "Add animator", [&] {
+                                    MyCoreEngine::AnimatorComponent ac;
+                                    for (const auto& c : clips.clips) {
+                                        MyCoreEngine::AnimState st;
+                                        st.name = c.name;
+                                        st.clipName = c.name;
+                                        ac.states.push_back(std::move(st));
+                                    }
+                                    if (!ac.states.empty()) ac.defaultState = ac.states.front().name;
+                                    reg.emplace<MyCoreEngine::AnimatorComponent>(selected, std::move(ac));
+                                });
+                            }
+                        }
                     }
                 }
 
@@ -1181,6 +1196,169 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
             }
         }
 
+        // ---- Animator (State Machine + Crossfade + 1D Blend Trees) --------
+        if (auto* ac = reg.try_get<MyCoreEngine::AnimatorComponent>(selected)) {
+            bool keep = true;
+            if (ImGui::CollapsingHeader("Animator", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto* mc = reg.try_get<ModelComponent>(selected);
+                const MyCoreEngine::ClipSet* clips =
+                    (mc && mc->model && mc->model->IsSkinned()) ? &mc->model->GetClips() : nullptr;
+
+                ImGui::Checkbox("Enabled##anim", &ac->enabled);
+                ImGui::SameLine();
+                ImGui::Checkbox("Playing##anim", &ac->playing);
+                ImGui::SameLine();
+                ImGui::Checkbox("Edit Preview##anim", &ac->previewInEditMode);
+
+                ImGui::SliderFloat("Speed##anim", &ac->globalSpeed, 0.0f, 3.0f, "%.2fx");
+                static float inspectorCrossfade = 0.15f;
+                ImGui::SliderFloat("Crossfade##anim", &inspectorCrossfade, 0.0f, 1.0f, "%.2f s");
+
+                // Live playback bar + quick state/clip switcher
+                const std::string activeName = ac->currentState.empty()
+                    ? (ac->defaultState.empty() ? std::string("(none)") : ac->defaultState)
+                    : ac->currentState;
+                if (ImGui::BeginCombo("Active State##anim", activeName.c_str())) {
+                    for (const auto& st : ac->states) {
+                        const bool sel = (st.name == activeName);
+                        const std::string label = st.IsBlendTree()
+                            ? (st.name + " [BlendTree]")
+                            : st.name;
+                        if (ImGui::Selectable(label.c_str(), sel)) {
+                            ac->Play(st.name, inspectorCrossfade);
+                            ac->defaultState = st.name;
+                        }
+                        if (sel) ImGui::SetItemDefaultFocus();
+                    }
+                    if (clips && !clips->Empty()) {
+                        bool anyExtra = false;
+                        for (const auto& c : clips->clips) {
+                            if (!ac->FindState(c.name)) {
+                                if (!anyExtra) { ImGui::Separator(); anyExtra = true; }
+                                if (ImGui::Selectable(c.name.c_str(), false)) {
+                                    ac->Play(c.name, inspectorCrossfade);
+                                    ac->defaultState = c.name;
+                                }
+                            }
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+
+                if (clips && !clips->Empty()) {
+                    const float norm = ac->NormalizedTime(*clips);
+                    char overlay[128];
+                    if (ac->IsBlending()) {
+                        std::snprintf(overlay, sizeof(overlay), "Blend %s -> %s (%.0f%%)",
+                                      ac->prevState.c_str(), activeName.c_str(), ac->BlendAlpha() * 100.0f);
+                        ImGui::ProgressBar(ac->BlendAlpha(), ImVec2(-1.0f, 0.0f), overlay);
+                    } else {
+                        std::snprintf(overlay, sizeof(overlay), "%s (%.0f%%)", activeName.c_str(), norm * 100.0f);
+                        ImGui::ProgressBar(norm, ImVec2(-1.0f, 0.0f), overlay);
+                    }
+                } else {
+                    ImGui::TextDisabled("Attach a skinned glTF model with clips to animate.");
+                }
+
+                // Parameters (Float / Bool / Trigger)
+                if (ImGui::TreeNodeEx("Parameters##anim", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    for (auto& [k, v] : ac->floatParams) {
+                        ImGui::PushID(k.c_str());
+                        ImGui::SliderFloat(k.c_str(), &v, 0.0f, 2.0f, "%.2f");
+                        ImGui::PopID();
+                    }
+                    for (auto& [k, v] : ac->boolParams) {
+                        ImGui::PushID(k.c_str());
+                        ImGui::Checkbox(k.c_str(), &v);
+                        ImGui::PopID();
+                    }
+                    static char newParamName[64] = "Speed";
+                    ImGui::SetNextItemWidth(110.0f);
+                    ImGui::InputText("##newParam", newParamName, sizeof(newParamName));
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("+Float") && newParamName[0] != '\0') {
+                        ac->SetFloat(newParamName, 0.0f);
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("+Bool") && newParamName[0] != '\0') {
+                        ac->SetBool(newParamName, false);
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Trigger") && newParamName[0] != '\0') {
+                        ac->SetTrigger(newParamName);
+                    }
+                    ImGui::TreePop();
+                }
+
+                // States & 1D Blend Trees
+                if (ImGui::TreeNode("States & Blend Trees##anim")) {
+                    if (clips && !clips->Empty() && ImGui::SmallButton("Sync Clips")) {
+                        for (const auto& c : clips->clips) {
+                            if (!ac->FindState(c.name)) {
+                                MyCoreEngine::AnimState st;
+                                st.name = c.name;
+                                st.clipName = c.name;
+                                ac->states.push_back(std::move(st));
+                            }
+                        }
+                        if (ac->defaultState.empty() && !ac->states.empty()) {
+                            ac->defaultState = ac->states.front().name;
+                        }
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("+ 1D Blend Tree")) {
+                        MyCoreEngine::AnimState bt;
+                        bt.name = "Locomotion";
+                        bt.blendParam = "Speed";
+                        if (clips && clips->clips.size() >= 2) {
+                            bt.blendNodes.push_back({ 0.0f, clips->clips[0].name });
+                            bt.blendNodes.push_back({ 1.0f, clips->clips[1].name });
+                        } else if (clips && !clips->clips.empty()) {
+                            bt.blendNodes.push_back({ 0.0f, clips->clips[0].name });
+                        }
+                        ac->SetFloat("Speed", 0.0f);
+                        ac->states.push_back(std::move(bt));
+                    }
+                    for (std::size_t si = 0; si < ac->states.size(); ++si) {
+                        auto& st = ac->states[si];
+                        ImGui::PushID(static_cast<int>(si));
+                        const std::string hdr = st.name + (st.IsBlendTree() ? " [1D Blend]" : (" -> " + st.clipName));
+                        if (ImGui::TreeNode(hdr.c_str())) {
+                            ImGui::Checkbox("Loop", &st.loop);
+                            ImGui::SameLine();
+                            ImGui::SetNextItemWidth(90.0f);
+                            ImGui::DragFloat("Speed", &st.speed, 0.05f, 0.0f, 4.0f, "%.2fx");
+                            if (st.IsBlendTree()) {
+                                char pbuf[64]{};
+                                std::snprintf(pbuf, sizeof(pbuf), "%s", st.blendParam.c_str());
+                                if (ImGui::InputText("Blend Param", pbuf, sizeof(pbuf))) {
+                                    st.blendParam = pbuf;
+                                }
+                                for (std::size_t ni = 0; ni < st.blendNodes.size(); ++ni) {
+                                    ImGui::PushID(static_cast<int>(ni));
+                                    ImGui::SetNextItemWidth(65.0f);
+                                    ImGui::DragFloat("##thr", &st.blendNodes[ni].threshold, 0.05f);
+                                    ImGui::SameLine();
+                                    ImGui::TextUnformatted(st.blendNodes[ni].clipName.c_str());
+                                    ImGui::PopID();
+                                }
+                            }
+                            if (ImGui::SmallButton("Play Now")) {
+                                ac->Play(st.name, inspectorCrossfade);
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::TreePop();
+                }
+            }
+            if (!keep) {
+                undo.record(reg, selected, "Remove animator",
+                            [&] { reg.remove<MyCoreEngine::AnimatorComponent>(selected); });
+            }
+        }
+
         // ---- Rigid Body ---------------------------------------------------
         if (auto* rb = reg.try_get<RigidBody>(selected)) {
             bool keep = true;
@@ -1478,6 +1656,26 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 if (ImGui::MenuItem("Script")) {
                     undo.record(reg, selected, "Add script", [&] {
                         reg.emplace<MyCoreEngine::ScriptComponent>(selected);
+                        if (!reg.any_of<Transform>(selected)) reg.emplace<Transform>(selected);
+                    });
+                }
+            }
+            if (!reg.any_of<MyCoreEngine::AnimatorComponent>(selected)) {
+                ++missing;
+                if (ImGui::MenuItem("Animator")) {
+                    undo.record(reg, selected, "Add animator", [&] {
+                        MyCoreEngine::AnimatorComponent ac;
+                        if (auto* mc = reg.try_get<ModelComponent>(selected);
+                            mc && mc->model && mc->model->IsSkinned()) {
+                            for (const auto& c : mc->model->GetClips().clips) {
+                                MyCoreEngine::AnimState st;
+                                st.name = c.name;
+                                st.clipName = c.name;
+                                ac.states.push_back(std::move(st));
+                            }
+                            if (!ac.states.empty()) ac.defaultState = ac.states.front().name;
+                        }
+                        reg.emplace<MyCoreEngine::AnimatorComponent>(selected, std::move(ac));
                         if (!reg.any_of<Transform>(selected)) reg.emplace<Transform>(selected);
                     });
                 }

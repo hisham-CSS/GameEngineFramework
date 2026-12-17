@@ -330,6 +330,57 @@ namespace MyCoreEngine {
             if (h == entt::null || !reg->valid(h)) return false;
             return ComponentRegistry::Instance().SetFieldValue(*reg, h, comp, field, val);
         }
+
+        // ---- v3 Animation State Machine controls ----------------------------
+        bool playAnimation(ScriptEntity e, const char* stateOrClip, float crossfadeSeconds) override {
+            if (!reg || !stateOrClip || stateOrClip[0] == '\0') return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            auto& ac = reg->get_or_emplace<AnimatorComponent>(h);
+            return ac.Play(stateOrClip, std::max(0.0f, crossfadeSeconds));
+        }
+
+        bool setAnimFloat(ScriptEntity e, const char* param, float value) override {
+            if (!reg || !param || param[0] == '\0') return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            auto* ac = reg->try_get<AnimatorComponent>(h);
+            if (!ac) return false;
+            ac->SetFloat(param, value);
+            return true;
+        }
+
+        bool getAnimFloat(ScriptEntity e, const char* param, float& out) const override {
+            if (!reg || !param || param[0] == '\0') return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            const auto* ac = reg->try_get<AnimatorComponent>(h);
+            if (!ac) return false;
+            auto it = ac->floatParams.find(param);
+            if (it == ac->floatParams.end()) return false;
+            out = it->second;
+            return true;
+        }
+
+        bool setAnimBool(ScriptEntity e, const char* param, bool value) override {
+            if (!reg || !param || param[0] == '\0') return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            auto* ac = reg->try_get<AnimatorComponent>(h);
+            if (!ac) return false;
+            ac->SetBool(param, value);
+            return true;
+        }
+
+        bool setAnimTrigger(ScriptEntity e, const char* param) override {
+            if (!reg || !param || param[0] == '\0') return false;
+            const entt::entity h = fromScript(e);
+            if (h == entt::null || !reg->valid(h)) return false;
+            auto* ac = reg->try_get<AnimatorComponent>(h);
+            if (!ac) return false;
+            ac->SetTrigger(param);
+            return true;
+        }
     };
 
     // ---------------------------------------------------------------------

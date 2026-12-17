@@ -473,11 +473,19 @@ namespace MyCoreEngine {
                 return (it->second != UINT32_MAX) ? it->second : fallbackSlot;
             }
 
-            stbi_set_flip_vertically_on_load_thread(1);
             int w = 0, h = 0, c = 0;
-            unsigned char* src = stbi_load(path.c_str(), &w, &h, &c, 4);
+            std::vector<unsigned char> embeddedBuf;
+            unsigned char* stbiSrc = nullptr;
+            const unsigned char* src = nullptr;
+            if (Model::FindEmbeddedTextureRGBA(path, w, h, embeddedBuf)) {
+                src = embeddedBuf.data();
+            } else {
+                stbi_set_flip_vertically_on_load_thread(1);
+                stbiSrc = stbi_load(path.c_str(), &w, &h, &c, 4);
+                src = stbiSrc;
+            }
             if (!src || w <= 0 || h <= 0) {
-                if (src) stbi_image_free(src);
+                if (stbiSrc) stbi_image_free(stbiSrc);
                 bindlessSlotByPath[path] = UINT32_MAX;
                 return fallbackSlot;
             }
@@ -500,7 +508,7 @@ namespace MyCoreEngine {
             const std::string dbg = std::string("RT_Bindless_") + tag + "_" +
                                     std::filesystem::path(path).filename().string();
             const uint32_t slot = createAndRegisterBindlessTex(outW, outH, uploadPtr, dbg.c_str());
-            stbi_image_free(src);
+            if (stbiSrc) stbi_image_free(stbiSrc);
 
             if (slot == UINT32_MAX) {
                 bindlessSlotByPath[path] = UINT32_MAX;
@@ -527,21 +535,53 @@ namespace MyCoreEngine {
             }
 
             struct LoadedImg {
-                unsigned char* pixels = nullptr;
+                std::vector<unsigned char> owned;
+                unsigned char* stbiPtr = nullptr;
+                const unsigned char* pixels = nullptr;
                 int w = 0;
                 int h = 0;
-                ~LoadedImg() { if (pixels) stbi_image_free(pixels); }
+                LoadedImg() = default;
+                LoadedImg(LoadedImg&& o) noexcept
+                    : owned(std::move(o.owned)), stbiPtr(o.stbiPtr), pixels(o.pixels), w(o.w), h(o.h) {
+                    o.stbiPtr = nullptr;
+                    o.pixels = nullptr;
+                    if (!owned.empty()) pixels = owned.data();
+                }
+                LoadedImg& operator=(LoadedImg&& o) noexcept {
+                    if (this != &o) {
+                        if (stbiPtr) stbi_image_free(stbiPtr);
+                        owned = std::move(o.owned);
+                        stbiPtr = o.stbiPtr;
+                        pixels = o.pixels;
+                        w = o.w;
+                        h = o.h;
+                        o.stbiPtr = nullptr;
+                        o.pixels = nullptr;
+                        if (!owned.empty()) pixels = owned.data();
+                    }
+                    return *this;
+                }
+                LoadedImg(const LoadedImg&) = delete;
+                LoadedImg& operator=(const LoadedImg&) = delete;
+                ~LoadedImg() { if (stbiPtr) stbi_image_free(stbiPtr); }
             };
             auto loadImg = [](const std::string& p) -> LoadedImg {
                 LoadedImg out;
                 if (p.empty()) return out;
+                if (Model::FindEmbeddedTextureRGBA(p, out.w, out.h, out.owned)) {
+                    out.pixels = out.owned.data();
+                    return out;
+                }
                 stbi_set_flip_vertically_on_load_thread(1);
                 int c = 0;
-                out.pixels = stbi_load(p.c_str(), &out.w, &out.h, &c, 4);
-                if (!out.pixels || out.w <= 0 || out.h <= 0) {
-                    if (out.pixels) stbi_image_free(out.pixels);
+                out.stbiPtr = stbi_load(p.c_str(), &out.w, &out.h, &c, 4);
+                if (!out.stbiPtr || out.w <= 0 || out.h <= 0) {
+                    if (out.stbiPtr) stbi_image_free(out.stbiPtr);
+                    out.stbiPtr = nullptr;
                     out.pixels = nullptr;
                     out.w = out.h = 0;
+                } else {
+                    out.pixels = out.stbiPtr;
                 }
                 return out;
             };

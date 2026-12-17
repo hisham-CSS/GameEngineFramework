@@ -105,6 +105,14 @@ namespace MyCoreEngine {
                                      const char* /*field*/, bool& /*out*/) const { return false; }
         virtual bool setBoolProperty(ScriptEntity /*e*/, const char* /*comp*/,
                                      const char* /*field*/, bool /*val*/) { return false; }
+
+        // ---- v3 Animation State Machine controls ----------------------------
+        virtual bool playAnimation(ScriptEntity /*e*/, const char* /*stateOrClip*/,
+                                   float /*crossfadeSeconds*/) { return false; }
+        virtual bool setAnimFloat(ScriptEntity /*e*/, const char* /*param*/, float /*value*/) { return false; }
+        virtual bool getAnimFloat(ScriptEntity /*e*/, const char* /*param*/, float& /*out*/) const { return false; }
+        virtual bool setAnimBool(ScriptEntity /*e*/, const char* /*param*/, bool /*value*/) { return false; }
+        virtual bool setAnimTrigger(ScriptEntity /*e*/, const char* /*param*/) { return false; }
     };
 
 } // namespace MyCoreEngine

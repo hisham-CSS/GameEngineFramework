@@ -413,6 +413,10 @@ namespace MyCoreEngine
 			if (!awaitingTick) input_->clearPressLatches();
 
 			scene.UpdateTransforms();
+			// Step Animation State Machines (smooth TRS interpolation, crossfade, 1D blend trees)
+			// for both OpenGL and Vulkan RT. Honors gameDt (pause/timeScale) during Play Mode,
+			// and ticks previewInEditMode entities at deltaTime_ in Edit Mode.
+			AnimatorSystem::UpdateRegistry(scene.registry, gameplayEnabled_ ? gameDt : deltaTime_, gameplayEnabled_);
 
 			// After UpdateTransforms so the camera entities' world matrices
 			// are current — the view tracks gameplay with no frame lag. The
