@@ -478,3 +478,127 @@ TEST(AnimationFSM, RealSkinnedGltfAnimatorDrivesSkinnedPoseAndVulkanBlasRefit) {
     }
     vk->Shutdown();
 }
+
+TEST(AnimationFSM, LoadsAndSimulates3DPlatformerExampleScene) {
+    namespace fs = std::filesystem;
+    const std::string scenePath = "Exported/scene.json";
+    ASSERT_TRUE(fs::exists(scenePath)) << "Staged Exported/scene.json missing";
+
+    Scene scene;
+    AssetManager assets;
+    SceneLoadReport report;
+    ASSERT_TRUE(SceneSerializer(scene, assets).Load(scenePath, &report));
+    EXPECT_TRUE(report.complete())
+        << "Platformer scene had failed/rejected models (failed="
+        << report.failedModels.size() << ", rejected=" << report.rejectedModels.size() << ")";
+
+    entt::entity player = entt::null;
+    entt::entity enemy  = entt::null;
+    entt::entity star1  = entt::null;
+    for (auto e : scene.registry.view<Name>()) {
+        const auto& n = scene.registry.get<Name>(e).value;
+        if (n == "Player")        player = e;
+        if (n == "PatrolEnemy")   enemy  = e;
+        if (n == "StarCrystal_1") star1  = e;
+    }
+    ASSERT_TRUE(player != entt::null);
+    ASSERT_TRUE(enemy  != entt::null);
+    ASSERT_TRUE(star1  != entt::null);
+
+    // Verify both hero and enemy are skinned multi-clip glTF characters with AnimatorComponents
+    ASSERT_TRUE(scene.registry.all_of<ModelComponent>(player));
+    ASSERT_TRUE(scene.registry.all_of<AnimatorComponent>(player));
+    ASSERT_TRUE(scene.registry.all_of<ModelComponent>(enemy));
+    ASSERT_TRUE(scene.registry.all_of<AnimatorComponent>(enemy));
+    auto& playerModel = scene.registry.get<ModelComponent>(player).model;
+    auto& enemyModel  = scene.registry.get<ModelComponent>(enemy).model;
+    ASSERT_NE(playerModel, nullptr);
+    ASSERT_NE(enemyModel, nullptr);
+    EXPECT_TRUE(playerModel->IsSkinned());
+    EXPECT_TRUE(enemyModel->IsSkinned());
+    EXPECT_EQ(playerModel->GetSkeleton().joints.size(), 8u);
+    EXPECT_EQ(playerModel->GetClips().clips.size(), 4u);
+    EXPECT_EQ(enemyModel->GetSkeleton().joints.size(), 7u);
+    EXPECT_EQ(enemyModel->GetClips().clips.size(), 3u);
+
+    // Tick AnimatorSystem -> populates SkinnedPose for BOTH hero and enemy
+    AnimatorSystem::UpdateRegistry(scene.registry, 0.016f, /*isPlayMode=*/true);
+    ASSERT_TRUE(scene.registry.all_of<SkinnedPose>(player));
+    ASSERT_TRUE(scene.registry.all_of<SkinnedPose>(enemy));
+    EXPECT_TRUE(scene.registry.get<SkinnedPose>(player).valid);
+    EXPECT_TRUE(scene.registry.get<SkinnedPose>(enemy).valid);
+
+    // Boot Jolt physics + CoreCLR C# scripts and verify live enemy patrol + star spin!
+    RegisterBuiltinPhysicsBackends();
+    RegisterBuiltinScriptBackends();
+    const fs::path sampleDll =
+        fs::path(CSE_REPO_ROOT) / "Scripting" / "CatSplat.SampleScripts" / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+    if (fs::exists(sampleDll) && ScriptBackendRegistry::IsRegistered("CSharp")) {
+        PhysicsWorld physics;
+        physics.SetBackend("Jolt");
+        physics.Rebuild(scene.registry);
+
+        ScriptWorld scripts;
+        ASSERT_TRUE(scripts.SetBackend("CSharp"));
+        scripts.SetScene(&scene, &assets);
+        scripts.SetPhysics(&physics);
+        scripts.SetSourceResolver([&](const std::string& path, std::string& outSource) {
+            const std::string stem = fs::path(path).stem().string();
+            outSource = "assembly=" + sampleDll.string() + "\ntype=SampleGame." + stem + "\n";
+            return true;
+        });
+        scripts.Rebuild(scene.registry);
+        scripts.Start(scene.registry);
+
+        const glm::vec3 enemyStartPos = scene.registry.get<Transform>(enemy).position;
+        const glm::vec3 starStartRot  = scene.registry.get<Transform>(star1).rotation;
+
+        for (int f = 0; f < 15; ++f) {
+            constexpr float dt = 1.0f / 60.0f;
+            physics.Step(scene.registry, dt);
+            scripts.FixedUpdate(scene.registry, dt);
+            scripts.Update(scene.registry, dt);
+            scene.UpdateTransforms();
+            AnimatorSystem::UpdateRegistry(scene.registry, dt, /*isPlayMode=*/true);
+        }
+
+        const glm::vec3 enemyEndPos = scene.registry.get<Transform>(enemy).position;
+        const glm::vec3 starEndRot  = scene.registry.get<Transform>(star1).rotation;
+        EXPECT_GT(glm::length(enemyEndPos - enemyStartPos), 0.1f)
+            << "PatrolEnemy C# AI did not move during simulation";
+        EXPECT_NE(starEndRot.y, starStartRot.y)
+            << "StarCrystalSpin C# script did not spin the crystal";
+
+        scripts.Clear();
+        physics.Clear();
+    }
+
+    // Optional Vulkan 1.3 RT rendering of BOTH live skinned characters in the platformer courtyard
+    RegisterBuiltinRHIBackends();
+    if (ShaderCompiler::IsAvailable()) {
+        const auto backends = RegisteredRHIBackends();
+        if (std::find(backends.begin(), backends.end(), "Vulkan") != backends.end()) {
+            auto vk = CreateRHIBackend("Vulkan");
+            if (vk && vk->Initialize() && vk->Capabilities().supportsRayQuery) {
+                const fs::path shaderPath =
+                    fs::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_scene_v2.slang";
+                const fs::path denoisePath =
+                    fs::path(CSE_REPO_ROOT) / "Editor" / "src" / "Exported" / "Shaders" / "rt_temporal_denoise.slang";
+                VulkanRayTracingRenderer rt;
+                if (rt.Initialize(vk.get(), shaderPath.string(), denoisePath.string())) {
+                    RTCameraParams cam;
+                    cam.position = { 0.0f, 5.2f, 17.0f };
+                    cam.forward  = glm::normalize(glm::vec3(0.0f, -0.39f, -0.92f));
+                    cam.right    = { 1.0f, 0.0f, 0.0f };
+                    cam.up       = glm::cross(cam.right, cam.forward);
+                    cam.fovDeg   = 55.0f;
+                    std::vector<uint8_t> rgba;
+                    ASSERT_TRUE(rt.RenderScene(scene, cam, 160, 96, 0.1f, rgba)) << rt.LastError();
+                    EXPECT_EQ(rt.SkinnedEntityCount(), 2u); // BOTH Player + PatrolEnemy skinned BLAS!
+                    rt.Shutdown();
+                }
+            }
+            if (vk) vk->Shutdown();
+        }
+    }
+}

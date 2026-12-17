@@ -745,6 +745,7 @@ namespace hub {
         // Stage runtime engine assets from the chosen install's Exported/ so
         // the newly created project boots immediately with zero missing files.
         bool hasBackpackModel = false;
+        bool hasPlatformerDemo = false;
         if (inst && !inst->binDir.empty()) {
             const fs::path srcExported = fs::path(inst->binDir) / "Exported";
             if (fs::is_directory(srcExported, ec)) {
@@ -768,6 +769,19 @@ namespace hub {
                         copyFileIfPresent(srcExported / "Model" / f, exportedDir / "Model" / f);
                     }
                     hasBackpackModel = true;
+                }
+                if (tmpl == ProjectTemplate::Vulkan3DPBR &&
+                    fs::is_regular_file(srcExported / "Model" / "platformer_hero.gltf", ec) &&
+                    fs::is_regular_file(srcExported / "Model" / "platformer_enemy.gltf", ec) &&
+                    fs::is_regular_file(srcExported / "scene.json", ec)) {
+                    copyFileIfPresent(srcExported / "Model" / "platformer_hero.gltf",
+                                      exportedDir / "Model" / "platformer_hero.gltf");
+                    copyFileIfPresent(srcExported / "Model" / "platformer_enemy.gltf",
+                                      exportedDir / "Model" / "platformer_enemy.gltf");
+                    for (const char* s : {"PlatformerHeroController.cs", "PlatformerEnemyAI.cs", "StarCrystalSpin.cs"}) {
+                        copyFileIfPresent(srcExported / "Scripts" / s, exportedDir / "Scripts" / s);
+                    }
+                    hasPlatformerDemo = true;
                 }
             }
         }
@@ -795,7 +809,10 @@ namespace hub {
         }
 
         // Write Exported/scene.json for the chosen template
-        {
+        if (hasPlatformerDemo && inst && !inst->binDir.empty()) {
+            copyFileIfPresent(fs::path(inst->binDir) / "Exported" / "scene.json",
+                              exportedDir / "scene.json");
+        } else {
             const nlohmann::json sceneJson = buildTemplateSceneJson(tmpl, hasBackpackModel);
             std::ofstream out(exportedDir / "scene.json");
             if (!out.is_open()) {

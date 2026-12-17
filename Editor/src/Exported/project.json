@@ -1,0 +1,8 @@
+{
+  "startupScene": "Exported/scene.json",
+  "masterVolume": 1.0,
+  "startupSceneFromBuild": false,
+  "scriptBackend": "CSharp",
+  "renderBackend": "Vulkan",
+  "enableRayTracing": true
+}
