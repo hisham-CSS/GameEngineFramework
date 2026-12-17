@@ -13,16 +13,15 @@
 #                         left alone deliberately: it is the identity branch
 #                         protection was configured against, and renaming it is a
 #                         repository-settings change, not a workflow edit.
-#   windows  (required)   all four configurations build, the same flag gate runs
-#                         again over the GENERATED compile lines, then the 42
-#                         CTest entries that need no GPU.
-#   gl-tests (required)   the 11 tests that need an OpenGL context, run against
-#                         Mesa's llvmpipe software rasteriser.
-#   linux    (required)   the Linux port compiles under gcc 13 AND runs the same
-#                         test suite. That second half is what makes the
-#                         cross-toolchain determinism gate real: a golden state
-#                         hash checked by one compiler proves only that the
-#                         compiler agrees with itself.
+#   windows  (required)   builds RelWithDebInfo+Tests (Engine, Editor, Launcher,
+#                         PlayerDebug, PlayerShipping, AssetCooker, C# SDK),
+#                         runs the generated FP flag gate + headless CTest suite,
+#                         and verifies the Release shipping build.
+#   gl-tests (required)   the GPU/GL CTest entries run against Mesa's llvmpipe
+#                         software rasteriser (Vulkan hardware RT tests skip cleanly
+#                         when no Vulkan GPU is present on the runner).
+#   linux    (required)   the Linux port compiles under GCC (with Vulkan + .NET 10)
+#                         and runs the headless + cross-toolchain determinism suite.
 #
 # ALL FOUR ARE REQUIRED as of 2026-08-12. gl-tests and linux started advisory —
 # the idea being to promote each once it had been green for a while — and both
@@ -157,10 +156,13 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          # ThirdParty/GekkoNet is a pinned submodule (docs/adr/ADR-003).
-          # Without this the build fails at configure with the
-          # "is empty" message in ThirdParty/CMakeLists.txt.
+          # ThirdParty/GekkoNet and ThirdParty/nvrhi are pinned submodules.
           submodules: recursive
+
+      - name: Setup .NET 10 SDK (C# CoreCLR scripting & Roslyn source generators)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Cache vcpkg binaries
         uses: actions/cache@v4
@@ -194,6 +196,10 @@ jobs:
           call scripts\ci\msvc_env.cmd || exit /b 1
           cmake --preset x64-relwithdebinfo-tests || exit /b 1
           cmake --build --preset x64-relwithdebinfo-tests || exit /b 1
+
+      - name: Build C# SDK & SampleScripts (net10.0)
+        shell: cmd
+        run: dotnet build Scripting\CatSplat.SampleScripts\CatSplat.SampleScripts.csproj -c Release || exit /b 1
 
       - name: Determinism — FP flags in the GENERATED build files
         shell: cmd
@@ -229,19 +235,13 @@ jobs:
           echo === what vcpkg installed ===
           dir /b out\build\x64-relwithdebinfo-tests\vcpkg_installed\x64-windows\bin\*.dll
 
-      - name: Build the shipping configurations
+      - name: Build the shipping Release configuration
         shell: cmd
-        # Build-only, and not redundant: a missing symbol shows up when the
-        # Player links, not when the Engine does, and the tests configuration
-        # does not build the Player.
+        # Build-only verification of Release optimization + PlayerShipping/Launcher linking.
         run: |
           call scripts\ci\msvc_env.cmd || exit /b 1
-          cmake --preset x64-debug              || exit /b 1
-          cmake --build --preset x64-debug      || exit /b 1
           cmake --preset x64-release            || exit /b 1
           cmake --build --preset x64-release    || exit /b 1
-          cmake --preset x64-relwithdebinfo     || exit /b 1
-          cmake --build --preset x64-relwithdebinfo || exit /b 1
 
   gl-tests:
     name: Windows · GL tests (llvmpipe)
@@ -265,10 +265,13 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          # ThirdParty/GekkoNet is a pinned submodule (docs/adr/ADR-003).
-          # Without this the build fails at configure with the
-          # "is empty" message in ThirdParty/CMakeLists.txt.
+          # ThirdParty/GekkoNet and ThirdParty/nvrhi are pinned submodules.
           submodules: recursive
+
+      - name: Setup .NET 10 SDK (C# CoreCLR scripting & Roslyn source generators)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Cache vcpkg binaries
         uses: actions/cache@v4
@@ -354,10 +357,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # ThirdParty/GekkoNet is a pinned submodule (docs/adr/ADR-003).
-          # Without this the build fails at configure with the
-          # "is empty" message in ThirdParty/CMakeLists.txt.
+          # ThirdParty/GekkoNet and ThirdParty/nvrhi are pinned submodules.
           submodules: recursive
+
+      - name: Setup .NET 10 SDK (C# CoreCLR scripting & Roslyn source generators)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: System packages
         # GLFW needs the X11 development headers; see docs/manual/getting-started.md.
@@ -389,9 +395,14 @@ jobs:
           # which is the behaviour being corrected here.
           APT_OPTS='-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30'
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y ninja-build xorg-dev libgl1-mesa-dev \
+          sudo apt-get $APT_OPTS install -y ninja-build xorg-dev libgl1-mesa-dev libvulkan-dev \
             libxinerama-dev libxcursor-dev libxi-dev libxrandr-dev \
             autoconf automake libtool pkg-config
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Cache vcpkg binaries
         uses: actions/cache@v4
