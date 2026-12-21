@@ -1360,6 +1360,18 @@ The first step on any traced item is the failing test.
 - `[ ]` **EV2.12 Fog, tone mapper and saved exposure mean the same in both, or the editor
   says which renderer honours them.** *(S)*
 
+**Open: the fighter's file and the match**
+
+- `[ ]` **EV2.14 Authored invincibility and priority reach the kernel, or the loss ledger
+  says they do not.** *(S for the rows, M for the wire)* The kernel has the slots;
+  `MatchBuilder.cpp` copies neither and prints no row, so a character that authors
+  them plays differently from its file in silence. The Studio previews
+  invincibility as if it worked. M3.3d-2 is the same gap for the hurtbox override
+  and the airborne tick.
+- `[ ]` **EV2.15 A Studio save survives a reload and a build.** *(M)* The loader prefers
+  `engine.quantized_sources`, which a save does not update, and the save goes to
+  the staged copy, which the next staging can overwrite.
+
 **Open: claims in ADR-024 that no code backs yet**
 
 - `[ ]` **EV2.13 Decide each: build it or drop it.** DX12; WebGPU (the backend reports
