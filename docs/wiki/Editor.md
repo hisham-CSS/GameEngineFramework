@@ -13,6 +13,7 @@ This page explains how the editor is put together. For how to use each panel, re
 `EditorApplication` owns the scene tools, the worlds that Play drives, and every panel. A title adds its own panels and game modes through two registration functions, so the editor source never names a game.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     Main["EditorMain.cpp<br/>entry point"] --> App["EditorApplication"]
     App --> UI["EditorImGuiLayer<br/>ImGui on GL or Vulkan"]
@@ -47,16 +48,17 @@ flowchart TB
 The renderer is chosen before the window exists, because a GLFW window is created either with an OpenGL context or without one.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Main.h: store arguments"] --> B["Resolve the working directory<br/>--project, cwd, or exe folder"]
+    A["Main.h: store arguments"] --> B["Resolve the<br/>working directory<br/>--project, cwd,<br/>or exe folder"]
     B --> C{"--vulkan or --opengl given?"}
     C -->|"yes"| D["Use that"]
     C -->|"no"| E["Read renderBackend<br/>from project.json"]
-    D --> F{"Vulkan wanted, backend registered<br/>and Slang available?"}
+    D --> F{"Vulkan wanted,<br/>backend registered<br/>and Slang available?"}
     E --> F
     F -->|"yes"| G["Window without a GL context<br/>native Vulkan mode"]
     F -->|"no"| H["OpenGL window"]
-    G --> I["Run: device, UI, scene, worlds"]
+    G --> I["Run: device, UI,<br/>scene, worlds"]
     H --> I
 ```
 
@@ -74,6 +76,7 @@ If the active script backend is C#, the project has `.cs` files and no built ass
 `Application::RunLoop` ticks the game and calls one large UI lambda, `drawEditorUi` in `EditorApplication::Run`. The order inside that lambda is deliberate.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Drain a mode's exit request"] --> B["Apply a pending layout file"]
     B --> C["ImGui and ImGuizmo begin"]
@@ -82,9 +85,9 @@ flowchart TD
     E --> F["Information, then Game view"]
     F --> G["Settings"]
     G --> H["Poll jobs: validate, build,<br/>C# build, model loads"]
-    H --> I["Title panels and preview actors"]
+    H --> I["Title panels and<br/>preview actors"]
     I --> J["Assets, Build Settings,<br/>Hierarchy, Inspector"]
-    J --> K["Undo tick, Edit history,<br/>Console, Profiler, Material Editor"]
+    J --> K["Undo tick, Edit history,<br/>Console, Profiler,<br/>Material Editor"]
     K --> L["Shortcuts, then present"]
 ```
 
@@ -158,11 +161,12 @@ The full types are in [Editor extension API](API-Editor.md#panel-extension-seam)
 There is no pause state. Play is one flag, `playing_`. Pause is `Application::setPaused`, which freezes game time and can be set in either state.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Edit
     Edit --> Playing: startPlay_
     Playing --> Edit: stopPlay_, same scene<br/>restore the snapshot
-    Playing --> Swapped: the game loads another scene
+    Playing --> Swapped: the game loads<br/>another scene
     Swapped --> Edit: stopPlay_<br/>reload the original file
 ```
 
@@ -182,6 +186,7 @@ Input reaches the game only while Play is on **and** the Game image has keyboard
 `UndoHistory` stores the state of an entity before and after each change, not the operation. The same `EntitySnapshot` type serves the Play snapshot.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     W["Widget drag starts"] --> B["beginEdit: capture before"]
     B --> T["touchEdit each frame"]
@@ -218,9 +223,10 @@ Two renderers exist because shadow cascades are cached per camera. One renderer 
 Each view has a **Vulkan RT** checkbox. What happens when it is ticked depends on the window's own renderer.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["renderVulkanRtViewport_"] --> B{"native Vulkan window?"}
-    B -->|"yes"| C["Ray trace to a GPU image<br/>show it through an ImGui descriptor"]
+    B -->|"yes"| C["Ray trace to a GPU image<br/>show it through an<br/>ImGui descriptor"]
     B -->|"no, OpenGL window"| D{"Win32 shared memory<br/>interop available?"}
     D -->|"yes"| E["Vulkan writes an image<br/>that GL reads, no copy"]
     D -->|"no"| F["Read pixels back to the CPU<br/>and upload to a GL texture"]

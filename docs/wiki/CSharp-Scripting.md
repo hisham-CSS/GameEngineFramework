@@ -9,6 +9,7 @@ C# scripts are classes that derive from `EntityBehaviour`. The engine hosts the 
 A script travels from source file to running object through a build step and three pieces of runtime.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     CS["Exported/Scripts/*.cs"] --> DB["dotnet build"]
     GEN["Roslyn generator<br/>CatSplat.Generators"] --> DB
@@ -81,11 +82,12 @@ More examples: `Scripting/CatSplat.SampleScripts/SpinnerBehaviour.cs`, `Editor/s
 ## Lifecycle
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Constructed: world is built
-    Constructed --> Configured: saved field values applied
+    Constructed --> Configured: saved field<br/>values applied
     Configured --> Running: OnStart
-    Running --> Running: OnUpdate, OnFixedUpdate, OnCollision
+    Running --> Running: OnUpdate,<br/>OnFixedUpdate,<br/>OnCollision
     Running --> Disabled: an exception is caught
     Running --> [*]: OnDestroy
     Disabled --> [*]: OnDestroy
@@ -141,14 +143,15 @@ Setting `Position` on a Dynamic body has no lasting effect, because the simulati
 `Scripting/CatSplat.Generators/ScriptRegistryGenerator.cs` runs inside the C# compiler. It finds every public, non-abstract class that derives from `EntityBehaviour` and writes a registration method. This replaces reflection: field access is a compiled lambda, not a lookup at run time.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Public, non-abstract class"] --> B{"Derives from<br/>EntityBehaviour?"}
     B -->|"no"| X["ignored"]
     B -->|"yes"| C["Register factory under<br/>short name and full name"]
-    C --> D["For each SerializeField field"]
+    C --> D["For each<br/>SerializeField<br/>field"]
     D --> E{"Supported type?"}
     E -->|"no"| Y["skipped silently"]
-    E -->|"yes"| F["Emit typed get and set lambdas"]
+    E -->|"yes"| F["Emit typed get and<br/>set lambdas"]
     F --> G["ScriptRegistry.RegisterAll()<br/>runs as a module initializer"]
 ```
 
@@ -176,9 +179,10 @@ public static class ScriptRegistry
 Each project has its own `GameScripts.csproj`, created by `CSharpProject::EnsureProjectFile` the first time it is needed. An existing file is never overwritten, so you can add NuGet references to it.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     R["Project root"] --> Q{"Engine repo demo workspace?"}
-    Q -->|"no"| I["GameScripts.csproj in project root"]
+    Q -->|"no"| I["GameScripts.csproj<br/>in project root"]
     I --> IO["Exported/Scripts/bin/GameScripts.dll"]
     Q -->|"yes"| S["CatSplat.SampleScripts.csproj"]
     S --> SO["CatSplat.SampleScripts.dll"]

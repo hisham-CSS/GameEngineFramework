@@ -9,6 +9,7 @@ This page covers how the fight becomes something you can play and see. A game mo
 ## The whole picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Host["Player or editor Game view"] --> Reg["GameModeRegistry"]
     Reg --> Mode["UntitledFighterMode"]
@@ -18,7 +19,7 @@ flowchart LR
     Pose --> Comp["ComposeFrame"]
     Clips["FighterClips"] --> Comp
     Look["FightLook"] --> Comp
-    Comp --> Scene3D["FightScene: 3D entities and camera"]
+    Comp --> Scene3D["FightScene: 3D<br/>entities and camera"]
     State --> View["DrawFightWorld: boxes in 2D"]
     Mode --> Hud["DrawFightHud"]
 ```
@@ -76,12 +77,13 @@ sequenceDiagram
 Offline, a fixed step runs a tick unless the match is paused, stepping, slowed or finished. With a session live, those controls are ignored and the session decides. See [Session and netcode](Fighter-Session-and-Netcode.md).
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["FixedTick"] --> L{"In the versus lobby?"}
     L -->|yes| LS["Advance the lobby"]
     L -->|no| S{"Session live?"}
-    S -->|yes| D["SessionDriver::Frame runs what the session asks for"]
-    S -->|no| P{"Paused, slowed, or replay over?"}
+    S -->|yes| D["SessionDriver::Frame runs<br/>what the session asks for"]
+    S -->|no| P{"Paused, slowed, or<br/>replay over?"}
     P -->|"no tick due"| X["Do nothing"]
     P -->|"tick due"| R{"Mode"}
     R -->|Replay| RT["Tick from the recording"]
@@ -117,17 +119,18 @@ In training, the mode checks the character file, the model and the model's clip 
 The pose is a pure function of the state. `SelectPose` checks these in order, and the first match wins:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     K{"Knocked down?"} -->|yes| P1["knockdown"]
     K -->|no| H{"In hitstun?"}
     H -->|yes| P2["hitstun_stand or hitstun_air"]
     H -->|no| B{"In blockstun?"}
-    B -->|yes| P3["blockstun_stand or blockstun_crouch"]
+    B -->|yes| P3["blockstun_stand or<br/>blockstun_crouch"]
     B -->|no| M{"In a move?"}
-    M -->|yes| P4["The move's clip, at frame moveFrame"]
-    M -->|no| R{"Round over and standing still?"}
+    M -->|yes| P4["The move's clip, at<br/>frame moveFrame"]
+    M -->|no| R{"Round over and<br/>standing still?"}
     R -->|yes| P5["ko or win"]
-    R -->|no| J{"Airborne, crouching or walking?"}
+    R -->|no| J{"Airborne,<br/>crouching or<br/>walking?"}
     J -->|yes| P6["jump, crouch or walk"]
     J -->|no| P7["idle"]
 ```
@@ -177,11 +180,12 @@ The title's screen is made of 2D drawing and UI, and both belong to the OpenGL r
 | Editor Scene view, Vulkan ray tracing | The fighters appear, because they are ordinary entities. No boxes or HUD |
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Draw the Game view"] --> B{"Does a mode own the screen?"}
-    B -->|no| V["Vulkan ray tracing, if enabled"]
+    B -->|no| V["Vulkan ray<br/>tracing, if<br/>enabled"]
     B -->|yes| C{"Native Vulkan editor?"}
-    C -->|no| G["OpenGL renderer draws the fight and the HUD"]
+    C -->|no| G["OpenGL renderer draws<br/>the fight and the HUD"]
     C -->|yes| N["Nothing is drawn"]
 ```
 

@@ -7,9 +7,10 @@ The kernel is the fighting game with everything else removed. It is one function
 ## The whole kernel
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    I["InputPair: 16 bits per fighter"] --> S["Simulate()"]
-    D["MatchData: read-only move tables"] --> S
+    I["InputPair: 16 bits<br/>per fighter"] --> S["Simulate()"]
+    D["MatchData:<br/>read-only move<br/>tables"] --> S
     G0["GameState at tick N"] --> S
     S --> G1["GameState at tick N+1"]
     G1 --> C["Checksum()"]
@@ -90,18 +91,19 @@ The event ring (`ev`, `evCount`) is reserved space. No code writes it yet, so do
 Every stage runs for all fighters before the next stage starts. If fighter 0 ran its whole tick before fighter 1, slot order would decide who wins a trade.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Tick 0 only: load starting resources"] --> B["Remember where everyone stood"]
-    B --> C["ReadIntent: turn raw bits into presses and wishes"]
-    C --> D["StepPhysics: stun clocks, movement, gravity, walls"]
-    D --> E["StepAttack: advance the move, then cancel or start one"]
-    E --> F["LatchInputs: buffer unused presses"]
-    F --> G["Two fighters only: distance limit, push boxes apart"]
-    G --> H["resolveFacing: turn to the nearest opponent"]
-    H --> I["resolveGuard: is this fighter blocking"]
-    I --> J["ResolveHits: decide, compare priority, apply, interrupt"]
-    J --> K["stepRound: knockouts and the timer"]
-    K --> L["Advance the random number, then ++tick"]
+    A["Tick 0 only: load<br/>starting resources"] --> B["Remember where<br/>everyone stood"]
+    B --> C["ReadIntent: turn raw bits<br/>into presses and wishes"]
+    C --> D["StepPhysics: stun clocks,<br/>movement, gravity, walls"]
+    D --> E["StepAttack: advance the<br/>move, then cancel or start<br/>one"]
+    E --> F["LatchInputs: buffer<br/>unused presses"]
+    F --> G["Two fighters only: distance<br/>limit, push boxes apart"]
+    G --> H["resolveFacing: turn to<br/>the nearest opponent"]
+    H --> I["resolveGuard: is this<br/>fighter blocking"]
+    I --> J["ResolveHits: decide, compare<br/>priority, apply, interrupt"]
+    J --> K["stepRound: knockouts<br/>and the timer"]
+    K --> L["Advance the random<br/>number, then ++tick"]
 ```
 
 The order is a design decision, recorded in [ADR-012](../adr/ADR-012-the-tick-is-a-pipeline.md). Some consequences you will meet:
@@ -120,20 +122,21 @@ Hitstop freezes both fighters for a few ticks on contact. While `hitstop` is abo
 There is no `state` enum. What a fighter is doing follows from its counters. A fighter can act when `hitstun`, `blockstun` and `knockdown` are all zero (`Actionable` in `Games/UntitledFighter/Kernel/src/Combat.cpp`).
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Free
-    Free --> InMove : button pressed, stance and guards allow it
+    Free --> InMove : button pressed, stance<br/>and guards allow it
     InMove --> InMove : a cancel edge is open
-    InMove --> Free : startup + active + recovery elapsed
+    InMove --> Free : startup + active +<br/>recovery elapsed
     Free --> Blockstun : contact while guarding
     Blockstun --> Blockstun : guards the next hit
     Blockstun --> Free : clock runs out
     Free --> Hitstun : hit
     InMove --> Hitstun : hit, the move is lost
-    Blockstun --> Hitstun : hit at the unguarded height
+    Blockstun --> Hitstun : hit at the<br/>unguarded height
     Hitstun --> Hitstun : combo continues
     Hitstun --> Free : clock runs out
-    Hitstun --> Down : the move also knocks down
+    Hitstun --> Down : the move also<br/>knocks down
     Down --> Free : both clocks run out
 ```
 
@@ -144,9 +147,10 @@ stateDiagram-v2
 A move is a row in `FighterData::moves`. Slot 0 means "no move", which leaves 31 usable slots out of `kMaxMovesPerFighter`. `moveFrame` counts from 0:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    S["Startup: frames 0 to startup-1"] --> A["Active: hitbox exists"]
-    A --> R["Recovery: no hitbox, still committed"]
+    S["Startup: frames 0<br/>to startup-1"] --> A["Active: hitbox exists"]
+    A --> R["Recovery: no hitbox,<br/>still committed"]
     R --> E["Move ends, fighter is free"]
 ```
 
@@ -179,17 +183,18 @@ Hits resolve after attacks step, so the earliest hit cancel is one tick after co
 `ResolveHits` works in passes so that slot order never decides a result.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    P1["Decide: for each attacker, find one target"] --> Q1{"Active hitbox overlaps an opposing hurtbox?"}
+    P1["Decide: for each<br/>attacker, find one<br/>target"] --> Q1{"Active hitbox overlaps<br/>an opposing hurtbox?"}
     Q1 -->|no| N["No contact"]
-    Q1 -->|yes| Q2{"Already hit by this move, invulnerable, or out of juggle budget?"}
+    Q1 -->|yes| Q2{"Already hit by this<br/>move, invulnerable, or<br/>out of juggle budget?"}
     Q2 -->|yes| N
-    Q2 -->|no| T["Record the target, and whether it is blocked"]
-    T --> P2["Priority: if two fighters hit each other, higher priority wins, equal trades"]
+    Q2 -->|no| T["Record the target, and<br/>whether it is blocked"]
+    T --> P2["Priority: if two fighters<br/>hit each other, higher<br/>priority wins, equal trades"]
     P2 --> P3{"Blocked?"}
-    P3 -->|yes| B["Blockstun, chip that cannot kill, pushback"]
-    P3 -->|no| H["Hitstun, scaled damage, juggle, knockdown, pushback, launch"]
-    H --> P4["Interrupt: the target loses its move"]
+    P3 -->|yes| B["Blockstun, chip that<br/>cannot kill, pushback"]
+    P3 -->|no| H["Hitstun, scaled<br/>damage, juggle,<br/>knockdown, pushback,<br/>launch"]
+    H --> P4["Interrupt: the target<br/>loses its move"]
 ```
 
 Points that surprise people:
@@ -229,13 +234,14 @@ A round ends when a whole team is at zero health, or when `roundTimer` reaches z
 `Checksum` hashes all 728 bytes. Two peers compare it to find out whether they still agree. `tests/test_determinism_crossplat.cpp` plays a scripted match and compares the result with a value stored in the test. CI runs it with more than one compiler, so a rule that depends on the compiler shows up as a different hash. See [DETERMINISM.md](../DETERMINISM.md) for the rules and how each is enforced.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Script["Scripted inputs"] --> Sim["Simulate every tick"]
-    Sim --> Roll["Rolling hash of each checksum"]
+    Sim --> Roll["Rolling hash of<br/>each checksum"]
     Sim --> Check["Checkpoints along the way"]
-    Roll --> Cmp{"Equal to the recorded values?"}
+    Roll --> Cmp{"Equal to the<br/>recorded values?"}
     Check --> Cmp
-    Cmp -->|no| Where["The first bad checkpoint narrows down where"]
+    Cmp -->|no| Where["The first bad checkpoint<br/>narrows down where"]
 ```
 
 ## Limits and gotchas

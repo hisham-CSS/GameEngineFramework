@@ -9,21 +9,22 @@ Every host runs the same main loop. `Application` owns that loop and calls your 
 `Application::RunLoop` and `Application::RunLoopVulkan` are thin wrappers. Both call the private `runLoopImpl_`, so everything up to the camera step is shared code. Only drawing and presenting differ.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    T["1 Delta time, clamped to 0.1 s"] --> C["2 Ask the UI what it captures"]
-    C --> I["3 Poll input, then fly camera and Quit"]
-    I --> J["4 Pump job completions, 2 ms budget"]
+    T["1 Delta time,<br/>clamped to 0.1 s"] --> C["2 Ask the UI what<br/>it captures"]
+    C --> I["3 Poll input, then fly<br/>camera and Quit"]
+    I --> J["4 Pump job<br/>completions, 2 ms<br/>budget"]
     J --> S["5 Drain a pending scene swap"]
-    S --> G{"6 Gameplay enabled and no swap?"}
-    G -- yes --> F["Fixed steps, then variable update"]
+    S --> G{"6 Gameplay enabled<br/>and no swap?"}
+    G -- yes --> F["Fixed steps, then<br/>variable update"]
     G -- no --> L
     F --> L["7 Press-latch bookkeeping"]
     L --> X["8 Scene::UpdateTransforms"]
-    X --> A["9 AnimatorSystem::UpdateRegistry"]
-    A --> D["10 CameraDirector, if enabled"]
+    X --> A["9<br/>AnimatorSystem::UpdateRegistry"]
+    A --> D["10<br/>CameraDirector,<br/>if enabled"]
     D --> B{"Which loop?"}
-    B -- RunLoop --> GL["11 RenderFrame, UI draw, swap buffers"]
-    B -- RunLoopVulkan --> VK["11 Host callback renders and presents"]
+    B -- RunLoop --> GL["11 RenderFrame, UI<br/>draw, swap buffers"]
+    B -- RunLoopVulkan --> VK["11 Host callback<br/>renders and presents"]
     GL --> P["12 Poll window events"]
     VK --> P
     P --> T
@@ -131,13 +132,14 @@ Use the `Add` functions for anything that is not the game itself. The `Set` func
 `GateFrame` is a pure function. It is the only place that turns pause, time scale and focus into game time.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     R["Raw delta time"] --> Q{"Session live?"}
     Q -- yes --> A["gameDt = raw time<br/>input never suppressed"]
     Q -- no --> P{"Paused?"}
     P -- yes --> Z["gameDt = 0"]
-    P -- no --> M["gameDt = raw time x time scale"]
-    Z --> S["input suppressed unless gameplay input is enabled"]
+    P -- no --> M["gameDt = raw time<br/>x time scale"]
+    Z --> S["input suppressed unless<br/>gameplay input is enabled"]
     M --> S
 ```
 

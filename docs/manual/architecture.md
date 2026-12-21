@@ -178,27 +178,28 @@ The two gating knobs are independent axes. `gameplayInput` (also `true` by defau
 This is the exact per-frame order in `Engine/src/core/Application.cpp`. `RunLoop` and `RunLoopVulkan` share one implementation, `runLoopImpl_`, and differ only from the render step on. Anything that depends on ordering — camera lag, physics/gameplay interleaving, transform staleness — is decided here.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["updateDeltaTime_ (clamped to 0.1s)"] --> B["UI capture query"]
+    A["updateDeltaTime_<br/>(clamped to 0.1s)"] --> B["UI capture query"]
     B --> C["input_->update()"]
-    C --> D["default camera / Quit (if not captured)"]
-    D --> E["handleMouseLook_ (if not captured and internal input on)"]
+    C --> D["default camera / Quit<br/>(if not captured)"]
+    D --> E["handleMouseLook_ (if not<br/>captured and internal input<br/>on)"]
     E --> F["jobs_.pumpCompletions(2.0f)"]
     F --> F2["sceneLoader_->DrainPendingSwap()"]
-    F2 --> G{"gameplayEnabled_ and not swapped?"}
-    G -- yes --> H["fixedStep_.advance: fixedUpdate_ then subscribers"]
-    H --> I["update_(gameDt) + updateSubscribers_"]
+    F2 --> G{"gameplayEnabled_<br/>and not swapped?"}
+    G -- yes --> H["fixedStep_.advance:<br/>fixedUpdate_ then<br/>subscribers"]
+    H --> I["update_(gameDt) +<br/>updateSubscribers_"]
     G -- no --> P
-    I --> P["press-latch test (ALWAYS runs): clearPressLatches unless a tick is owed"]
+    I --> P["press-latch test (ALWAYS<br/>runs): clearPressLatches<br/>unless a tick is owed"]
     P --> J["scene.UpdateTransforms()"]
     J --> J2["AnimatorSystem::UpdateRegistry"]
-    J2 --> K["director_.Update (if renderFromSceneCamera_)"]
+    J2 --> K["director_.Update (if<br/>renderFromSceneCamera_)"]
     K --> V{"RunLoopVulkan?"}
-    V -- yes --> VR["host callback renders and presents"]
+    V -- yes --> VR["host callback<br/>renders and presents"]
     VR --> O
-    V -- no --> L["renderer_.RenderFrame  -- timed as sceneRenderMs_"]
-    L --> M["uiDraw_(deltaTime_)  -- timed as uiMs_"]
-    M --> N["window_.swapBuffers()  -- timed as swapMs_"]
+    V -- no --> L["renderer_.RenderFrame --<br/>timed as sceneRenderMs_"]
+    L --> M["uiDraw_(deltaTime_) --<br/>timed as uiMs_"]
+    M --> N["window_.swapBuffers() --<br/>timed as swapMs_"]
     N --> O["window_.pollEvents()"]
     O --> A
 ```

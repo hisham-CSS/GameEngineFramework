@@ -7,22 +7,23 @@ A character is one JSON file. The code on this page loads it, checks it, asks a 
 ## The whole picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    J["Character JSON"] --> L["LoadCharacterFile: parse and validate"]
+    J["Character JSON"] --> L["LoadCharacterFile:<br/>parse and validate"]
     V["Variant patch"] --> LV["LoadCharacterVariant"]
     J --> LV
     L --> C["CharacterData"]
     LV --> C
     C --> A["AnalyseCharacter"]
-    A --> P["Model of the character for comboprover"]
-    P --> R["ProverResult: a verdict per opening"]
-    A --> PL["Projection losses: file versus model"]
+    A --> P["Model of the character<br/>for comboprover"]
+    P --> R["ProverResult: a<br/>verdict per opening"]
+    A --> PL["Projection losses:<br/>file versus model"]
     C --> B["BuildMatchData"]
     B --> M["MatchData and MoveIndexMap"]
-    B --> BL["Build losses: file versus kernel"]
-    M --> S["RunComboSearch: play it and see"]
+    B --> BL["Build losses: file<br/>versus kernel"]
+    M --> S["RunComboSearch:<br/>play it and see"]
     S --> SV["ComboVerdict and a witness"]
-    R -.->|"compared in tests and the catalogue"| SV
+    R -.->|"compared in tests<br/>and the catalogue"| SV
 ```
 
 There are two answers to "can this combo loop?". The prover reasons about the file. The search plays the game. Having both is the point, because each can be checked against the other.
@@ -57,12 +58,13 @@ Distances are written as fractions of 100 px and stored as sub-units. Damage is 
 ### Loading and validation
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    A["Path inside the content root?"] --> B["File size within the limit?"]
+    A["Path inside the<br/>content root?"] --> B["File size within the limit?"]
     B --> C["Valid JSON, right types?"]
     C --> D["Load assertions"]
-    D --> E["Build the id and cancel indices"]
-    A -->|no| X["LoadReport: error, and the rule id"]
+    D --> E["Build the id and<br/>cancel indices"]
+    A -->|no| X["LoadReport: error,<br/>and the rule id"]
     B -->|no| X
     C -->|no| X
     D -->|broken| X
@@ -92,13 +94,14 @@ A variant is a small patch over a base character. The showcase uses them to chan
 `AnalyseCharacter` hands a model of the character to the comboprover library. The model is the corner: neither fighter moves apart, which is the best case for a combo. So `ProverStage` has one value.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    G["Moves become nodes, cancels become edges"] --> D["Drop dead edges: the next move is too slow for the stun left"]
+    G["Moves become nodes,<br/>cancels become edges"] --> D["Drop dead edges: the<br/>next move is too slow<br/>for the stun left"]
     D --> Q{"Does any cycle survive?"}
-    Q -->|no| T["Terminating, with the longest combo"]
-    Q -->|yes| R{"Does every cycle spend something finite?"}
+    Q -->|no| T["Terminating, with<br/>the longest combo"]
+    Q -->|yes| R{"Does every cycle spend<br/>something finite?"}
     R -->|yes| T
-    R -->|no| I["Infinite, with the opening moves and the loop"]
+    R -->|no| I["Infinite, with the<br/>opening moves and the<br/>loop"]
     Q -->|"search limit reached"| U["Unknown"]
 ```
 
@@ -133,10 +136,11 @@ The model is simpler than the file. Each difference is a `ProjectionLoss` with a
 `BuildMatchData` fills the fixed-size tables. Kernel slot = file index + 1, because slot 0 means "no move". It refuses a character with more than 31 moves or 256 cancels.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Mv["Move in the file"] --> Slot["Slot = index + 1"]
-    Mv --> Hit["Hitbox from the body edge out to reach"]
-    Mv --> Btn["Button from BuildOptions::bindings"]
+    Mv --> Hit["Hitbox from the body<br/>edge out to reach"]
+    Mv --> Btn["Button from<br/>BuildOptions::bindings"]
     Ca["Cancel in the file"] --> Win["Frame window"]
     Win --> Edge["CancelEdge"]
     Slot --> FD["FighterData"]
@@ -189,18 +193,19 @@ In `fighter_a.json`, three crouching moves carry a hurtbox override and one move
 `RunComboSearch` starts from a given state and tries to extend combos on the real kernel. It performs each move the way a player would, pressing and releasing buttons, plus short walks and waits. A combo lives as long as the defender never gets to act.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     S["Start state"] --> A["Try each move, walk or wait"]
     A --> P["Play it on the kernel"]
     P --> F{"Did the defender get to act?"}
     F -->|yes| E["The string ends here"]
-    F -->|no| K{"Same state as earlier on this path?"}
-    K -->|yes| I["Infinite: the moves in between are the loop"]
+    F -->|no| K{"Same state as<br/>earlier on this<br/>path?"}
+    K -->|yes| I["Infinite: the moves in<br/>between are the loop"]
     K -->|no| A
     E --> D{"Anything left to try?"}
     D -->|yes| A
     D -->|no| T["Terminating"]
-    A -->|"tick or node budget spent"| U["Unresolved"]
+    A -->|"tick or node<br/>budget spent"| U["Unresolved"]
 ```
 
 "Same state" ignores the tick, the random number, health and round fields. Everything else must match, so repeating the inputs must repeat the result. Running out of budget is reported as `Unresolved`, never as a verdict.
@@ -263,12 +268,13 @@ if (!BuildMatchData(fighter, options, fighter, options, match))
 To carry a new fact from file to kernel:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     A["Field in schema.v2.json"] --> B["Parse in CharacterData.cpp"]
-    B --> C["Field in MoveDef, zero means off"]
+    B --> C["Field in MoveDef,<br/>zero means off"]
     C --> D["Copy in BuildFighterData"]
     D --> E["Row in the loss ledger"]
-    E --> F["Property test and a showcase variant"]
+    E --> F["Property test and a<br/>showcase variant"]
 ```
 
 | Change | Tests |

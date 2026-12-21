@@ -11,6 +11,7 @@ The default scene, `Editor/src/Exported/scene.json`, has two animated characters
 ## The whole system
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     file[".gltf / .glb"] --> decode["Model::Decode()<br/>worker thread"]
     decode --> skel["Skeleton"]
@@ -104,8 +105,9 @@ classDiagram
 Decode does not resample. Each joint channel must be either constant (one key) or keyed on every frame at exactly 60 Hz, starting at 0.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    ch["A joint's translation, rotation<br/>or scale channel"] --> one{"One key?"}
+    ch["A joint's<br/>translation,<br/>rotation<br/>or scale channel"] --> one{"One key?"}
     one -- yes --> constant["Constant for the whole clip"]
     one -- no --> count{"Key count equals<br/>the clip's frame count N?"}
     count -- no --> refuse["Import refused"]
@@ -164,17 +166,18 @@ Scripts run first, so a parameter set in `OnUpdate` affects the same frame's pos
 ### Inside `UpdateEntity`
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     start(["UpdateEntity"]) --> init{"Initialised?"}
-    init -- no --> pick["Enter defaultState,<br/>else the first state,<br/>else a new state for the first clip"]
+    init -- no --> pick["Enter defaultState,<br/>else the first state,<br/>else a new state for<br/>the first clip"]
     init -- yes --> adv
-    pick --> adv["Advance stateTime by<br/>dt * globalSpeed * state.speed"]
-    adv --> fade["If crossfading: advance the old state<br/>and blendElapsed, finish at blendDuration"]
-    fade --> scan["Scan transitions in list order"]
+    pick --> adv["Advance stateTime by<br/>dt * globalSpeed *<br/>state.speed"]
+    adv --> fade["If crossfading:<br/>advance the old state<br/>and blendElapsed,<br/>finish at blendDuration"]
+    fade --> scan["Scan transitions<br/>in list order"]
     scan --> hit{"First match?"}
     hit -- yes --> fire["Consume its triggers<br/>Play(toState, crossfade)"]
     hit -- no --> eval
-    fire --> eval["Evaluate the current state's pose"]
+    fire --> eval["Evaluate the<br/>current state's<br/>pose"]
     eval --> isblend{"Crossfading?"}
     isblend -- yes --> mix["Evaluate the old state too<br/>blend by elapsed / duration"]
     isblend -- no --> pal
@@ -202,12 +205,13 @@ A **state** plays one clip, or a blend tree when it has `blendNodes`. A **transi
 This is the hero's machine exactly as `scene.json` authors it. The `"*"` transition is drawn from each state.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Locomotion
-    Locomotion --> Jump : Grounded is false (0.10 s)
-    Jump --> Locomotion : Grounded is true (0.12 s)
-    Locomotion --> Celebrate : trigger Celebrate (0.12 s)
-    Jump --> Celebrate : trigger Celebrate (0.12 s)
+    Locomotion --> Jump : Grounded is<br/>false (0.10 s)
+    Jump --> Locomotion : Grounded is<br/>true (0.12 s)
+    Locomotion --> Celebrate : trigger<br/>Celebrate (0.12<br/>s)
+    Jump --> Celebrate : trigger<br/>Celebrate (0.12<br/>s)
     Celebrate --> Locomotion : exit time 0.95 (0.15 s)
     note right of Locomotion
         1D blend tree on Speed
@@ -218,12 +222,13 @@ stateDiagram-v2
 And the enemy's, which shows two exit-time transitions split by a bool:
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Patrol
     Patrol --> Alert : trigger Alert (0.08 s)
     Chase --> Alert : trigger Alert (0.08 s)
-    Alert --> Chase : exit time 0.85 and Chasing (0.10 s)
-    Alert --> Patrol : exit time 0.85 and not Chasing (0.12 s)
+    Alert --> Chase : exit time 0.85 and<br/>Chasing (0.10 s)
+    Alert --> Patrol : exit time 0.85 and not<br/>Chasing (0.12 s)
     Patrol --> Chase : Chasing (0.12 s)
     Chase --> Patrol : not Chasing (0.18 s)
 ```
@@ -233,6 +238,7 @@ stateDiagram-v2
 All blending happens on decomposed joints (`LocalJointPose`: translation, rotation, scale), never on matrices. Translation and scale interpolate linearly, rotation by shortest-arc slerp. There are three levels, and each feeds the next:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     f0["clip frame k"] --> sub["Sub-frame<br/>SampleClipSmooth"]
     f1["clip frame k+1"] --> sub
@@ -254,15 +260,16 @@ flowchart LR
 The two renderers use the same palette very differently.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    pose["SkinnedPose.palette"] --> glq["Scene builds a DrawItem per mesh"]
-    glq --> ubo["SkinPaletteUBO::Upload<br/>std140 block uBones, 128 mat4"]
-    ubo --> vs["vertex.glsl with SKINNED defined<br/>GPU skins position, normal, tangent"]
-    vs --> passes["Colour, transparent and shadow passes"]
+    pose["SkinnedPose.palette"] --> glq["Scene builds a<br/>DrawItem per mesh"]
+    glq --> ubo["SkinPaletteUBO::Upload<br/>std140 block<br/>uBones, 128 mat4"]
+    ubo --> vs["vertex.glsl with<br/>SKINNED defined<br/>GPU skins position,<br/>normal, tangent"]
+    vs --> passes["Colour, transparent<br/>and shadow passes"]
 
     pose --> hash{"Palette changed since<br/>last frame?"}
     hash -- no --> reuse["Reuse the entity's BLAS"]
-    hash -- yes --> cpu["CPU skins every triangle corner"]
+    hash -- yes --> cpu["CPU skins every<br/>triangle corner"]
     cpu --> blas["Upload vertices<br/>rebuild the bottom-level AS"]
     blas --> tlas["Instance in the top-level AS"]
     reuse --> tlas

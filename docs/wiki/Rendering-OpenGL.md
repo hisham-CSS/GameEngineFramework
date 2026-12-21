@@ -11,6 +11,7 @@ This page explains how the parts fit together. For each setting, its default and
 ## The whole frame
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     Scene["Scene<br/>entities, lights, settings"] --> CSM["1 ShadowCSM"]
     CSM -->|"CSMSnapshot"| Fwd["2 ForwardOpaque"]
@@ -94,6 +95,7 @@ Passes never call each other. They share a `PassContext`. For example, `ShadowCS
 The sun's shadow uses up to four depth maps. Each covers a slice of the view depth, so texels are small near the camera and large far away.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Range["near plane to<br/>max shadow distance"] --> Split["ComputeCSMSplits<br/>lambda 0.7"]
     Split --> Fit["Bounding sphere<br/>of each slice"]
@@ -109,6 +111,7 @@ The sphere fit keeps a cascade the same size while the camera turns. Snapping th
 Cascades are cached. Each frame, a cascade is redrawn only if one of these is true:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     Start["Cascade i"] --> G{"Sun, lens or a<br/>CSM setting changed?"}
     G -->|"yes"| Draw["Redraw"]
@@ -148,8 +151,9 @@ Every sampler has a fixed texture unit, assigned on every frame:
 `Scene::RenderScene` turns entities into batched draws. An entity needs `ModelComponent`, `Transform` and `AABB`, or it is never drawn.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    E["Entities with ModelComponent,<br/>Transform and AABB"] --> F{"In camera<br/>frustum?"}
+    E["Entities with<br/>ModelComponent,<br/>Transform and AABB"] --> F{"In camera<br/>frustum?"}
     F -->|"no"| X["culled"]
     F -->|"yes"| Sz{"Tall enough<br/>in pixels?"}
     Sz -->|"no, if enabled"| X2["culledSmall"]
@@ -177,6 +181,7 @@ flowchart TD
 A skinned program is the same GLSL file compiled with `#define SKINNED 1`. The joint matrices go in a uniform block with room for 128 joints.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Anim["AnimatorSystem or title code"] --> Pose["SkinnedPose<br/>palette + valid flag"]
     Pose --> Check{"palette size equals<br/>joint count?"}
@@ -192,15 +197,16 @@ Posed items are never instanced and skip the depth prepass. If a skinned variant
 `IBLBaker` renders one environment into four textures: the sky cube, a 32-pixel irradiance cube for diffuse light, a 128-pixel prefiltered cube with 5 roughness mips for reflections, and a 512-pixel BRDF table.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Check: every RenderFrame
     Check --> Apply: bake inputs unchanged
     Check --> BakeFile: HDRi source changed
-    Check --> BakeSky: procedural source changed or sun moved over 1.5 degrees
+    Check --> BakeSky: procedural source<br/>changed or sun moved<br/>over 1.5 degrees
     BakeFile --> Apply: loaded
-    BakeFile --> BakeSky: load failed, reason printed
+    BakeFile --> BakeSky: load failed,<br/>reason printed
     BakeSky --> Apply
-    Apply --> [*]: sky brightness and draw flag
+    Apply --> [*]: sky brightness<br/>and draw flag
 ```
 
 A failed bake is also remembered, so a bad path is not read again every frame. The reason is printed to standard output with an `[ibl]` prefix. An HDRi path that leaves the project directory is rejected.

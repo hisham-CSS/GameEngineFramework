@@ -11,6 +11,7 @@ For step-by-step use of physics, read the [physics manual page](../manual/physic
 Neither World owns entities. They read components from the scene's registry and keep their own map from entity to backend object.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     APP["Application run loop"]
     REG["Scene registry"]
@@ -92,6 +93,7 @@ Who owns an entity's `Transform` depends on the body type:
 `Build` walks every entity with a `RigidBody`, looks for a collider, scales the shape by the entity's scale and creates a body. Entities without a collider are listed in `SkippedEntities()` instead of getting a guessed shape.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Empty
     Empty --> Ready: SetBackend
@@ -163,8 +165,9 @@ sequenceDiagram
 The listener is chosen in this order:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    A{"Entity with<br/>AudioListenerComponent?"} -->|"yes"| B["That entity's position and facing"]
+    A{"Entity with<br/>AudioListenerComponent?"} -->|"yes"| B["That entity's<br/>position and facing"]
     A -->|"no"| C{"listenerCamera given<br/>to InstallAudio?"}
     C -->|"yes"| D["That camera"]
     C -->|"no"| E["app.camera()"]

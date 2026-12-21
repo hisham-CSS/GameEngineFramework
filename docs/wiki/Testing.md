@@ -25,6 +25,7 @@ ctest --preset x64-relwithdebinfo-tests --output-on-failure -j 4
 The way a test links is part of what it proves. `test_kernel` links only the kernel, so if it ever needs the engine to build, the kernel's independence is gone.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     subgraph NoEngine["Never link Engine"]
         K["test_kernel"] --> CseKernel
@@ -72,12 +73,13 @@ There is no automated test for the editor's panels or for `Player/src/PlayerMain
 5. Prove it can fail. Put the old behaviour back, watch the test go red with the message you wrote, then restore the fix.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Red: write the test
     Red --> Green: write the change
     Green --> RedAgain: revert the change
-    RedAgain --> Restored: it failed with your message
-    RedAgain --> Red: it passed, so the test proves nothing
+    RedAgain --> Restored: it failed with<br/>your message
+    RedAgain --> Red: it passed, so the<br/>test proves nothing
     Restored --> [*]: commit
 ```
 

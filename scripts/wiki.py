@@ -120,6 +120,39 @@ def first_cell(row: str) -> str:
     return re.split(r"(?<!\\)\|", row.strip()[1:], maxsplit=1)[0]
 
 
+# GitHub's Mermaid cuts a label off at its wrapping limit (120 px) whenever the
+# browser is zoomed or the display is scaled: it wraps only if the measured width
+# EQUALS the limit, and scaling makes that 120.00001. So the limit is raised out of
+# reach and long labels carry their own <br/>. Arrow labels have a fixed 200 px limit
+# that no setting moves, which is why theirs is the shorter length.
+DIAGRAM = re.compile(r"^```mermaid\r?\n(.*?)^```", re.S | re.M)
+WRAP_KEY = {"flowchart": "flowchart", "stateDiagram-v2": "state"}
+ARROW = re.compile(r"""\|"?([^|"]+)"?\||(?:--|==|-\.)\s+"?([^"|>\-=][^"|>]*?)"?\s+(?:-->|---|==>|\.->)"""
+                   r"""|-->\s*[\w\[\]*]+\s*:\s*(.+)$""")
+ARROW_MAX, NODE_MAX = 26, 40
+
+
+def diagram_findings(where: str, body: str) -> list[str]:
+    out = []
+    for m in DIAGRAM.finditer(body):
+        lines = m.group(1).splitlines()
+        at = body.count("\n", 0, m.start()) + 2
+        kind = next((w.split()[0] for w in lines if w.strip() and not w.startswith("%%")), "")
+        if kind not in WRAP_KEY:
+            continue
+        want = '%%{init: {"' + WRAP_KEY[kind] + '": {"wrappingWidth": 1000}}}%%'
+        if lines[0].strip() != want:
+            out.append(f"{where}:{at}: diagram: labels will be cut off; start it with {want}")
+        for i, line in enumerate(lines):
+            arrows = [next(g for g in a.groups() if g) for a in ARROW.finditer(line)]
+            nodes = [] if line.startswith("%%") else re.findall(r'"([^"]+)"', line)
+            for label, limit in [(a, ARROW_MAX) for a in arrows] + [(q, NODE_MAX) for q in nodes]:
+                for part in re.split(r"<br\s*/?>", label):
+                    if len(part) > limit:
+                        out.append(f"{where}:{at + i}: diagram: '{part}' is over {limit} characters; add <br/>")
+    return out
+
+
 def check(repo: Path) -> list[str]:
     root = repo / WIKI
     pages = {p.stem: p for p in sorted(root.glob("*.md"))}
@@ -159,6 +192,10 @@ def check(repo: Path) -> list[str]:
                 have = set().union(*(words(s) for s in scope))
                 findings.extend(f"{where}: symbol: `{i}` is not in {', '.join(scope)}"
                                 for i in documented_names(first_cell(line)) if i not in have)
+
+    for folder in (WIKI, "docs/manual"):
+        for p in sorted((repo / folder).glob("*.md")):
+            findings.extend(diagram_findings(f"{folder}/{p.name}", p.read_text(encoding="utf-8")))
 
     umbrella = repo / UMBRELLA
     if umbrella.is_file():
@@ -260,6 +297,11 @@ def self_test() -> int:
         ("a dead page link", api + "[x](Nope.md)\n", "link"),
         ("a dead anchor", api + "[x](#nope)\n", "link"),
         ("a live anchor", api + "## Two Words\n[x](#two-words)\n", None),
+        ("a diagram GitHub would clip", api + '```mermaid\nflowchart TD\n A["b"]\n```\n', "diagram"),
+        ("a long arrow label", api + '```mermaid\n%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%\nflowchart TD\n'
+         ' A -->|"compared in tests and the catalogue"| B\n```\n', "diagram"),
+        ("a diagram that fits", api + '```mermaid\n%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%\nflowchart TD\n'
+         ' A -->|"compared"| B["c"]\n```\n', None),
         ("a link in a fence", api + "```\n[x](Nope.md)\n```\n", None),
     ]
     bad = 0
@@ -281,7 +323,7 @@ def self_test() -> int:
         print(f"SELF-TEST FAILED: links rendered as {got!r}")
         bad += 1
     if not bad:
-        print("self-test OK: symbol, coverage, link and sidebar findings all detect; links render")
+        print("self-test OK: symbol, coverage, link, sidebar and diagram findings all detect; links render")
     return 1 if bad else 0
 
 

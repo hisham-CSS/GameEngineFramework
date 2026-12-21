@@ -19,6 +19,7 @@ How the build is put together, what gets copied where, and what CI checks. For s
 ## Configure to run
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Preset["CMakePresets.json"] --> Conf["cmake --preset"]
     Vcpkg["vcpkg.json"] --> Conf
@@ -67,8 +68,9 @@ Remove `add_subdirectory(Games/UntitledFighter)` and a general engine is left.
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `master`. A push to any other branch runs nothing until it has a pull request.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
-    PR["pull request or push to master"] --> A
+    PR["pull request or<br/>push to master"] --> A
     PR --> B
     PR --> C
     PR --> D

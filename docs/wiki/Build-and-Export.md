@@ -9,6 +9,7 @@ For the scene file format and the staging rules, see [Scenes and shipping](../ma
 ## The whole picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     Src["Editor/src/Exported and<br/>Games/UntitledFighter/Assets"] -->|"runtime_assets target"| Bin["Build folder<br/>build/bin/Config"]
     Bin --> Ed["Editor"]
@@ -59,6 +60,7 @@ Without `--project`, the working directory stays where it is if it contains `Exp
 ### Which renderer
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A{"--vulkan or --opengl?"} -->|"yes"| W["Use that"]
     A -->|"no"| B{"renderBackend is Vulkan?"}
@@ -73,7 +75,7 @@ flowchart TD
     V --> E{"backend registered<br/>and Slang available?"}
     E -->|"no"| GL
     E -->|"yes"| N["Native Vulkan"]
-    N --> F{"device and swapchain created?"}
+    N --> F{"device and<br/>swapchain<br/>created?"}
     F -->|"no"| X["Error and exit"]
 ```
 
@@ -82,6 +84,7 @@ Any other `renderBackend` value, such as `WebGPU`, gives OpenGL.
 ### Which scene
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     A["Scene on the<br/>command line"] -->|"none"| B["Front end of the<br/>linked title"]
     B -->|"no title linked"| C["startupScene from<br/>project.json"]
@@ -139,19 +142,20 @@ Loading is all or nothing. A file with one bad entry changes nothing in memory a
 `BuildJob` runs on one worker thread. The editor polls it once a frame.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Preflight
     Preflight --> Finished: FailedPreflight
     Preflight --> Compiling
     Compiling --> Finished: FailedCompile
     Compiling --> Assembling
-    Assembling --> Finished: FailedAssemble, output removed
+    Assembling --> Finished: FailedAssemble,<br/>output removed
     Assembling --> Validating
-    Validating --> Finished: FailedValidation, output kept
+    Validating --> Finished: FailedValidation,<br/>output kept
     Validating --> Finished: Succeeded
     Compiling --> Finished: Cancelled
-    Assembling --> Finished: Cancelled, output removed
-    Validating --> Finished: Cancelled, output removed
+    Assembling --> Finished: Cancelled,<br/>output removed
+    Validating --> Finished: Cancelled,<br/>output removed
     Finished --> [*]
 ```
 
@@ -192,6 +196,7 @@ The engine cannot start a process itself. The host passes a launcher function, a
 `ExportHardwarePackage` copies a prebuilt player folder, called the template, and lays the project's `Exported/` over it. The panel uses the folder of the running editor as the template.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Check project, output<br/>and template files"] --> B["Copy the template<br/>minus editor, Hub, cooker,<br/>symbols and Exported/"]
     B --> C["Copy project Exported/<br/>minus sidecars and<br/>unlisted scenes"]

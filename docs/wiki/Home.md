@@ -23,6 +23,7 @@ This wiki explains how the engine works today and how to change it. It is writte
 ## The engine in one picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     subgraph Tools["Programs you start"]
         Hub["Launcher<br/>(Cat Splat Hub)"]

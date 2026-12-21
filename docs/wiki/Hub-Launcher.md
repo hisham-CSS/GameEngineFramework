@@ -11,6 +11,7 @@ Cat Splat Hub is a small desktop program that keeps a list of engine builds and 
 The Hub does not link the engine. It finds a built editor on disk, writes plain JSON, and starts processes. This keeps it small, but it also means it repeats some engine logic.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     UI["LauncherMain.cpp<br/>ImGui on OpenGL 3.3"] --> Model["HubModel<br/>no UI, no OS calls"]
     UI --> Os["LauncherOs<br/>dialogs and processes"]
@@ -103,11 +104,12 @@ A project with an empty or unknown `installId` uses the default install. Removin
 The renderer and script choices are defaults. The dialog lets you change both.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Create Project"] --> B{"valid name and<br/>empty target folder?"}
     B -->|"no"| X["show the error"]
-    B -->|"yes"| C["Make Exported/ and its folders"]
-    C --> D["Copy shaders, fonts, UI, env,<br/>layouts and basic models<br/>from the install"]
+    B -->|"yes"| C["Make Exported/ and<br/>its folders"]
+    C --> D["Copy shaders,<br/>fonts, UI, env,<br/>layouts and basic models<br/>from the install"]
     D --> E["Write project.json"]
     E --> F["Write or copy scene.json"]
     F --> G{"scripts are CSharp?"}

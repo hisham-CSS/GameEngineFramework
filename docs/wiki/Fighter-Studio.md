@@ -7,6 +7,7 @@ The title adds two panels to the editor. The Fighter Authoring Studio edits a ch
 ## The whole picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     J["Character JSON, staged copy"] -->|load| S["FighterAuthoringSession"]
     Studio["Fighter Authoring Studio"] <-->|"edits CharacterData"| S
@@ -14,9 +15,9 @@ flowchart TD
     Prover -->|"click a move: jump to it"| S
     Studio -->|"PreviewSceneRequest"| Ed["Editor"]
     Studio -->|"ViewportOverlay"| Ed
-    Ed --> VP["Scene viewport: posed fighters and boxes"]
+    Ed --> VP["Scene viewport: posed<br/>fighters and boxes"]
     S -->|"Save"| J
-    J -->|"polled every quarter second"| Mode["Training mode restarts the match"]
+    J -->|"polled every<br/>quarter second"| Mode["Training mode<br/>restarts the match"]
 ```
 
 The two panels share one `FighterAuthoringSession`. That is why the prover sees an edit before you save it.
@@ -109,8 +110,9 @@ Every prover run appends one JSON line to `telemetry/prover_runs.jsonl` beside t
 ## Save, then play
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    Src["Games/UntitledFighter/Assets"] -->|"build stages a copy"| St["Exported, beside the executable"]
+    Src["Games/UntitledFighter/Assets"] -->|"build stages a copy"| St["Exported, beside<br/>the executable"]
     Studio["Studio: Save JSON"] --> St
     St -->|"polled"| Game["Training mode"]
     St -.->|"you must copy it back"| Src

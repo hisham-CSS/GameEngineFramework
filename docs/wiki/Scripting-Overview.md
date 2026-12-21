@@ -11,6 +11,7 @@ To write C# scripts, start with [CSharp-Scripting](CSharp-Scripting.md). To writ
 Everything above the backend line is language-neutral. Everything a script does to the engine goes back through one interface, `IScriptHost`.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     subgraph Hosts["Host applications"]
         ED["Editor"]
@@ -18,7 +19,7 @@ flowchart TB
     end
     INST["InstallScripting()"]
     SW["ScriptWorld<br/>instances, order, errors"]
-    SC["ScriptComponent<br/>path, enabled, property values"]
+    SC["ScriptComponent<br/>path, enabled,<br/>property values"]
     REG["ScriptBackendRegistry"]
     subgraph Backends["One active backend per world"]
         NUL["Null"]
@@ -26,7 +27,7 @@ flowchart TB
         CLR["CSharp (CoreCLR)"]
         WAS["Wasm (Wasmtime)"]
     end
-    HOST["IScriptHost<br/>implemented by ScriptWorld::EngineHost"]
+    HOST["IScriptHost<br/>implemented by<br/>ScriptWorld::EngineHost"]
     ENG["Registry, physics, input,<br/>prefabs, animator, log"]
 
     ED --> INST
@@ -34,8 +35,8 @@ flowchart TB
     INST --> SW
     SC --> SW
     REG -->|"creates"| Backends
-    SW -->|"loadScript, callUpdate, ..."| Backends
-    Backends -->|"setPosition, raycast, ..."| HOST
+    SW -->|"loadScript,<br/>callUpdate, ..."| Backends
+    Backends -->|"setPosition,<br/>raycast, ..."| HOST
     HOST --> ENG
 ```
 
@@ -62,11 +63,12 @@ The seam follows the same shape as physics, audio and rendering. See [Backend-Se
 `Build` creates instances; `Start` runs them. The two are separate so the editor can build in edit mode, read a C# script's serialized fields for the Inspector, and never run gameplay.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Loaded: Build, script loads
     [*] --> Failed: Build, load error
-    Loaded --> Started: Start, or first tick while enabled
-    Started --> Started: OnUpdate, OnFixedUpdate, OnCollision
+    Loaded --> Started: Start, or first tick<br/>while enabled
+    Started --> Started: OnUpdate,<br/>OnFixedUpdate,<br/>OnCollision
     Loaded --> Failed: OnStart error
     Started --> Failed: any callback error
     Failed --> [*]: Clear
@@ -114,13 +116,14 @@ By default a path is read from `ScriptSettings::scriptDirectory`, and paths that
 A `ScriptWorld` has **one** active backend. It does not pick one per file. The editor chooses the backend from the file extension at the moment you attach a script; the player only reads the saved setting.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Attach a script in the Editor"] --> X{"Extension?"}
+    A["Attach a script<br/>in the Editor"] --> X{"Extension?"}
     X -->|".cs or .csscript"| C["CSharp"]
     X -->|".lua"| L["Lua"]
     X -->|".wasm or .wat"| W["Wasm"]
     X -->|"anything else"| K["keep current backend"]
-    C --> S["Save scriptBackend in project settings"]
+    C --> S["Save scriptBackend in<br/>project settings"]
     L --> S
     W --> S
     S --> P["Player reads project.json"]
@@ -261,6 +264,7 @@ scripts.Start(scene.registry);
 **To add something scripts can do,** extend every layer it should reach: `IScriptHost`, then `EngineHost` in `ScriptWorld.cpp`, then each language. For C# that means the C table and thunk in `ScriptCAbi.h` and `ScriptCAbi.cpp`, the mirrored field in `NativeHost.cs` **in the same position**, and a method in `Ecs.cs`. Raise `CSE_SCRIPT_ABI_VERSION` and `ExpectedAbiVersion` together.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     I["IScriptHost.h"] --> E["ScriptWorld.cpp<br/>EngineHost"]
     I --> C["ScriptCAbi.h and .cpp"]

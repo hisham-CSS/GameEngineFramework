@@ -5,6 +5,7 @@ Verified: 2026-12-21 @ 5a3a55d
 How a file becomes something on screen, and what each stage between the two really does today. There are two paths. The **live path** stages source files next to the executables and decodes them with Assimp and stb at load time; the editor, the Player and both exporters use it. The **cooked path** (binary meshes and textures, GUIDs, `.pak` archives, a virtual file system) is implemented as a library and command-line tool, and no running application reads its output.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     subgraph live["Live path: what runs"]
         src["Source assets<br/>Editor/src/Exported<br/>Games/UntitledFighter/Assets"]
@@ -69,11 +70,12 @@ Signatures are in the [Assets API](API-Assets.md). Everyday usage of the live pa
 The engine opens paths like `Exported/Model/cube.obj` relative to its working directory. The `runtime_assets` build target assembles that directory from one or more roots, in order.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     engine["Editor/src/Exported"] --> merge["stage_runtime_assets.cmake<br/>later root wins"]
     title["Games/UntitledFighter/Assets"] --> merge
     merge --> sub{"Subdirectory or<br/>top-level .json?"}
-    sub -- subdirectory --> mirror["Mirrored every build<br/>files gone from every root are deleted"]
+    sub -- subdirectory --> mirror["Mirrored every build<br/>files gone from every<br/>root are deleted"]
     sub -- "top-level .json" --> seed["Copied only if missing<br/>the editor writes these"]
     mirror --> out["build/bin/CONFIG/Exported"]
     seed --> out
@@ -119,8 +121,9 @@ No tool assigns GUIDs: every caller of `Scan` outside the tests passes `writeMis
 Loading is split in two so that slow work can leave the main thread. **Decode** touches no OpenGL and produces a plain `ModelCPUData`. **Finalize** is the `Model(ModelCPUData&&)` constructor and must run with the GL context current.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    path["path"] --> assimp["Assimp ReadFile<br/>triangulate, join vertices, normals,<br/>tangents, validate, flip UVs"]
+    path["path"] --> assimp["Assimp ReadFile<br/>triangulate, join<br/>vertices, normals,<br/>tangents, validate, flip UVs"]
     assimp --> ok{"Complete scene?"}
     ok -- no --> bad["valid = false"]
     ok -- yes --> mats["Materials and texture slots<br/>stb decode to RGBA8"]
@@ -128,10 +131,10 @@ flowchart TD
     skel --> clips["buildClips<br/>60 Hz grid check"]
     clips --> err{"importError?"}
     err -- yes --> bad
-    err -- no --> meshes["collectMeshes<br/>bake node transforms, skin weights,<br/>LOD indices"]
+    err -- no --> meshes["collectMeshes<br/>bake node<br/>transforms, skin<br/>weights,<br/>LOD indices"]
     meshes --> bounds["computePoseBounds"]
     bounds --> cpu["ModelCPUData, valid = true"]
-    cpu --> fin["finalize_, main thread<br/>textures, materials, VAO, VBO, EBO"]
+    cpu --> fin["finalize_, main thread<br/>textures, materials,<br/>VAO, VBO, EBO"]
     bad --> fin
     fin --> m["Model<br/>no meshes on failure"]
 ```
@@ -167,6 +170,7 @@ sequenceDiagram
 ```
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Queued : RequestModel, cache miss
     [*] --> Live : cached model has meshes
@@ -222,6 +226,7 @@ Only `validate` has callers: the Assets panel's **Validate** button and the bund
 ### What cook writes
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     scan["AssetDatabase::Scan"] --> kind{"Kind"}
     kind -- Model --> m["Model::Decode<br/>hero.gltf.cmesh"]
@@ -291,8 +296,9 @@ Rows are stored top first. `Model::Decode` flips images as it loads them, so a f
 ### .pak, magic CSPK, version 1
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
-    h["Header, 20 bytes<br/>magic, version, count, tocOffset"] --> p["Payloads<br/>back to back, uncompressed"]
+    h["Header, 20 bytes<br/>magic, version,<br/>count, tocOffset"] --> p["Payloads<br/>back to back, uncompressed"]
     p --> toc["Table of contents<br/>one entry per file"]
     h -. "tocOffset" .-> toc
     toc -. "offset, size" .-> p
@@ -316,9 +322,10 @@ Not binary. A material's scalars, a shader path and six texture paths. The Mater
 ## The virtual file system
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    q["ReadBytes(path)"] --> norm["Normalise slashes<br/>reject .., drive letters, absolute paths"]
-    norm --> loop["Mounts, highest priority first"]
+    q["ReadBytes(path)"] --> norm["Normalise slashes<br/>reject .., drive<br/>letters, absolute paths"]
+    norm --> loop["Mounts, highest<br/>priority first"]
     loop --> has{"Mount has the path?"}
     has -- no --> loop
     has -- "yes, directory" --> disk["Read the file"]

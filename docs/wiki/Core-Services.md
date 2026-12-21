@@ -7,6 +7,7 @@ These are the small systems every host and game relies on: logging, background j
 ## Who owns what
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     App["Application"] --> Win["Window"]
     App --> In["InputMap"]
@@ -103,6 +104,7 @@ app.jobs().submit(
 Game code asks about names, not keys. `InputMap` binds keyboard keys, mouse buttons and gamepad controls to actions and axes.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     K["Keyboard"] --> A["Action, for example Jump"]
     M["Mouse buttons"] --> A
@@ -111,7 +113,7 @@ flowchart LR
     K --> X
     A --> Lvl["isDown: level"]
     A --> Edge["wasPressed: this frame only"]
-    A --> Lat["consumePressed: latched until served"]
+    A --> Lat["consumePressed:<br/>latched until served"]
     X --> Val["axis: -1 to 1"]
 ```
 
@@ -149,13 +151,14 @@ Everyone who calls `consumePressed` in the same phase gets the same answer. A ph
 `Camera` is a plain object with a pose and a lens. `CameraDirector` chooses a camera entity and writes its pose into the application's `Camera`.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> NoCamera
     NoCamera --> Following: a usable camera exists
-    Following --> Blending: target changed and blend time above zero
-    Following --> Following: target changed and blend time is zero
-    Blending --> Blending: target changed again, start from the current pose
-    Blending --> Following: blend finished, or cut called
+    Following --> Blending: target changed and<br/>blend time above zero
+    Following --> Following: target changed and<br/>blend time is zero
+    Blending --> Blending: target changed<br/>again, start from<br/>the current pose
+    Blending --> Following: blend finished,<br/>or cut called
     Following --> NoCamera: no usable camera left
     Blending --> NoCamera: no usable camera left
 ```
@@ -172,15 +175,16 @@ stateDiagram-v2
 `PathIsContained` answers one question: does this path, taken from content, stay inside the project? Ask it before opening any file named by a scene, a stylesheet, a script or a character file.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Path from content"] --> B{"Absolute, or has a drive or root?"}
+    A["Path from content"] --> B{"Absolute, or has a<br/>drive or root?"}
     B -- yes --> X["Refuse"]
     B -- no --> C{"Contains a .. part?"}
     C -- yes --> X
-    C -- no --> D["Resolve against the base, following links"]
+    C -- no --> D["Resolve against the<br/>base, following links"]
     D --> E{"Still under the base?"}
     E -- no --> X
-    E -- yes --> F["Accept and return the full path"]
+    E -- yes --> F["Accept and return<br/>the full path"]
 ```
 
 An empty base means the current directory. The file does not have to exist. What counts as absolute depends on the platform. [MAINTENANCE.md](../MAINTENANCE.md) lists the tests that assume Windows.
@@ -203,11 +207,12 @@ Prefab files and the models they name do not go through this check. [ECS and sce
 The player picks its first scene like this:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A{"Scene named on the command line?"} -- yes --> B["Boot that scene"]
+    A{"Scene named on the<br/>command line?"} -- yes --> B["Boot that scene"]
     A -- no --> C{"Title front end linked?"}
     C -- yes --> D["Boot the title's scene"]
-    C -- no --> E["Boot startupScene from project.json"]
+    C -- no --> E["Boot startupScene<br/>from project.json"]
 ```
 
 `startupSceneFromBuild` does not take part in this choice. The comments in `ProjectSettings.h` and `BuildPipeline.h` say it should put `startupScene` ahead of the title's front end, but `Player/src/PlayerMain.cpp` reads the flag only when it chooses the render backend. A bundle with a title linked boots the title's front end.
@@ -219,6 +224,7 @@ flowchart TD
 The engine never includes a title's headers. A title defines two functions and sets two compile definitions. The hosts call the functions if the definitions are present.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     subgraph Title["Games/UntitledFighter"]
         FE["TitleFrontEndScene"]
@@ -234,13 +240,14 @@ flowchart LR
 An `IGameMode` is a self-contained experience, such as a training match. The registry keeps at most one active.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Idle
     Idle --> Active: Enter succeeds
-    Idle --> Idle: Enter fails, Exit is still called
-    Active --> Active: Enter another mode, the old one exits first
+    Idle --> Idle: Enter fails, Exit<br/>is still called
+    Active --> Active: Enter another mode, the<br/>old one exits first
     Active --> Idle: Leave
-    Active --> Idle: DrainExitRequest after requestExit
+    Active --> Idle: DrainExitRequest<br/>after requestExit
 ```
 
 ```cpp

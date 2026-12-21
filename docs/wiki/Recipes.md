@@ -9,6 +9,7 @@ Step-by-step instructions for the changes contributors make most. Each one lists
 Register it with the `ComponentRegistry` and you get scene saving, undo, prefab overrides and an Inspector section without writing any of them.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     S["struct Health"] --> B["ComponentBuilder"]
     B --> R["ComponentRegistry"]
@@ -47,9 +48,10 @@ If you instead extend a *built-in* component, you are on the older path. Update 
 5. For a post effect, override `wantsLdrSlot` and return early from `execute` when it is false.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Count["Renderer counts passes<br/>where wantsLdrSlot is true"] --> Slots["postPassesLeft"]
-    Slots --> Next["each pass calls nextPostTarget"]
+    Slots --> Next["each pass calls<br/>nextPostTarget"]
     Next --> Last["the last one writes<br/>to the screen"]
 ```
 
@@ -73,6 +75,7 @@ Scripting and audio backends follow the same four steps with `IScriptBackend` an
 The call crosses a C ABI, so five files change together and their order must match exactly.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     A["IScriptHost.h<br/>virtual method"] --> B["ScriptWorld.cpp<br/>real implementation"]
     A --> C["ScriptCAbi.h<br/>function pointer"]
@@ -102,6 +105,7 @@ The panel appears in the **Window** menu by its `MenuLabel()`. Through `PanelCon
 A mechanic is a field on a move, off by default, never a rule in the kernel. [ADR-011](../adr/ADR-011-mechanics-are-fields.md) asks for five parts:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     F["1. schema field<br/>schema.v2.json"] --> K["2. kernel slot<br/>MoveDef"]
     K --> L["3. loss ledger row<br/>MatchBuilder"]

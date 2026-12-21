@@ -11,6 +11,7 @@ For how-to material and full field notes, read [Entities and components](../manu
 Data sits in the registry. Everything else reads or writes it.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     File["Scene file, JSON"] <--> Ser["SceneSerializer"]
     Pre["Prefab file, JSON"] <--> PS["PrefabSystem"]
@@ -96,10 +97,11 @@ An entity without `AABB` is therefore visible in one renderer and missing in the
 `position`, `rotation` and `scale` are local when the entity has a valid parent with a `Transform`. `modelMatrix` is always the world matrix.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["UpdateTransforms"] --> B["Build a child list from every Parent link"]
+    A["UpdateTransforms"] --> B["Build a child list from<br/>every Parent link"]
     B --> C["Start at the roots"]
-    C --> D{"dirty, or an ancestor changed?"}
+    C --> D{"dirty, or an<br/>ancestor changed?"}
     D -- yes --> E["world = parent world x local"]
     D -- no --> F["Keep the cached matrix"]
     E --> G["Visit children"]
@@ -180,16 +182,17 @@ Limits worth knowing:
 `SceneSerializer::Load` reads the file twice. The first pass runs against a throwaway scene, so a broken file is refused before your open scene is touched.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Load(path)"] --> B["Parse JSON and check version"]
     B --> C["Dry run into a scratch scene"]
     C --> D{"Did it succeed?"}
-    D -- no --> E["Return false, scene untouched"]
+    D -- no --> E["Return false,<br/>scene untouched"]
     D -- yes --> F["Scene::ResetToDefaults"]
     F --> G["Read settings"]
-    G --> H["Create entities, request models, rebuild AABB"]
-    H --> I["Second pass: connect parents, skip cycles"]
-    I --> J["Return true, report lists models that failed"]
+    G --> H["Create entities, request<br/>models, rebuild AABB"]
+    H --> I["Second pass: connect<br/>parents, skip cycles"]
+    I --> J["Return true, report lists<br/>models that failed"]
 ```
 
 A missing model does not fail the load. Pass a `SceneLoadReport` to find out: `complete()` is false when a model could not be loaded or its path was rejected.
@@ -205,12 +208,13 @@ Paths from a scene file pass through [the path sandbox](Core-Services.md) before
 `SceneLoader` queues a request and performs it at a safe point in the frame. [Frame lifecycle](Frame-Lifecycle.md) shows where. A request moves through these states:
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Idle
     Idle --> Pending: RequestSwap accepted
-    Idle --> Prewarming: RequestSwapAsync with a job system
+    Idle --> Prewarming: RequestSwapAsync<br/>with a job system
     Idle --> Idle: file invalid
-    Prewarming --> Pending: models settled, or a newer RequestSwap
+    Prewarming --> Pending: models settled, or a<br/>newer RequestSwap
     Prewarming --> Prewarming: a newer RequestSwapAsync
     Pending --> Pending: a newer RequestSwap
     Pending --> Prewarming: a newer RequestSwapAsync
@@ -250,11 +254,12 @@ If you add a subsystem today, follow the install-helper pattern. `Engine/src/phy
 A prefab is an entity tree saved to its own JSON file. `PrefabSystem` can capture, save, load, instantiate, compare, revert and apply. The runtime entry point is the script call `InstantiatePrefab`. The editor has no menu or panel for creating or placing prefabs.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     E["Entity tree"] -- CaptureFromEntity --> A["PrefabAsset"]
     A -- Save --> F["Prefab file"]
     F -- Load --> A
-    F -- Instantiate --> N["New entities, each with PrefabInstance"]
+    F -- Instantiate --> N["New entities, each<br/>with PrefabInstance"]
     N -- ComputeNodeOverrides --> O["Changed fields only"]
     F -- RevertNode --> N
     N -- ApplyToPrefab --> F

@@ -43,6 +43,7 @@ sequenceDiagram
 An arrow means "links". Everything points down or sideways, never up from the engine into a title.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
     Editor["Editor"] --> Engine
     Editor --> UFE["UntitledFighterEditor"]
@@ -73,6 +74,7 @@ flowchart TB
 ### Inside `Engine`
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     subgraph Core["core/"]
         App["Application"]
@@ -95,7 +97,7 @@ flowchart LR
     PW["physics/ PhysicsWorld"] --> Scn
     SW["script/ ScriptWorld"] --> Scn
     AW["audio/ AudioWorld"] --> Scn
-    VK["rhi/ VulkanRayTracingRenderer"] --> Scn
+    VK["rhi/<br/>VulkanRayTracingRenderer"] --> Scn
 ```
 
 `Application` owns the window, input, clock and main loop. `Renderer` only renders. The four "worlds" (physics, script, audio, UI) each walk the scene's registry and drive one subsystem.
@@ -105,8 +107,9 @@ flowchart LR
 This is the part of the engine that most often surprises a newcomer. OpenGL and Vulkan are not two backends of one renderer. They are two renderers that read the same scene.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TB
-    Scene["Scene<br/>transforms, models, lights, materials"]
+    Scene["Scene<br/>transforms, models,<br/>lights, materials"]
     Scene --> GL["Renderer<br/>raster pass chain in GLSL"]
     Scene --> VK["VulkanRayTracingRenderer<br/>ray tracing in Slang"]
     GL --> GLWin["OpenGL window"]
@@ -122,13 +125,14 @@ flowchart TB
 ## From a file to a pixel
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     SJ["scene.json"] --> SS["SceneSerializer"]
     SS --> REG["EnTT registry"]
     MODEL["model and texture files"] --> AM["AssetManager"]
     AM --> REG
     CS["C#, Lua or WASM script"] --> SW["ScriptWorld"]
-    SW -->|writes transforms and velocities| REG
+    SW -->|writes transforms<br/>and velocities| REG
     PH["PhysicsWorld"] <-->|bodies and transforms| REG
     REG --> UT["Scene::UpdateTransforms"]
     UT --> CULL["cull and batch"]
@@ -144,6 +148,7 @@ The registry is the meeting point. Systems do not call each other. They read and
 For the title, the registry is output only. The authoritative match state is a fixed-size block of integers called `GameState`, advanced by one pure function. The registry is redrawn from it.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Pad["pads, network, replay"] --> Sess["FightSession or ISession"]
     Sess -->|"inputs for one tick"| Simf["Simulate"]

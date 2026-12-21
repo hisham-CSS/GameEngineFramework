@@ -15,6 +15,7 @@ From a fresh clone to a merged pull request. The full rules are in [CLAUDE.md](.
 ## The change loop
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     B["branch from master"] --> T["write a failing test"]
     T --> C["make it pass"]
@@ -57,11 +58,12 @@ Building all four presets is not a formality. A missing symbol often appears onl
 This wiki is written in `docs/wiki/` and copied to GitHub by a script. Do not use GitHub's edit button on a wiki page, because the next publish replaces it.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Edit["edit docs/wiki/Page.md"] --> Check["python scripts/wiki.py check"]
     Check --> Review["pull request"]
     Review --> Merge["merged to master"]
-    Merge --> Pub["maintainer runs<br/>python scripts/wiki.py publish"]
+    Merge --> Pub["maintainer runs<br/>python<br/>scripts/wiki.py<br/>publish"]
     Pub --> Wiki["GitHub wiki"]
 ```
 
@@ -80,7 +82,7 @@ Rules for prose:
 - Say what is true now. No history and no plans.
 - If something is unfinished, describe the behaviour a reader will see.
 - Bump the `Verified:` line only when you have re-read the page against the code.
-- Use Mermaid for diagrams, so that they can be reviewed as text.
+- Use Mermaid for diagrams, so that they can be reviewed as text. Break long labels with `<br/>` and copy the first `%%{init` line from another diagram of the same kind. Without it GitHub cuts labels off when the browser is zoomed. The wiki gate checks both.
 
 ## Decision records
 

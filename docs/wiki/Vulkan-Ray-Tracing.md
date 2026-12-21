@@ -9,8 +9,9 @@ Verified: 2026-12-21 @ 5a3a55d
 ## The whole system
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    Scene["Scene<br/>registry, PostFX, Environment"] --> Gather["Gather instances,<br/>materials, lights"]
+    Scene["Scene<br/>registry, PostFX,<br/>Environment"] --> Gather["Gather instances,<br/>materials, lights"]
     Gather --> BLAS["BLAS per model<br/>and material slot"]
     BLAS --> TLAS["TLAS<br/>one per scene"]
     Gather --> Buf["Instance, vertex attribute<br/>and light buffers"]
@@ -61,6 +62,7 @@ A shipped game therefore needs the Slang library and the `.slang` sources beside
 There are three ways to put its output on screen.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     Start["Editor or Player starts"] --> Flag{"--vulkan, or project<br/>renderBackend is Vulkan?"}
     Flag -->|"no"| GL["OpenGL window"]
@@ -122,13 +124,14 @@ sequenceDiagram
 ### Acceleration structures
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Static: model first seen
-    Static --> Static: reused while renderer lives
-    [*] --> Posed: skinned entity first seen
+    Static --> Static: reused while<br/>renderer lives
+    [*] --> Posed: skinned entity<br/>first seen
     Posed --> Rebuilt: palette hash changed
     Rebuilt --> Posed: BLAS built again
-    Posed --> Freed: entity gone or no longer posed
+    Posed --> Freed: entity gone or no<br/>longer posed
     Freed --> [*]
 ```
 
@@ -151,6 +154,7 @@ When the roughness and metallic paths are the same file, it is read as a packed 
 For each pixel, with one sample per effect:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     Ray["Primary ray"] --> Hit{"Hit?"}
     Hit -->|"no"| Sky["HDRi or procedural sky"]
@@ -176,6 +180,7 @@ flowchart TD
 ## Pass 2: denoise and finish
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     In["Noisy HDR"] --> Sp["3x3 edge-aware blur"]
     Sp --> Tm["Blend with<br/>reprojected history"]

@@ -7,6 +7,7 @@ The rendering hardware interface (RHI) is a C++ interface over graphics APIs, wi
 ## What is really connected
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     GLR["Renderer<br/>OpenGL, 11 passes"] -->|"direct calls"| GL["OpenGL 3.3"]
     VRT["VulkanRayTracingRenderer"] --> IF["IRHIBackend"]
@@ -127,6 +128,7 @@ There are two ways to present. The player calls `PresentTextureToSwapchain`, whi
 `ShaderCompiler` wraps Slang. It runs inside the game process, compiles when asked and keeps no cache. `IsAvailable()` is false in a build without Slang.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     G["*.glsl"] -->|"Shader class,<br/>driver compiles"| GLR["OpenGL Renderer"]
     S1["rt_scene_v2.slang"] --> SC["ShaderCompiler"]
@@ -158,6 +160,7 @@ The WebGPU backend accepts only WGSL and the compiler cannot produce it, so no e
 `RenderGraph` takes passes that declare what they read and write. It works out an order, removes passes nobody needs and lists the state changes between them.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Add["AddPass<br/>declare reads, writes"] --> Mark["MarkOutput"]
     Mark --> Comp["Compile"]

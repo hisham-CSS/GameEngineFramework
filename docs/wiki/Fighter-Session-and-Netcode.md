@@ -7,6 +7,7 @@ This page covers how a match is driven one tick at a time: where inputs come fro
 ## The whole picture
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     subgraph Local["Local play"]
         Pad["Pad or keyboard"] --> Acc["PressAccumulator"]
@@ -22,7 +23,7 @@ flowchart TD
     end
     Src --> FS["FightSession::Tick()"]
     Drv -->|"Tick, Snapshot, Restore"| FS
-    FS --> Obs["Observers: recorder, verifier, combo watcher, history"]
+    FS --> Obs["Observers: recorder,<br/>verifier, combo watcher,<br/>history"]
 ```
 
 `FightSession` is the same object in both cases. Online, the session decides which ticks run. Offline, the mode does.
@@ -107,15 +108,16 @@ A replay stores inputs, not positions. Playing it back means simulating again, w
 | Checkpoints | 8 bytes each | A tick and the state checksum after it. Every 60 ticks by default |
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    R["ReadReplayFile"] --> V{"Magic, version, state size, table hash, sizes"}
-    V -->|"any mismatch"| X["Refused, with a ReplayRefusal reason"]
-    V -->|ok| B["FightSession::Begin with the stored start"]
-    B --> T["Tick from two ReplayInputSource objects"]
+    R["ReadReplayFile"] --> V{"Magic, version, state<br/>size, table hash, sizes"}
+    V -->|"any mismatch"| X["Refused, with a<br/>ReplayRefusal reason"]
+    V -->|ok| B["FightSession::Begin<br/>with the stored start"]
+    B --> T["Tick from two<br/>ReplayInputSource<br/>objects"]
     T --> C{"Checkpoint on this tick?"}
     C -->|no| T
     C -->|"yes, equal"| T
-    C -->|"yes, different"| D["ReplayDivergence: this tick, and the last one that agreed"]
+    C -->|"yes, different"| D["ReplayDivergence: this<br/>tick, and the last one<br/>that agreed"]
 ```
 
 The table hash means a replay refuses to play after its character is edited. A refused replay is better than a match that quietly plays differently. The shipped example is `Games/UntitledFighter/Assets/UntitledFighter/Replays/base.csrp`.
@@ -174,6 +176,7 @@ At most four online sessions exist per process, because the bridge to GekkoNet's
 Two copies with different characters would drift apart at once. So before any session exists, each side sends an offer and compares.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Waiting
     Waiting --> Agreed : their offer matches ours
@@ -189,14 +192,15 @@ They compare, in this order: protocol version, player count, state size, input s
 ## Versus: from the menu to a match
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> Handshaking : config read, port bound
     [*] --> Ended : config or bind failed
     Handshaking --> Live : agreed
-    Handshaking --> Ended : refused, or 30 seconds of silence
+    Handshaking --> Ended : refused, or 30<br/>seconds of silence
     Live --> Ended : peer lost
     Live --> Exchanging : states disagree
-    Live --> Ended : states disagree, but too old to compare
+    Live --> Ended : states disagree, but<br/>too old to compare
     Exchanging --> Ended : report written
 ```
 

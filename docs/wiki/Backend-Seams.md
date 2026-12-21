@@ -7,6 +7,7 @@ Every large third-party library in the engine sits behind an interface the engin
 ## The pattern
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Caller["Engine code<br/>PhysicsWorld, ScriptWorld..."] --> IF["Interface<br/>IPhysicsBackend"]
     Caller --> Reg["Registry<br/>create by name"]
@@ -45,6 +46,7 @@ An imported CMake target passes its compile definitions to everything that links
 So `cse_add_isolated_backend` in `Engine/CMakeLists.txt` builds each backend as its own `STATIC` library:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Jolt["Jolt::Jolt<br/>defines _HAS_EXCEPTIONS=0"] -->|"PRIVATE"| JB["EnginePhysicsJolt<br/>one .cpp"]
     JB -->|"object code only"| Eng["Engine"]

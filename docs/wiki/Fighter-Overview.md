@@ -11,6 +11,7 @@ Untitled Fighting Game is the engine's first title: a 2D fighter whose rules run
 Each box is a CMake target. An arrow means "links". The four libraries on the left know nothing about a window; the ones on the right plug the game into a host program.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     subgraph Headless["The game, no window needed"]
         Kernel["CseKernel"]
@@ -74,15 +75,16 @@ The other direction matters as much. A title may depend on the engine; the engin
 The host declares a function and never defines it. The title's library defines it, and carries a compile definition that switches on the host's call. So linking the library is the registration.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    Root["Root CMakeLists.txt links title libraries into hosts"]
+    Root["Root CMakeLists.txt links<br/>title libraries into hosts"]
     Root --> Ed["Editor"]
-    Root --> Pl["PlayerDebug and PlayerShipping"]
+    Root --> Pl["PlayerDebug and<br/>PlayerShipping"]
     Ed -->|"CSE_EDITOR_TITLE_PANELS"| RP["editor::RegisterTitlePanels"]
     Ed -->|"CSE_HOST_TITLE_MODES"| RM["MyCoreEngine::RegisterTitleGameModes"]
     Pl -->|"CSE_HOST_TITLE_MODES"| RM
     Pl -->|"CSE_HOST_TITLE_FRONT_END"| FE["MyCoreEngine::TitleFrontEndScene"]
-    RP --> P1["Fighter Authoring Studio, Combo Prover"]
+    RP --> P1["Fighter Authoring<br/>Studio, Combo Prover"]
     RM --> P2["Training, Replay, Versus"]
     FE --> P3["UntitledFighter/menu.json"]
 ```
@@ -100,6 +102,7 @@ A second title copies this pattern. See [Backend seams](Backend-Seams.md) for th
 This is the path one character takes. Note that the prover and the game read the same file but get separate translations of it. Each translation keeps a list of what it could not carry.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     File["fighter_a.json"] --> Load["LoadCharacterFile"]
     Load --> CD["CharacterData"]
@@ -109,7 +112,7 @@ flowchart LR
     Build --> MD["MatchData plus its losses"]
     MD --> Sess["FightSession"]
     Pad["Input sources"] --> Sess
-    Sess -->|"Simulate, 60 times a second"| GS["GameState"]
+    Sess -->|"Simulate, 60<br/>times a second"| GS["GameState"]
     GS --> Compose["ComposeFrame"]
     Compose --> Screen["Fighters, camera, HUD"]
     GS --> Watch["ComboWatcher"]

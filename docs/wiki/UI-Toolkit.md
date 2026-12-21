@@ -21,6 +21,7 @@ Files on disk become a tree, the tree becomes rectangles, and the rectangles bec
 Input runs the other way, from the host into the tree.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     CXML["menu.cxml"] --> MK["UIMarkup<br/>pugixml, validation"]
     CSS["menu.cstyle"] --> SS["UIStyleSheet<br/>rules and cascade"]
@@ -121,19 +122,20 @@ the files on the first `Update` that sees it. The host never names a UI file.
 stays. That is why a half-typed file does not blank the screen.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A["Reload"] --> B["Clear binder and styler"]
     B --> C{"Markup parses?"}
-    C -->|no| D["Keep old tree<br/>rebuild binder and styler on it<br/>record errors"]
+    C -->|no| D["Keep old tree<br/>rebuild binder and<br/>styler on it<br/>record errors"]
     C -->|yes| E{"Stylesheet parses?"}
     E -->|no| F["Keep previous rules<br/>record errors"]
     E -->|yes| G["Replace rules"]
-    F --> H["Apply sheet, then inline styles"]
+    F --> H["Apply sheet, then<br/>inline styles"]
     G --> H
-    H --> I["Build repeat pools and tab views"]
-    I --> J["Rebuild binder<br/>resolve sources, apply values"]
+    H --> I["Build repeat pools<br/>and tab views"]
+    I --> J["Rebuild binder<br/>resolve sources,<br/>apply values"]
     J --> K["Rebuild interaction styler"]
-    K --> L["Call the bind callback, if any"]
+    K --> L["Call the bind<br/>callback, if any"]
 ```
 
 `UIAssetDocument::Update` compares modification time and size of both files every 0.25 seconds and
@@ -228,10 +230,11 @@ scaled, because their parent already was.
 source and a property index, then compares integer versions every frame.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     G["Game code<br/>src.SetInt"] -->|"bumps version"| S["UIDataSource"]
     S -->|"UpdateToTarget"| B["UIBinder entries"]
-    B -->|"text, style, if, classes, value"| E["UIElement"]
+    B -->|"text, style, if,<br/>classes, value"| E["UIElement"]
     E -->|"UpdateToSource<br/>push-*, bind-value"| S
     E -->|"on-click fires"| A["Named action"]
     A --> G
@@ -251,6 +254,7 @@ over the data by copying row values into slot sources. It refreshes when the lis
 version or the offset changes.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     L["UIList inventory<br/>12 rows"] --> P["UIRepeatPool<br/>offset 3, count 4"]
     P --> S0["slot 0: row 3"]
@@ -282,10 +286,11 @@ A held button can be captured. While captured, the drag continues outside the el
 pointer dispatch is skipped.
 
 ```mermaid
+%%{init: {"state": {"wrappingWidth": 1000}}}%%
 stateDiagram-v2
     [*] --> None
-    None --> ScrollThumb: press on a scrollbar thumb
-    None --> ScrollTrack: press on a scrollbar track, pages once
+    None --> ScrollThumb: press on a<br/>scrollbar thumb
+    None --> ScrollTrack: press on a scrollbar<br/>track, pages once
     None --> Slider: press on a slider
     ScrollThumb --> None: button up
     ScrollTrack --> None: button up
@@ -298,6 +303,7 @@ stateDiagram-v2
 A key press is offered to each consumer in turn, and the first that wants it ends the search.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     K["Key press"] --> E{"KeyDown handler<br/>stopped it?"}
     E -->|yes| X["Done"]
@@ -307,7 +313,7 @@ flowchart TD
     S -->|yes| X
     S -->|no| P{"Page keys and<br/>a scroller?"}
     P -->|yes| X
-    P -->|no| N["Enter activates, Escape is Back,<br/>arrows move focus, Tab cycles focus"]
+    P -->|no| N["Enter activates,<br/>Escape is Back,<br/>arrows move focus,<br/>Tab cycles focus"]
 ```
 
 `focus-scope="true"` marks a panel that traps focus while it is visible and restores the previous
@@ -338,6 +344,7 @@ load. See [Rendering-OpenGL](Rendering-OpenGL.md).
 `UIPass` needs an OpenGL context and `Renderer::RenderFrame`. Two paths never call it.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A{"Which host?"} -->|Player| B{"Native Vulkan?"}
     A -->|"Editor Game view"| C{"Native Vulkan?"}

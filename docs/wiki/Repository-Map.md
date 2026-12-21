@@ -7,6 +7,7 @@ Where everything lives, and which directory a change belongs in.
 ## Top level
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Root["repository root"] --> General["General purpose"]
     Root --> Titles["Titles"]
@@ -66,6 +67,7 @@ flowchart LR
 ## Inside the title
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Assets["Assets/<br/>character JSON, models, menu"] --> Data
     Kernel["Kernel/<br/>integers only"] --> Game["Game/<br/>session, replay, search"]
@@ -84,6 +86,7 @@ The arrows are link dependencies: the Game library links the Kernel and Data lib
 Editing the wrong copy is the most common false trail in this repository.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart LR
     Src["Source<br/>Editor/src/Exported<br/>Games/UntitledFighter/Assets"]
     Src -->|"runtime_assets target"| Run["Beside the executables<br/>build/bin/CONFIG/Exported"]
@@ -98,11 +101,12 @@ flowchart LR
 ## Where does my change go?
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     Q1{"Does it mention a fighter,<br/>a hitbox or a move?"} -->|yes| Q2{"Can it change the<br/>outcome of a match?"}
     Q1 -->|no| Q3{"Does a shipped game need it?"}
     Q2 -->|yes| K["Kernel/, as an opt-in field<br/>read by Data/"]
     Q2 -->|no| P["Presentation/, Modes/<br/>or the title's Editor/"]
     Q3 -->|yes| E["Engine/"]
-    Q3 -->|no| T["Editor/, Launcher/ or Cooker/"]
+    Q3 -->|no| T["Editor/,<br/>Launcher/ or<br/>Cooker/"]
 ```
