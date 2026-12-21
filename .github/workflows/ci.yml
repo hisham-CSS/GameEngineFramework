@@ -120,6 +120,12 @@ jobs:
         # escape for the deliberately absent.
         run: python scripts/check_docs.py
 
+      - name: The wiki gate — the API reference names things that exist
+        # ADR-025. Fails on a documented symbol its header does not contain, a
+        # public header no page covers, or a dead page link. Self-test first,
+        # for the reason the two gates above give.
+        run: python scripts/wiki.py self-test && python scripts/wiki.py check
+
       - name: The clips gate — exported animations carry the frame counts the data says
         # ROADMAP M3.3a / ADR-019 D2. Reads the committed Blender-exported paddle
         # (tests/fixtures/models/paddle_blender.gltf) with the standard library

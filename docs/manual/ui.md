@@ -1,6 +1,6 @@
 # In-game UI and the 2D layer
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
 The engine ships two related things:
 
@@ -16,18 +16,26 @@ The UI model is modelled on web front-end and Unity's UI Toolkit: markup
 values, and C++ for behaviour. If you know CSS flexbox, you already know this
 system.
 
+For diagrams of how the parts fit together, see the wiki's
+[UI Toolkit](../wiki/UI-Toolkit.md) page. For signatures and the complete
+attribute and property lists, see [API: UI and 2D](../wiki/API-UI.md).
+
 > This is not the *editor's* UI. The editor is ImGui (immediate mode); this is
-> the UI your **game** draws, and it renders in both the editor's Game view and
-> the shipped Player.
+> the UI your **game** draws. It renders in the editor's Game view and the shipped
+> Player, but **only through the OpenGL renderer**: under native Vulkan, or with
+> the Game view's "Vulkan RT" box ticked, it neither updates nor draws. See
+> [where the UI does and does not draw](../wiki/UI-Toolkit.md#where-the-ui-does-and-does-not-draw).
 
 ---
 
 ## Quick start
 
-**UI is scene content.** The shipped sample is an entity named `HUD` in the
-default scene, carrying a `UIDocumentComponent` that points at
-`Exported/UI/hud.cxml` + `hud.cstyle`. Nothing in the editor or the player installs
-it — select `HUD` in the Hierarchy and you are looking at the whole thing.
+**UI is scene content.** Open `Exported/menu.json`: its entity named `Menu` carries
+a `UIDocumentComponent` that points at `Exported/UI/menu.cxml` + `menu.cstyle`.
+Nothing in the editor or the player installs it — select `Menu` in the Hierarchy
+and you are looking at the whole thing. A second sample, `Exported/UI/hud.cxml` +
+`hud.cstyle`, shows every component; no shipped scene uses it, so add it to an
+entity yourself to see it.
 
 To put UI in your own scene: select an entity, **Add Component ▸ UI Document**,
 and give it a markup path. That is the entire integration.
@@ -74,10 +82,8 @@ Bindings run **before** layout so a changed label is measured at its new width
 on the frame it changes; a `setText` from an input handler never was — it lands
 after the solve and paints at the previous frame's size.
 
-> **Upgrading an existing scene.** The `HUD` entity ships in the default
-> `scene.json`, but a scene you saved earlier will not have it — saved scenes
-> are never overwritten by a build. Add it in one step: select any entity and
-> use **Add Component ▸ UI Document**, which seeds the sample's paths for you.
+> **Seeing the HUD sample.** Select any entity and use **Add Component ▸ UI
+> Document**, which seeds the paths of `hud.cxml` and `hud.cstyle` for you.
 
 ---
 
@@ -234,14 +240,15 @@ other pseudo-class, and variables. Both fail the parse, and a failed parse
 rejects the whole sheet rather than leaving a `.btn:focus` rule that quietly
 applies all the time.
 
-**At-rules are not supported and are not detected**, which is worse. The parser
-has no concept of `@`: it reads from the start of a rule to the next `{` as a
-selector list, so `@media screen` becomes a compound whose type name is
-`@media` and matches nothing. A statement at-rule is worse still — `@import
-"theme.cstyle";` has no brace of its own, so the scan runs past it into the
-following rule and absorbs it, and `@import "theme.cstyle"; .btn` parses as a
-perfectly valid three-part descendant selector. Nothing is reported and the
-`.btn` rule silently stops matching. Keep at-rules out of `.cstyle` files.
+**At-rules are not supported, and are not recognised as such.** The parser has
+no concept of `@`: it reads from the start of a rule to the next `{` as a
+selector list. A block at-rule with rules inside it, such as `@media`, is
+rejected, but with an error about a property inside the block rather than about
+the `@`. A statement at-rule is worse — `@import "theme.cstyle";` has no brace
+of its own, so the scan runs past it into the following rule and absorbs it, and
+`@import "theme.cstyle"; .btn` parses as a perfectly valid three-part descendant
+selector. Nothing is reported and the `.btn` rule silently stops matching. Keep
+at-rules out of `.cstyle` files.
 
 **Property inheritance** is not supported: no property cascades from parent to
 child. Every element is styled independently, and a context selector constrains
@@ -290,8 +297,11 @@ bindings are re-applied straight after, so both keep working.
 
 Everything else written straight into `style()` from C++ **does not survive a
 state change** on such an element. Only elements some pseudo rule can actually
-reach are watched, so this caveat is confined to exactly the elements an author
-opted in — and the fix is to author it as a class, a binding, or a rule.
+reach are watched, so a sheet without combinators confines this caveat to the
+elements an author opted in. With any combinator in the sheet, a state change
+resets the changed element's **whole parent subtree**, because `.a:hover + .b`
+can reach a sibling. The fix is to author the value as a class, a binding, or a
+rule.
 
 `:focus` matches the one element holding keyboard focus. `:disabled` matches a
 disabled element **and everything inside it**, so greying out a panel greys out
@@ -324,9 +334,9 @@ arrives as `TextInput` already decoded, which is the only way layouts, dead keys
 and IMEs work. Use `Font::AppendUTF8` to build `kb.text` from the codepoints
 your windowing layer hands you.
 
-**Focus.** `focusable="true"` puts an element in the tab order; `Button` and
-`TextField` are focusable by default because that is what those words mean, and
-a plain `Element` is not, because a tab order full of panels is worse than none.
+**Focus.** `focusable="true"` puts an element in the tab order; `Button`,
+`TextField` and `Slider` are focusable by default because that is what those
+words mean, and a plain `Element` is not, because a tab order full of panels is worse than none.
 Clicking focuses the nearest focusable **ancestor** of what was hit — the same
 reasoning that makes events bubble — and clicking nothing focusable clears
 focus, which is what makes a field commit when you click away.
@@ -362,9 +372,7 @@ rules for it live, because the pad's B runs the same code.
 | `FocusIn` / `FocusOut` | the element gaining/losing focus | no (like the DOM) |
 | `KeyDown` | the focused element | yes |
 | `TextInput` | the focused element | yes |
-| `ValueChanged` | the control that was edited | yes |
-
----
+| `ValueChanged` | the text field that was edited (a slider does not fire it) | yes |
 
 ---
 
@@ -568,7 +576,7 @@ character — which is the classic way text fields corrupt anything but ASCII.
 | Ctrl+A | selects all (a bare `a` stays typeable) |
 | Ctrl+C / X / V | copy, cut, paste — see below |
 | Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z | undo, redo |
-| click | places the caret at the nearest character boundary (not on a masked field — see above) |
+| click | places the caret at the nearest character boundary (not on a masked field — see above). In a multi-line field only the horizontal position is used, so a click below the first line lands wrongly |
 | Tab | **leaves** the field — it is not consumed |
 
 Editing runs as a **default action**: the `KeyDown` or `TextInput` event is
@@ -650,8 +658,6 @@ a field). The caret blinks on a one-second cycle and is reset to solid on every
 edit, because a caret blinking to its own schedule while you type reads as
 dropped input. Drive it by calling `doc.AdvanceTime(dt)` once per frame, and
 pass the font to `UpdatePointer` so a click can place the caret.
-
----
 
 ---
 
@@ -1325,7 +1331,9 @@ would describe the pool rather than the list. Window it by hand with
 
 An idle frame is one integer compare per source plus one per binding — no
 allocations, no tree walks, no string work. Only a write that can change a
-**box** triggers a re-layout, so a bound colour never does.
+**box** is meant to trigger a re-layout. The binder exempts `color` and
+`background-color` only; any other bound style property, `border-color`
+included, lays out again when it changes.
 
 **That price holds only while nothing in play is polled.** A polled property has
 no version to compare against, so the binder must read it and re-apply every
@@ -1583,28 +1591,25 @@ With Screen* first.
 The same applies to any scene saved before this feature existed: a `uiDocument`
 with no `uiScaleMode` key loads as `Constant`, because the serializer defaults a
 missing key to the component's own default
-(`SceneSerializer.cpp`). The shipped sample scene sets it explicitly.
+(`SceneSerializer.cpp`). The shipped `menu.json` sets it explicitly.
 
 | Field | |
 |---|---|
 | **Scale Mode** | `Constant` (authored pixels are screen pixels) or `Scale With Screen` |
-| **Reference** | the resolution your stylesheet's pixels were written for. Default 1920x1080; both shipped documents declare **1280x720** |
+| **Reference** | the resolution your stylesheet's pixels were written for. Default 1920x1080; the shipped menu declares **1280x720** |
 | **Match** | `0` follows width, `1` follows height, between blends the two |
 
-Both shipped documents — the sample HUD and the main menu — declare `1280x720`,
-which is the player's own window size, so in the shipped player the scale is
-exactly `1.0` whichever match they use: an authored pixel is a real pixel and
-nothing resamples. Picking a reference the game never actually runs at is a
-quiet way to make all your text soft, which is what the sample HUD did while it
-declared 1920x1080.
+The shipped menu declares `1280x720`, which is the player's own window size, so
+in the shipped player the scale is exactly `1.0` whichever match it uses: an
+authored pixel is a real pixel and nothing resamples. Picking a reference the
+game never actually runs at is a quiet way to make all your text soft.
 
-They differ on the **match**, deliberately, and the difference is instructive.
-The HUD follows width (`0`): its furniture is anchored to the edges and runs out
-of horizontal room first, and an ultrawide should show *more*, not bigger. The
-menu follows height (`1`), because it is a centred column and height is what
-constrains it — following width, a 5120x1440 gave a settings panel 2880 real
-pixels across and verbs at four times their authored size. Same reference, two
-shapes, two answers. The blend is in log space, so a match of
+Choose the **match** by the shape of the document. A HUD should follow width
+(`0`): its furniture is anchored to the edges and runs out of horizontal room
+first, and an ultrawide should show *more*, not bigger. The menu follows height
+(`1`), because it is a centred column and height is what constrains it —
+following width, a 5120x1440 gave a settings panel 2880 real pixels across and
+verbs at four times their authored size. The blend is in log space, so a match of
 `0.5` on a surface that halved in width and doubled in height gives exactly `1.0` —
 the geometric mean. A linear blend would give `1.25` and visibly favour whichever
 axis grew.
@@ -1656,8 +1661,8 @@ you can see*, not a fixed distance.
 `kUIFontAtlasPixels` (`Engine/src/render2d/Font.h`), and every size on screen is
 that atlas scaled. Measurement stays exact at every scale (`Font::Measure` is
 linear in its scale argument), so layout is never wrong — only crispness suffers,
-and only when magnifying. A pixel-height-keyed font cache is the real fix and is
-not built yet.
+and only when magnifying. There is no font cache keyed by pixel height, which is
+what fixing that would take.
 
 That is why the atlas is baked at **48px** rather than at body-text size: a menu
 title wants around 40px, and there is no `font-size`, `font-family` or
@@ -1731,6 +1736,9 @@ fixed pixel height and packs it with stb_rect_pack, retrying larger atlases
 (512 → 4096) until the requested size fits. `Renderer2D::DrawText` takes the
 **top-left** of the text box, not the baseline, so it drops straight into a
 layout rect. UTF-8 input; undecodable bytes become U+FFFD. `\n` starts a line.
+
+**Only codepoints 32 to 126 are baked.** Anything else, U+FFFD included, draws
+nothing and takes no width. A `TextField` still accepts and stores it.
 
 Glyphs need no separate shader path: the atlas is uploaded with a swizzle that
 makes it read as `(1,1,1,coverage)`, so a glyph is just a white sprite with an
@@ -1927,8 +1935,9 @@ texture, clip rect, or buffer capacity forces it; sort layer is applied as a
 stable sort before flushing, so you can emit in any order. `stats()` reports
 draw calls, quads and flushes per frame.
 
-`Begin*`/`End` capture and restore every GL bit the 2D layer touches. That is
-load-bearing: the 3D pipeline runs passes in a bare loop with no inter-pass
+`Begin*`/`End` capture and restore blend, depth test, depth mask, culling,
+scissor and viewport. They do **not** restore the bound program, vertex array or
+textures. The part they do restore is load-bearing: the 3D pipeline runs passes in a bare loop with no inter-pass
 reset, so a leaked blend or depth state would corrupt the next pass.
 
 ---

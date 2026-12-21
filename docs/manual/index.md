@@ -1,15 +1,15 @@
 # Cat Splat Engine — Manual
 
-Verified: 2026-09-02 @ 3d8c055
+Verified: 2026-12-21 @ 5a3a55d
 
-A C++17 / OpenGL 3.3 game engine with an editor, a standalone player, a headless
-asset cooker, and one title — a deterministic rollback fighting game — under
+A C++17 game engine with OpenGL 3.3 and Vulkan ray tracing renderers, an editor,
+a project launcher, a standalone player, a headless asset cooker, and one title — a deterministic rollback fighting game — under
 `Games/`.
 
-This manual explains how the engine works and how to build things with it. There
-is no per-class API reference: the public surface is one façade header
-(`Engine/include/Engine.h`), and the header comments are where the contracts and
-the reasons live. Read those.
+This manual is about USING the engine, step by step. How each system works inside,
+and the API reference for C++ and C#, are the [wiki](../wiki/Home.md)'s job
+([ADR-025](../adr/ADR-025-the-wiki-is-built-from-the-tree.md)). When you need the
+reason behind a contract, read the header comment.
 
 Four documents outside this manual answer questions it deliberately does not:
 
@@ -37,6 +37,18 @@ Four documents outside this manual answer questions it deliberately does not:
 | [Physics](physics.md) | Rigid bodies, colliders, triggers, collision events, and swapping backends |
 | [Scenes and Shipping a Build](scenes-and-shipping.md) | Saving scenes, changing scene at runtime, the startup scene, and packaging a standalone game |
 | [The Fighting-Game Core](fighting-core.md) | The integer gameplay kernel, character files and their load assertions, `MatchBuilder` and its loss table, the rollback session seam, and the combo prover panel |
+
+These systems have no manual page. Their wiki page is where they are explained:
+
+| Wiki page | Covers |
+|---|---|
+| [C# scripting](../wiki/CSharp-Scripting.md) | Writing behaviours, the SDK, hot reload |
+| [Animation](../wiki/Animation.md) | The state machine, crossfades and blend trees |
+| [ECS and scenes](../wiki/ECS-and-Scene.md) | Prefabs and component reflection |
+| [Vulkan ray tracing](../wiki/Vulkan-Ray-Tracing.md) | The second renderer |
+| [Hub launcher](../wiki/Hub-Launcher.md) | Creating and opening projects |
+| [Build and export](../wiki/Build-and-Export.md) | Hardware profiles and the exporters |
+| [Fighter Studio](../wiki/Fighter-Studio.md) | Authoring moves and hitboxes |
 
 ## Systems reference
 
@@ -69,7 +81,9 @@ engine predictable:
   deliberately separate.
 - **Third-party libraries stay behind seams.** Physics is the clearest case:
   no Jolt or PhysX type appears in any engine header, so a backend can be
-  swapped at runtime and a new library added without touching call sites.
+  swapped at runtime and a new library added without touching call sites. The
+  same shape covers scripting, audio and the graphics API
+  ([Backend seams](../wiki/Backend-Seams.md)).
 - **The editor and the player share their engine-side setup.** Anything
   installed for one is installed for the other, so "works in Play" and "works
   in the shipped game" cannot drift apart.

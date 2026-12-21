@@ -112,6 +112,11 @@ human-gated only: the R6 second look at thirteen rows, and PR #7's merge.
 One at a time. The next unblocked WP is always the top `[ ]` in milestone
 order — which, under the 2026-08-21 reorder, is the sequence named above.
 
+Between 2026-12-15 and 2026-12-17 the work went into the engine instead; it is
+recorded under [EV2](#ev2--engine-v2-landed-december-2026-its-follow-ups-are-open).
+M2.6's host, `GameModeHost`, is still not in the tree. Whether EV2's open items
+come before M2.6 is the author's call.
+
 ## Legend
 
 `[ ]` not started · `[~]` in flight · `[x]` done (commit) · `[-]` dropped (why) ·
@@ -1296,6 +1301,71 @@ mannequin and M3.5a's room are unblocked from that date.
   [ADR-020](adr/ADR-020-the-bounded-lift.md) clause (ii) lets ONE body (M3.3e)
   precede it.
 
+## EV2 — Engine v2 *(landed December 2026; its follow-ups are open)*
+
+The decision is [ADR-024](adr/ADR-024-engine-v2-architecture.md). How each
+system works is in `docs/wiki/`. This section is only what landed and what is
+open. It was written by reading the code on 2026-12-21; an item says **observed**
+where the program was run, and is otherwise traced in source, not reproduced.
+The first step on any traced item is the failing test.
+
+**Landed**
+
+- `[x]` **Logging, reflection, prefabs, SceneRuntime** — 7b76dc6, 1a9e434, f8208e0, d3e6890
+- `[x]` **Asset database, cooked formats, `.pak`, cook and pack commands** — e91bceb
+- `[x]` **The RHI seam, RenderGraph, Slang, NVRHI Vulkan** — 9a6a235, 68cad67, dd3d72a
+- `[x]` **The Vulkan ray tracing renderer, and native Vulkan Editor and Player** — e4ad607, 32dde47, 31a28d3
+- `[x]` **C# through CoreCLR, the SDK and its generator, WASM** — 87bb74c, e911e2c, d163454, 4fd1bbc, abc4099, 3a3844e
+- `[x]` **Cat Splat Hub and the hardware exporter** — ff86b71, 0bfa44c
+- `[x]` **Animation state machine, blend trees, glTF PBR** — 1334523, 12e231e
+- `[x]` **The platformer demo and the fighting game authoring suite** — 1ba7dcd, 5a3a55d
+
+**Open: what stops a build from working**
+
+- `[ ]` **EV2.1 The in-game UI and game modes draw under Vulkan.** *(M)* Observed:
+  `Player --vulkan` shows the title's menu scene with no menu and logs nothing,
+  because the `SetUIDraw` callback in `Player/src/PlayerMain.cpp` belongs to the
+  OpenGL renderer. The checked-in `project.json` asks for Vulkan and a build sets
+  `startupSceneFromBuild`, so an exported fighter meets this by default. Until it
+  is done the Player should at least say so. Done when a `gl`-class test
+  reads UI pixels back from the Vulkan path.
+- `[ ]` **EV2.2 One boot order, and a project without the fighter can boot.** *(S)*
+  `PlayerMain.cpp` puts the linked title's front end above `project.json` even when
+  `startupSceneFromBuild` is set, which `BuildPipeline.h` promises is not so. If
+  that front-end scene is not in the bundle, the load fails and the Player exits.
+- `[ ]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean.** *(M)*
+  With the pak on and loose files off, `HardwareProfile.cpp` packs only
+  `project.json`. No host mounts a pak. The exporter does not read
+  `Player/unshipped_assets.txt`, so it can ship the unlicensed backpack.
+- `[ ]` **EV2.4 `cmake --install` works on Linux.** *(S)* `Player/CMakeLists.txt`
+  globs `*.dll` and is fatal when it finds none.
+
+**Open: what loses work or state**
+
+- `[ ]` **EV2.5 A prefab keeps its Animator graph and script values**, and an instantiated
+  model has bounds, so OpenGL can draw it. *(M)*
+- `[ ]` **EV2.6 Entities spawned at run time get a script and a body, and a destroyed one
+  gives its body back.** *(M)* Both are created only in `Build`.
+- `[ ]` **EV2.7 A collider `offset` survives the first step** in the Jolt and PhysX
+  backends, which bake it into the body position. *(S)*
+- `[ ]` **EV2.8 A throwing C# constructor or `OnDestroy` is reported, not fatal**
+  (`Scripting/CatSplat.SDK/RuntimeBridge.cs`). *(S)*
+- `[ ]` **EV2.9 The hub does not overwrite a `hub.json` it could not read.** *(S)*
+- `[ ]` **EV2.10 Texture paths edited in the Inspector are saved with the scene.** *(S)*
+
+**Open: where the two renderers disagree**
+
+- `[ ]` **EV2.11 GL reads packed metallic-roughness maps correctly.** *(S)* `frag.glsl`
+  samples `.r` for both; glTF packs roughness in G and metallic in B.
+- `[ ]` **EV2.12 Fog, tone mapper and saved exposure mean the same in both, or the editor
+  says which renderer honours them.** *(S)*
+
+**Open: claims in ADR-024 that no code backs yet**
+
+- `[ ]` **EV2.13 Decide each: build it or drop it.** DX12; WebGPU (the backend reports
+  success and draws nothing); BC7/BasisU; an Assimp-free Player; WASM export; a
+  renderer that uses RenderGraph; a host that uses `SceneRuntime`.
+
 ## Engine maintenance — done inside the milestones, not as a phase
 
 E1–E8 are recorded in [ADR-010 §3.3](adr/ADR-010-one-roadmap-one-rule.md). The
@@ -1396,8 +1466,7 @@ re-proposes them by accident.
 - Projectile pool — until a shipped character has one.
 - Asset mounts (ADR-007) — after M2, on its triggers.
 - Engine install/export (G4) — after M2.
-- Cook/pack pipeline, Lua hardening, Jolt determinism, renderer features beyond
-  skinning — ARCHITECTURE §2 conditions.
+- Lua hardening, Jolt determinism — ARCHITECTURE §2 conditions.
 - **A required CI job that HANGS rather than fails.** The Linux `apt-get` step
   once sat for 2h05m. Fixed at the source with a step timeout, retries and
   `DEBIAN_FRONTEND=noninteractive`. The *class* is not closed — only one step is

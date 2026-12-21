@@ -1,8 +1,8 @@
 # Rendering
 
-Verified: 2026-09-02 @ 8cf211b
+Verified: 2026-12-21 @ 5a3a55d
 
-The renderer draws one frame as a fixed sequence of passes: cascaded shadow
+The OpenGL renderer draws one frame as a fixed sequence of passes: cascaded shadow
 maps, a forward PBR pass into an HDR target, the sky, sorted transparency,
 bloom, a tonemap, and then a chain of LDR post effects (ink outline, colour
 grade, vignette, anti-aliasing) into the output framebuffer. Everything else —
@@ -12,6 +12,14 @@ the forward pass drives.
 This page explains that pipeline, the knobs that control it, and — importantly
 — which of those knobs actually change your frame time. The last section is
 measurement, not intuition, and it contradicts the obvious guess.
+
+> **Note** — this page covers the OpenGL renderer only. The engine also has a
+> hardware ray traced renderer on Vulkan, which the editor and player use when
+> the project's `renderBackend` is `Vulkan` or they start with `--vulkan`. It
+> reads the same scene but ignores shadow cascades, culling, LOD, instancing and
+> the UI pass. See [Vulkan ray tracing](../wiki/Vulkan-Ray-Tracing.md) for how it
+> works and a feature comparison, and
+> [Rendering (OpenGL)](../wiki/Rendering-OpenGL.md) for diagrams of this pipeline.
 
 ## The pass pipeline
 
@@ -38,7 +46,7 @@ flat vector of `IRenderPass` that runs in insertion order:
 | Order | Pass | Space | Does |
 |---|---|---|---|
 | 1 | `ShadowCSMPass` | — | Renders depth-only cascade maps from the sun |
-| 2 | `ForwardOpaquePass` | HDR | Shades the opaque scene into the HDR framebuffer, optionally behind a depth pre-pass (opt-in, off by default) |
+| 2 | `ForwardOpaquePass` | HDR | Shades the opaque scene into the HDR framebuffer, optionally behind a depth pre-pass (off by default; every quality tier except `Custom` turns it on) |
 | 3 | `SkyboxPass` | HDR | Draws the environment behind the scene, depth-tested `LEQUAL` |
 | 4 | `TransparentPass` | HDR | Blend-mode geometry only, sorted back-to-front, depth-primed then alpha-composited (the blend draw does not write depth); skipped when the frame has no blend geometry |
 | 5 | `BloomPass` *(if on)* | HDR | Bright-pass + blur, composited additively back into the HDR buffer |
@@ -144,6 +152,10 @@ void  setExposure(float e); // clamped to >= 0.01
 ```
 
 The editor exposes this as **Settings → Rendering → Environment → Exposure** (range 0.2–5.0).
+The slider edits `Scene::PostFX().exposure`, which is saved with the scene. The
+renderer never reads that field itself: the host copies it across with
+`setExposure`, as the editor does every frame. ACES is the only curve here; the
+scene's **Tone Mapper** choice applies to the Vulkan renderer alone.
 
 The HDR pipeline reallocates automatically whenever the output size changes —
 a window resize in the player, a Scene panel resize in the editor.
@@ -282,8 +294,9 @@ flat black. The engine bakes four things from an environment:
   direction from *Sun & Shadows*. Needs no asset, and is also the
   automatic fallback if an HDRi fails to load.
 Any equirectangular `.hdr` works. If a path fails to load, the engine falls
-back to the procedural sky and shows the error next to the field rather than
-going black.
+back to the procedural sky rather than going black, and prints the reason to
+standard output with an `[ibl]` prefix. (The panel has a line for the error
+next to the field, but it stays empty: the successful fallback bake clears it.)
 
 The default is a **pure sky** — sky only, with no ground, terrain, or buildings
 baked in. That is deliberate: a location-specific HDRi imposes someone else's
@@ -368,7 +381,12 @@ used instead.
 | `metallicTex` | `unsigned` | `0` | linear, R or RGB |
 | `roughnessTex` | `unsigned` | `0` | linear, R or RGB |
 | `aoTex` | `unsigned` | `0` | linear |
-| `emissiveTex` | `unsigned` | `0` | usually sRGB |
+| `emissiveTex` | `unsigned` | `0` | usually sRGB. Loaded, but this renderer never binds it: only the `emissive` colour shows |
+
+> **Gotcha** — `frag.glsl` reads the **red** channel of the metallic, roughness
+> and AO maps. glTF packs roughness in green and metallic in blue of one texture,
+> and the importer hands that same texture to both slots, so a packed glTF map
+> gives wrong metallic and roughness values here. Separate greyscale maps are fine.
 
 Presence helpers (`hasAlbedo()`, `hasNormal()`, …) test the ids. Materials are
 shared through `using MaterialHandle = std::shared_ptr<Material>;`.
@@ -503,11 +521,11 @@ cascades. Since `Renderer::Setup` already made that call at boot, the slider is
 adjusting a mode the pass is in, not switching it into one. To go back, call
 `setSplitMode(SplitMode::Fixed)`.
 
-> **Note** — this is also why `Renderer::CopyShadowSettingsFrom` (which the
-> editor uses to keep the Game view's second renderer in step with the Scene
-> view's) mirrors every other CSM setting but deliberately **not** the lambda:
-> copying it would silently switch the destination's split mode as a side
-> effect.
+> **Gotcha** — `Renderer::CopyShadowSettingsFrom`, which the editor uses to keep
+> the Game view's second renderer in step with the Scene view's, mirrors every
+> other CSM setting but **not** the lambda, because `setLambda` also selects the
+> split mode. The **Split Lambda** slider therefore changes the Scene view only;
+> the Game view stays at `0.7`.
 
 > **Gotcha** — the Fixed table used to be indexed such that the 5 % entry was
 > skipped, producing splits of `{15, 40, 100, 100}%`: cascade 0 stretched to
@@ -633,7 +651,7 @@ Under **Settings → Rendering → Lighting → Sun & Shadows** in the editor
 | Max Shadow Distance | 10–2000 | `setCSMMaxShadowDistance` |
 | Cascade Padding (m) | 0–50 | `setCSMCascadePadding` |
 | Depth Margin (m) | 0–50 | `setCSMDepthMargin` |
-| Stability Pos / Ang Epsilon | 0–0.5 m / 0–5° | `setCSMEpsilons` |
+| Stability Pos / Ang Epsilon | 0–0.5 m / 0–5° | `setCSMEpsilons` (only the angle has an effect; the movement margin replaced the position one) |
 | Update Budget (cascades/frame) | 0–cascades | `setCSMCascadeBudget` |
 | Far Re-render Interval (frames) | 1–4 | `setCSMDynamicIntervalCap` |
 | Slope / Constant Depth Bias | 0–8 / 0–16 | `setCSMSlopeDepthBias`, `setCSMConstantDepthBias` |
@@ -656,6 +674,9 @@ which is on by default with Unity-like values (`yaw -30°`, `pitch 50°`).
 > every frame with a constant value is free.
 
 ## Skinning — the CPU half
+
+Animation playback, state machines and blending are described in
+[Animation](../wiki/Animation.md). This section covers what the renderer needs.
 
 Skinning is the one renderer feature the showcase freeze admits ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D1; ARCHITECTURE §2). Its CPU half is in place since ROADMAP M3.2b–d and needs no GL: a model's `Skeleton` (joints parent-first, with bind and inverse bind), each skinned mesh's `SkinData` (four joint indices and weights per vertex, beside the static `Vertex`), and its `ClipSet` (integer frames of local transforms) all come out of `Model::Decode` — how, and what is refused, is in [Assets](assets.md).
 
@@ -742,7 +763,8 @@ empty and `uploadLods_` aliases the previous level's EBO. Meshes with fewer than
 ```c++
 int lod = 0;
 if (lodEnabled_) {
-    const float ratio = dist / (radius * lodDistanceScale_);
+    // lodDist is dist, except under an orthographic camera (see the size cull)
+    const float ratio = lodDist / (radius * lodDistanceScale_);
     lod = (ratio > 60.f) ? 2 : (ratio > 25.f) ? 1 : 0;
 }
 ```
@@ -849,7 +871,7 @@ struct DrawItem {
 };
 ```
 
-**The sort key** is, in order: `alphaMode`, then `doubleSided` (single-sided
+**The sort key** puts posed skinned items last, then orders by `alphaMode`, then `doubleSided` (single-sided
 first), then `shadingModel`, then `texKey`, then mesh pointer, then LOD, then
 view depth front-to-back. The three leading fields are cached from the resolved
 material so the comparator never re-resolves it, and they put the runs the depth
@@ -880,10 +902,10 @@ single run and render with whichever item happened to sort first.
 If an item has no material at all, `texKey` falls back to
 `Mesh::TextureSignature()`.
 
-**The run key** is `(texKey, mesh, lod, alphaMode, doubleSided, shadingModel)` —
-a run is a maximal span of consecutive items agreeing on all six, so it is
-homogeneous in textures, geometry, LOD, blend mode, cull state and shading
-model. A run of 2 or more becomes a single `glDrawElementsInstanced`; a run of 1
+**The run key** is `(texKey, mesh, lod, alphaMode, doubleSided, shadingModel, pose)` —
+a run is a maximal span of consecutive items agreeing on all seven, so it is
+homogeneous in textures, geometry, LOD, blend mode, cull state, shading model
+and pose. A static run of 2 or more becomes a single `glDrawElementsInstanced`; a run of 1
 is a plain `glDrawElements` with a `model` uniform.
 
 > **The rule behind all of this**: an instanced run is drawn with a *single*
@@ -926,7 +948,7 @@ with a no-op fragment shader and colour writes masked, then shades with
 pixel. The prepass program uses the *same* vertex shader as the colour pass, so
 `gl_Position` is bit-identical and `GL_EQUAL` is exact.
 
-It is **off by default**: early-Z already rejects most occluded fragments in
+It is **off by default**, but the Low, Medium and High quality tiers turn it on: early-Z already rejects most occluded fragments in
 roughly front-to-back scenes, so on typical content the extra geometry
 submission costs more than the shading it saves. Enable it for scenes with heavy
 fragment cost and bad depth ordering.

@@ -6,6 +6,8 @@ A scene is a JSON file describing every entity in your level plus the scene-leve
 
 Three traps in this pipeline have each cost real debugging time. They are called out as **Gotcha** notes below — read them before you ship anything.
 
+For how the build pipeline and the exporters work inside, and which targets run, read [Build and export](../wiki/Build-and-Export.md) in the wiki.
+
 ## The scene file
 
 Scenes are plain JSON written with `nlohmann::json` at two-space indent. The top level is an object with three keys:
@@ -13,10 +15,10 @@ Scenes are plain JSON written with `nlohmann::json` at two-space indent. The top
 | Key | Contents |
 | --- | --- |
 | `version` | Integer format version. Written from `SceneSerializer::kVersion` (currently `1`). |
-| `settings` | Scene-level lighting/shading/render state — the light (`lightDir`/`lightColor`/`lightIntensity`), PBR + map toggles, `instancingEnabled`, `iblEnabled`/`iblIntensity`, `lodEnabled`/`lodDistanceScale`, the projected-size cull (`smallCullEnabled`/`smallCullPixels`), `depthPrepass`, `aaEnabled`, the `qualityLevel` tier, an `environment` object (sky/IBL source, HDRi path, skybox + procedural sky colours), and a `postFX` object (vignette, ink outline, colour grade, bloom). |
+| `settings` | Scene-level lighting/shading/render state — the light (`lightDir`/`lightColor`/`lightIntensity`), PBR + map toggles, `instancingEnabled`, `iblEnabled`/`iblIntensity`, `lodEnabled`/`lodDistanceScale`, the projected-size cull (`smallCullEnabled`/`smallCullPixels`), `depthPrepass`, `aaEnabled`, the `qualityLevel` tier, an `environment` object (sky/IBL source, HDRi path, skybox + procedural sky colours), and a `postFX` object (tone mapper, exposure, fog, vignette, ink outline, colour grade, bloom). |
 | `entities` | Array of entity objects, in creation order. |
 
-Each entity object carries only the components that entity actually has: `name`, `parent`, `transform`, `model`, `noShadow`, `camera`, `light`, `rigidBody`, one of `boxCollider` / `sphereCollider` / `capsuleCollider` / `planeCollider`, `script`, `audioSource` (clip path, volume, pitch, loop, spatial, playOnStart, min/max distance), `audioListener` (a bare `true` tag), `uiDocument` (markup and stylesheet paths, `sortOrder`, `enabled`, `interactive`, and a `region` array of four surface fractions `[x, y, w, h]` — an omitted or malformed `region` means the whole surface), and `materialOverrides` (per-slot base colour, PBR scalars, transparency, and `shadingModel` + toon params). Model, audio-clip and UI markup/stylesheet paths are run through `PathIsContained` on load; a rejected path is dropped but the component survives, so the entity keeps its slot. (The script path is not checked here — it is sandboxed later, when the script runtime resolves it against the configured script directory.) See `Engine/src/core/SceneSerializer.cpp` for the exact per-component field lists.
+Each entity object carries only the components that entity actually has: `name`, `parent`, `transform`, `model`, `noShadow`, `camera`, `light`, `rigidBody`, one of `boxCollider` / `sphereCollider` / `capsuleCollider` / `planeCollider`, `script` (path, enabled, and the edited property values by type), `animator` (states, transitions, parameters), `audioSource` (clip path, volume, pitch, loop, spatial, playOnStart, min/max distance), `audioListener` (a bare `true` tag), `uiDocument` (markup and stylesheet paths, `sortOrder`, `enabled`, `interactive`, and a `region` array of four surface fractions `[x, y, w, h]` — an omitted or malformed `region` means the whole surface), `materialOverrides` (per-slot base colour, PBR scalars, transparency, and `shadingModel` + toon params, but not texture paths), and `reflected` (components registered through `ComponentRegistry`). Model, audio-clip and UI markup/stylesheet paths are run through `PathIsContained` on load; a rejected path is dropped but the component survives, so the entity keeps its slot. (The script path is not checked here — it is sandboxed later, when the script runtime resolves it against the configured script directory.) See `Engine/src/core/SceneSerializer.cpp` for the exact per-component field lists.
 
 Two structural rules are worth knowing if you ever hand-edit a file:
 
@@ -84,9 +86,9 @@ Scene persistence lives in the **File** menu on the editor's title bar (`EditorA
 
 Every scene-changing item — and the `Ctrl+S` shortcuts — is disabled while in Play mode. Saving mid-play would persist transient play state, and loading would be overwritten by Stop's snapshot restore anyway. `Ctrl+S` is also gated on not typing, so it stays a plain keystroke inside a text field.
 
-The **Settings** window has no scene section. Its three tabs are **Rendering**, **Editor** and **Audio**.
+The **Settings** window has no scene section. Its four tabs are **Rendering**, **Editor**, **Audio** and **Engine v2**.
 
-You can also act on a scene from the Asset Browser: double-click a `.json` scene to load it, or right-click for **Load Scene**, **Set as Startup Scene**, and **Copy Path**. Loading is blocked during play there too; setting the startup scene is safe at any time.
+You can also act on a scene from the Asset Browser: double-click a `.json` scene to load it, or right-click for **Load Scene**, and **Set as Startup Scene**. Loading is blocked during play there too; setting the startup scene is safe at any time.
 
 **New Scene is deliberately never empty.** It seeds a `Main Camera` and a ground plane with a `PlaneCollider`, because a camera-less scene leaves the Game view with nothing to render and drops the shipped player onto a free-fly diagnostic camera. Both report the problem now, but the fix is always to give the scene a camera.
 
@@ -109,7 +111,7 @@ New Scene is not a file load, so it does not go through the loader; it performs 
 
 ### The editor boots from the scene file
 
-The editor loads the same startup scene the player ships with — boot content comes from the scene file, never from code. This used to build a hardcoded demo grid at launch, which made the editor lie about what a scene contained: authored components (physics especially) looked like they "didn't save" when in fact the hardcoded scene had replaced them before you ever saw them.
+The editor loads the `startupScene` named in `Exported/project.json` — boot content comes from the scene file, never from code. This used to build a hardcoded demo grid at launch, which made the editor lie about what a scene contained: authored components (physics especially) looked like they "didn't save" when in fact the hardcoded scene had replaced them before you ever saw them.
 
 If the startup scene fails to load, the editor falls back to `createDefaultScene_`. Either way the outcome is shown as `bootStatus_` under **Settings > Editor**, at the top of the tab, so "why am I looking at this scene?" is answerable without reading the console.
 
@@ -198,12 +200,16 @@ Which to use: async for a scene a player waits on (a level, New Game), synchrono
 
 ## The startup scene and project.json
 
-Which scene the player boots is stored in `Exported/project.json`, read and written through `ProjectSettings` (`Engine/src/core/ProjectSettings.h`):
+The startup scene, the renderer and a few other project choices are stored in `Exported/project.json`, read and written through `ProjectSettings` (`Engine/src/core/ProjectSettings.h`):
 
 ```c++
 struct ENGINE_API ProjectSettings {
     std::string startupScene = "Exported/scene.json";
     float       masterVolume = 1.0f; // 0..1, scales the whole audio mix
+    bool        startupSceneFromBuild = false; // set in a bundle's copy
+    std::string scriptBackend = "";
+    std::string renderBackend = "OpenGL";
+    bool        enableRayTracing = true;
 
     static const char* DefaultPath() { return "Exported/project.json"; }
 
@@ -213,6 +219,8 @@ struct ENGINE_API ProjectSettings {
 ```
 
 `Load` treats a missing file as success — the defaults simply stand. Malformed JSON logs to `stderr` and returns `false`, again keeping the defaults.
+
+> **Gotcha:** the editor honours `startupScene`; the players built from this repository do not. They link the fighting game, and a linked title's front end comes first. See [Boot sequence](#what-the-player-does-at-boot).
 
 `masterVolume` is the global audio mix level, edited under **Settings > Audio** and clamped to `0..1`. Because it lives in `project.json` (not the scene), both the editor and the shipped player boot at the same volume, and it is unaffected by loading a different scene.
 
@@ -231,10 +239,12 @@ The file lives next to the assets specifically so it ships inside the packaged b
 
 Both write into the same output directory as the Editor, so a scene saved in the editor is immediately runnable in the player.
 
+`--vulkan` and `--opengl` choose the renderer ahead of `project.json`, and `--project <dir>` chooses the project folder. The steps below are the OpenGL path. The Vulkan path loads the same scene and runs the same physics, scripts and audio, but draws no in-game UI and no game modes, so steps 1 and 8 have no visible effect there.
+
 Boot sequence:
 
 1. `InitGL()`, then build the shader from `Exported/Shaders/vertex.glsl` and `Exported/Shaders/frag.glsl`. An invalid shader is fatal.
-2. **Pick the scene path.** Command line wins, then project settings: the scene is the **first argument that does not begin with `--`**, so `Player.exe path/to/scene.json` overrides `ProjectSettings::startupScene`, and a `--key` consumes the value after it — `Player.exe --slot 1 --port 47012 --peer 127.0.0.1:47011` boots the default scene and leaves every `--key value` pair on `Application::commandLine()` for a linked title's mode to read (`PlayerMain.cpp` names no key; the fighter's Versus lobby is the reader today — [fighting-core.md](fighting-core.md#the-modes-three-intents-one-presentation)). `project.json` is loaded either way, because the master volume comes from it too.
+2. **Pick the scene path.** Command line wins, then the linked title's front end (`Exported/UntitledFighter/menu.json` for the fighting game), then `ProjectSettings::startupScene`, which is reached only by a player with no title linked. The command-line scene is the **first argument that does not begin with `--`**, as in `Player.exe path/to/scene.json`, and a `--key` consumes the value after it — `Player.exe --slot 1 --port 47012 --peer 127.0.0.1:47011` boots the front end and leaves every `--key value` pair on `Application::commandLine()` for a linked title's mode to read (`PlayerMain.cpp` names no key; the fighter's Versus lobby is the reader today — [fighting-core.md](fighting-core.md#the-modes-three-intents-one-presentation)). `project.json` is loaded either way, because the master volume comes from it too.
 3. **Load the scene** with `SceneSerializer`. A failure is fatal and the message tells you to save one from the editor or pass a path.
 4. **Re-apply the saved quality tier** unless it is `Custom`. The CSM half of a tier (cascade count and base resolution) lives on the Renderer and is not serialized, so without this the shipped game would boot with default shadows.
 5. **`scene.UpdateTransforms()` before building physics.** A freshly loaded scene has dirty Transforms whose cached world matrices are still identity, and bodies are built from world poses. Building first put the ground (authored at `y = -3`, scaled 300×) at the origin as a 1×1 box, so everything fell straight past it. `PhysicsWorld::Build` is now robust to this on its own, but the ordering is still the honest way to express it.
@@ -301,10 +311,10 @@ This is the one home for it. `docs/manual/assets.md` and
 
 `cmake/stage_runtime_assets.cmake` copies assets next to the executables. It splits content into two classes and treats them differently:
 
-- **Static assets** (every *subdirectory* of `Editor/src/Exported/` — today `Env/`, `Fonts/`, `Icon/`, `Layouts/`, `Model/`, `Scripts/`, `Shaders/`, `UI/`) are owned by the source tree and re-copied every build, so shader, model, script and UI edits show up. The script globs the subdirectories rather than naming them: the list used to be hardcoded, and adding `Scripts/` and then `Env/` each silently shipped a feature whose assets never reached the runtime directory.
+- **Static assets** (every *subdirectory* of `Editor/src/Exported/` and of the title's `Games/UntitledFighter/Assets/`) are owned by the source tree and re-copied every build, so shader, model, script and UI edits show up. The script globs the subdirectories rather than naming them: the list used to be hardcoded, and adding `Scripts/` and then `Env/` each silently shipped a feature whose assets never reached the runtime directory.
 - **Authored files** (`*.json` — anything the editor writes at runtime into the same directory) are seeded **only when missing**.
 
-There is exactly one staging target, `runtime_assets`, defined in the root `CMakeLists.txt` and depended on by `Editor`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` (`Cooker/CMakeLists.txt`). Every executable that shares the output directory takes a dependency on that one target rather than copying for itself: concurrent copies into the same directory race under Ninja, so one writer is the rule. A fifth consumer added later belongs on the same `add_dependencies(... runtime_assets)` line, never on a copy step of its own.
+There is exactly one staging target, `runtime_assets`, defined in the root `CMakeLists.txt` and depended on by `Editor`, `Launcher`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` (`Cooker/CMakeLists.txt`). Every executable that shares the output directory takes a dependency on that one target rather than copying for itself: concurrent copies into the same directory race under Ninja, so one writer is the rule. Another consumer added later belongs on the same `add_dependencies(... runtime_assets)` line, never on a copy step of its own.
 
 > ### Gotcha 2 — authored `.json` files are staged only-if-missing
 >
@@ -314,9 +324,12 @@ There is exactly one staging target, `runtime_assets`, defined in the root `CMak
 
 ## Producing a bundle: the editor, and nothing else
 
-**The editor produces the player.** *File > Build Settings > Build* is the one
-entry point, and it is the one that asks the questions that matter
-([ADR-008](../adr/ADR-008-editor-produces-the-player.md)).
+**The editor produces the player.** *File > Build Settings* is the entry point
+([ADR-008](../adr/ADR-008-editor-produces-the-player.md)). This section is about
+its **Build** button, under **Advanced: Rebuild C++ Player from Source (CMake)**,
+which compiles, installs and checks a bundle. **Export Build** in the same window,
+and the Hub's export, copy an already built player and check nothing. They are
+compared in [Build and export](../wiki/Build-and-Export.md#three-ways-to-make-a-bundle).
 
 There used to be a second door: five `CPACK_*` variables and `include(CPack)` in
 the root `CMakeLists.txt` gave the build a `package` target and `cpack -G ZIP`.
@@ -324,9 +337,10 @@ Both routes went through the *same* install rules and therefore agreed about the
 file list — they disagreed about everything that happens before it. The Build
 action refuses a build whose configuration is not the one this tree was generated
 for, whose scene list is empty or names a scene that fails
-`SceneSerializer::Validate` or sits outside the asset root, whose output
-directory is inside the build tree, or whose first scene is not the one it says
-the game boots into. `cpack` asked none of that: run it on a tree the editor had
+`SceneSerializer::Validate` or sits outside the asset root, or whose output
+directory is inside the build tree. It does not check that the title's front end
+scene is in the list, so list `Exported/UntitledFighter/menu.json` first yourself:
+a bundle without it stops at startup. `cpack` asked none of that: run it on a tree the editor had
 never saved in and it printed a warning, shipped the source-tree defaults instead
 of your scenes, and **exited 0**. A game with the wrong level in it and a green
 exit code is the failure this pipeline exists to make impossible, so CPack is
@@ -344,6 +358,9 @@ command `BuildPipeline.cpp` runs:
 ```
 cmake --install <build-tree> --config Release --prefix <output-dir>
 ```
+
+It works on Windows only: the install step looks for `*.dll` files and stops with
+an error when there are none.
 
 Two vcpkg knobs sit either side of it, and they are independent:
 `X_VCPKG_APPLOCAL_DEPS_INSTALL` is **OFF** and so is the build-time one, because
@@ -396,8 +413,8 @@ The Editor and the Cooker have no install rules — the bundle is the game, not 
 
 1. Open the scene in the editor and confirm the **Game** view renders (not "No camera in the scene.").
 2. **File > Save Scene**, then **File > Set Current Scene as Player Startup** if it is not already.
-3. Run `PlayerDebug.exe` from the same output directory and confirm the console prints `PLAYER: rendering from scene camera.`
-4. **File > Build Settings > Build**, in the same configuration you just authored in, and check the output for `Bundling editor-authored content from ...` rather than the `No editor-authored Exported/` warning.
+3. Run `PlayerDebug.exe Exported/scene.json`, with your scene's path, from the same output directory and confirm the console prints `PLAYER: rendering from scene camera.`
+4. List `Exported/UntitledFighter/menu.json` and your scenes in **File > Build Settings...**, open the **Advanced** header and press **Build**, in the same configuration you just authored in, and check the output for `Bundling editor-authored content from ...` rather than the `No editor-authored Exported/` warning.
 5. Run `Player.exe` from the output directory — on a machine that has never had this tree on it, if you can.
 
 ## Source reference
@@ -413,8 +430,8 @@ The Editor and the Cooker have no install rules — the bundle is the game, not 
 | `Editor/src/EditorApplication.cpp` | File menu (new/open/save/startup scene), boot-from-scene-file, load invalidation |
 | `Editor/src/panels/AssetBrowserPanel.cpp` | Scene context menu |
 | `Player/src/PlayerMain.cpp` | Player boot sequence |
-| `Player/CMakeLists.txt` | Player targets and the bundle's install rules |
-| `Editor/CMakeLists.txt` | `runtime_assets` staging target |
+| `CMakeLists.txt` | `runtime_assets` staging target |
 | `cmake/stage_runtime_assets.cmake` | Static-vs-authored staging policy |
-| `Player/CMakeLists.txt` | The install rules -- the only thing in the tree that assembles a bundle |
-| `Engine/src/core/BuildPipeline.h`, `.cpp` | What File > Build Settings > Build actually runs |
+| `Player/CMakeLists.txt` | Player targets and the install rules |
+| `Engine/src/core/HardwareProfile.h`, `.cpp` | What Export Build runs |
+| `Engine/src/core/BuildPipeline.h`, `.cpp` | What the Build button runs |

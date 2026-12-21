@@ -1,8 +1,8 @@
 # Post-processing & Quality Tiers
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
-After the scene is shaded, the renderer runs a chain of screen-space effects.
+After the scene is shaded, the OpenGL renderer runs a chain of screen-space effects.
 They fall into two groups by the colour space they work in:
 
 - **HDR effects** run *before* tonemap, on the linear `RGBA16F` scene buffer. **Bloom** is the only one today.
@@ -13,6 +13,13 @@ outline, colour grade and vignette live on `Scene::PostFX()`; FXAA has its own
 `Scene::GetAAEnabled()`/`SetAAEnabled()` flag, saved as `settings.aaEnabled`
 alongside the `postFX` block rather than inside it — and each self-skips when
 disabled.
+
+> **Note** — the Vulkan ray traced renderer reads the same `Scene::PostFX()`
+> settings but applies them in its own shader, so results differ slightly. It has
+> no FXAA. Two settings work **only** there: **Volumetric Fog** (`fog`, on by
+> default) and **Tone Mapper** (`toneMapper`: ACES, AgX or Neutral). Under OpenGL
+> both controls do nothing. See the comparison in
+> [Vulkan ray tracing](../wiki/Vulkan-Ray-Tracing.md#opengl-and-vulkan-compared).
 
 ## The LDR ping-pong chain
 
@@ -42,7 +49,7 @@ counted out automatically.
 The HDR framebuffer's depth attachment is a sampleable `GL_DEPTH_COMPONENT24`
 **texture** (`Renderer::makeDepthTex_`), published on the `PassContext` as
 `hdrDepthTex`. That's what lets depth-driven post effects read scene depth —
-the ink outline uses it today; depth-of-field and fog could reuse it.
+the ink outline is the only pass that uses it.
 
 ## Effects
 
@@ -96,6 +103,18 @@ A single HDRP-lite preset configures the whole render budget at once.
 `Renderer::ApplyQualityTier(level, scene)` fans it out into the perf-critical
 knobs — anti-aliasing, mesh LOD + distance, projected-size culling, the depth
 pre-pass, shadow cascades/resolution, and bloom.
+
+| Setting | Low | Medium | High |
+|---|---|---|---|
+| Anti-aliasing (FXAA) | off | on | on |
+| Mesh LOD distance scale | 0.6 | 1.0 | 2.0 |
+| Projected-size cull | 24 px | 8 px | off |
+| Depth pre-pass | on | on | on |
+| Bloom | off | on | on |
+| Shadow cascades | 2 | 3 | 4 |
+| Shadow base resolution | 1024 | 2048 | 4096 |
+
+These are OpenGL settings. Under the Vulkan renderer only bloom has an effect.
 
 Per the [performance measurements](performance.md), the target content is
 **vertex/instance-bound** and fill-heavy post dominates the integrated GPU, so

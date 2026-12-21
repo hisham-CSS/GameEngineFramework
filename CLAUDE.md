@@ -2,8 +2,9 @@
 
 Verified: 2026-08-17 @ 9f518c2
 
-Cat Splat Engine: a C++17 / OpenGL 3.3 engine (EnTT ECS, 11-pass renderer,
-in-game UI toolkit, three physics backends behind one seam) whose first title,
+Cat Splat Engine: a C++17 engine (EnTT ECS, an OpenGL 3.3 renderer and a Vulkan
+ray tracing one, in-game UI toolkit, C#/Lua/WASM scripting, three physics
+backends behind one seam) whose first title,
 **Untitled Fighting Game** under `Games/UntitledFighter/`, is a deterministic
 rollback fighter that doubles as the case study for a combo-termination paper.
 The engine's job is to make that proof visible and convincing.
@@ -16,17 +17,17 @@ The engine's job is to make that proof visible and convincing.
    simulation is worth looking at, and what would mean it is wrong. A WP that
    reaches one says so in its commit message.
 2. `docs/DETERMINISM.md` — the rules the simulation, build and data must obey,
-   each with how it is enforced. *(Created by ROADMAP M0.2; until then the
-   contract is `docs/ARCHITECTURE.md` §4.)*
+   each with how it is enforced.
 3. `docs/MAINTENANCE.md` — the change loop (failing test first, prove the fix by
    reverting it, build all four configurations) and the invariants that bite.
 4. `docs/STYLE.md` — comments say WHY and name the bug they prevent; tests are
    named as properties; diagnostics list what exists.
-5. `docs/ARCHITECTURE.md` and `docs/adr/` (or `docs/adr/ADR-*.md` before M0.4) — why
+5. `docs/ARCHITECTURE.md` and `docs/adr/` — why
    things are the way they are. ADRs are frozen records. **ADR-011** (mechanics
    are fields, not rules; visuals are a pure function of frame data) constrains
    every kernel, data and presentation change.
-6. `docs/manual/` — how to use a subsystem. `docs/archive/` — history; never
+6. `docs/wiki/` — how each system works and the API reference; the source of the
+   GitHub wiki (ADR-025). `docs/manual/` — how to use a subsystem. `docs/archive/` — history; never
    cite it as current.
 
 ## The session loop
@@ -40,8 +41,9 @@ The engine's job is to make that proof visible and convincing.
 3. Same commit: fix any doc sentence the change made false (search for the OLD
    name or path, not the new one); update ROADMAP; the header comment of any
    contract you changed.
-4. `python scripts/check_determinism_flags.py` and (once it exists)
-   `python scripts/check_docs.py` are green.
+4. `python scripts/check_determinism_flags.py`, `python scripts/check_docs.py` and
+   `python scripts/wiki.py check` are green. A public symbol you added, renamed or
+   removed has its row on the matching `docs/wiki/API-*.md` page.
 5. Commit with a message written for `git blame` in two years: what was wrong,
    what it cost, what you chose and what you did not. Never amend published
    history, never force-push, never skip hooks, never `continue-on-error`.

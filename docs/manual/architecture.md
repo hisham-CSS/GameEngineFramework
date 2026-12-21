@@ -1,16 +1,16 @@
 # Engine Architecture
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
-Cat Splat Engine is a C++17 / OpenGL 3.3 engine built as a shared library (`Engine.dll`) with several thin executables linked against it. This page explains what those executables are, how the engine splits responsibilities between `Application` and `Renderer`, exactly what happens in one frame, how the render passes are chained, where EnTT fits, and how the DLL boundary is drawn.
+Cat Splat Engine is a C++17 engine built as a shared library (`Engine.dll`) with several thin executables linked against it. It draws with OpenGL 3.3 by default, and can draw with Vulkan ray tracing instead. This page explains what those executables are, how the engine splits responsibilities between `Application` and `Renderer`, exactly what happens in one frame, how the render passes are chained, where EnTT fits, and how the DLL boundary is drawn.
 
-Read this before you write your own `Application` subclass or add a render pass.
+Read this before you write your own `Application` subclass or add a render pass. The wiki has the wider picture: [Architecture overview](../wiki/Architecture-Overview.md) for the library layers, [Frame lifecycle](../wiki/Frame-Lifecycle.md) for both render loops, and [API: core](../wiki/API-Core.md) for signatures.
 
 ---
 
-## The four executables
+## The executables
 
-Everything is declared in the top-level `CMakeLists.txt`. It adds seven subdirectories in dependency order — `ThirdParty`, `Net`, `Games/UntitledFighter`, `Engine`, `Editor`, `Player`, `Cooker` (plus `docs`, and `tests` when `ENABLE_TESTS` is on) — of which four produce programs. The `Player` directory builds **two** executables from one source file, so there are four programs in total.
+Everything is declared in the top-level `CMakeLists.txt`. It adds eight subdirectories in dependency order — `ThirdParty`, `Net`, `Games/UntitledFighter`, `Engine`, `Editor`, `Launcher`, `Player`, `Cooker` (plus `tests` when `ENABLE_TESTS` is on) — of which four produce programs. The `Player` directory builds **two** executables from one source file, so there are five programs in total.
 
 `Games/UntitledFighter` is a **title**, not part of the engine: a title may depend on the engine and never the reverse, and the root file enforces that direction with a configure-time boundary check over every general-purpose target. Delete that one `add_subdirectory` line and what is left is a general engine. See [The Fighting-Game Core](fighting-core.md).
 
@@ -19,9 +19,10 @@ Everything is declared in the top-level `CMakeLists.txt`. It adds seven subdirec
 | `Editor` | `Editor.exe` | console | The authoring tool. Links `Engine` plus `imgui` and `imguizmo`. Renders the scene into an offscreen target shown in its Scene panel. |
 | `PlayerDebug` | `PlayerDebug.exe` | console | The standalone game, with a terminal attached so `std::cout` logs are visible during development. |
 | `PlayerShipping` | `Player.exe` | `WIN32` (no console) | The same source as `PlayerDebug`, built with `MYCE_SHIPPING=1` and `OUTPUT_NAME "Player"`. This is what gets packaged. |
+| `Launcher` | `Launcher.exe` | console | Cat Splat Hub: manages projects and engine installs, and starts the other programs. Does not link `Engine`. See [Hub launcher](../wiki/Hub-Launcher.md). |
 | `AssetCooker` | `AssetCooker.exe` | console | Headless asset work. Links `Engine` but **never initializes GL** — every operation is CPU-only. Spawned by the editor as a child process. |
 
-All four targets write into the same `build/bin/<Config>` directory, so they share one `Engine.dll` and one `Exported/` asset folder. That is deliberate: a scene saved from the editor is immediately runnable by the player with no copy step.
+All five targets write into the same `build/bin/<Config>` directory, so those that link the engine share one `Engine.dll` and one `Exported/` asset folder. That is deliberate: a scene saved from the editor is immediately runnable by the player with no copy step.
 
 ### Editor and cooker are coupled
 
@@ -44,7 +45,7 @@ ERR  <path>: <reason>
 DONE models=<n> textures=<n> warnings=<n> errors=<n>
 ```
 
-Exit code `0` = clean (warnings allowed), `1` = errors found, `2` = bad usage. The only implemented command is `AssetCooker validate <assetRoot>`.
+Exit code `0` = clean (warnings allowed), `1` = errors found, `2` = bad usage. Those lines belong to `AssetCooker validate <assetRoot>`. Two more commands, `cook <assetRoot> <outDir> [--profile desktop|handheld|web]` and `pack <cookedDir> <out.pak>`, print their own `DONE` line. See [Asset pipeline](../wiki/Asset-Pipeline.md).
 
 **Important:** validation *fails closed*. A typo'd root or wrong working directory reports `ERR` and exits `2` rather than scanning zero assets and claiming success.
 
@@ -74,6 +75,8 @@ class ENGINE_API Renderer
 ```
 
 An app subclasses `Application`, implements the pure virtual `Run()`, does its setup there, and calls `RunLoop()`.
+
+A Vulkan app passes `noClientApi = true` to the `Application` constructor, calls `InitVulkanWindow()` instead of `InitGL()`, and calls `RunLoopVulkan(scene, callback)`. The callback renders and presents. No GL context exists in that mode, and `renderer()` is never set up.
 
 ### Writing an app
 
@@ -112,7 +115,7 @@ MyCoreEngine::Application* MyCoreEngine::CreateApplication() {
 #include "../src/core/Main.h"
 ```
 
-`Main.h` only emits `main()` when `MYCE_DEFINE_ENTRY` is defined before including it — exactly one translation unit in your program should do that.
+`Main.h` only emits `main()` when `MYCE_DEFINE_ENTRY` is defined before including it — exactly one translation unit in your program should do that. Before it creates the application, `main()` picks the working directory with `Application::ResolveStartupWorkingDirectory`: `--project <dir>` first, then the current directory if it holds `Exported`, then the executable's directory if that does.
 
 ### Application setup order
 
@@ -133,14 +136,14 @@ MyCoreEngine::Application* MyCoreEngine::CreateApplication() {
 
 | Setter | Signature | When it runs |
 |---|---|---|
-| `SetOnContextReady(fn)` | `void()` | Once, at the end of `InitGL()` |
+| `SetOnContextReady(fn)` | `void()` | Once, at the end of `InitGL()` or `InitVulkanWindow()` |
 | `SetFixedUpdate(fn)` | `void(float dt)` | Once per fixed step. **Overwrites** the previous one |
 | `AddFixedUpdate(fn)` → `TickHandle` | `void(float dt)` | After the primary slot, in registration order |
 | `RemoveFixedUpdate(handle)` | — | Removes a subscriber |
 | `SetUpdate(fn)` | `void(float dt)` | Once per frame, variable step. **Overwrites** the previous one |
 | `AddUpdate(fn)` → `TickHandle` | `void(float dt)` | After the primary variable slot, in registration order (scripting and audio use this, so the editor and the player tick per-frame scripts at the same point in the loop) |
 | `RemoveUpdate(handle)` | — | Removes a variable-rate subscriber |
-| `SetUIDraw(fn)` | `void(float deltaTime)` | Every frame, after the 3D render |
+| `SetUIDraw(fn)` | `void(float deltaTime)` | Every frame, after the 3D render. `RunLoop` only: `RunLoopVulkan` never calls it |
 | `SetUICaptureProvider(fn)` | `Application::UICapture()` | Every frame, at the top of the loop, before input is applied. Returns a struct of `{keyboard, mouse, textInput}` — `keyboard` gates the built-in fly camera's keys and the `Quit` action, `mouse` gates its mouse-look (when `internalCameraInput_` is on), while `textInput` is the narrow "a text widget has focus" signal that clears press latches so gameplay keys don't fire while typing |
 
 **Important:** use `AddFixedUpdate`, not `SetFixedUpdate`, for engine subsystems. The header spells out why:
@@ -164,7 +167,7 @@ void  SetSceneRenderTarget(RenderTarget* target); // null = straight to backbuff
 
 The Player leaves `gameplayEnabled` on (it defaults to `true`); the editor calls `setGameplayEnabled(false)` at startup and flips it on only between Play and Stop, so gameplay never mutates the edit-mode scene.
 
-The two gating knobs are independent axes. `gameplayInput` (also `true` by default, also left alone by the Player) decides whether the ticking hooks *see* anything: while it is off, `InputMap::isDown`/`wasPressed`/`wasReleased` return `false` and `axis()` returns `0`, so the game simulates but reads nothing. Suppression is scoped to the gameplay block alone — it is switched on immediately before the fixed/variable hooks and off immediately after (`input_->setSuppressed(!gameplayInput_)` in `RunLoop`), so the editor's fly-camera and UI reads, which happen outside that window, keep working. The editor drives this knob from Game-**surface** focus, not panel focus — `setGameplayInputEnabled(playing_ && gameSurfaceFocused_)` — and forces it off at startup, when the Game panel is hidden or collapsed, and on Stop. That is what lets you fly the Scene view around a scene that is still playing, and keeps a Space typed into the `Blend` field from also jumping the player.
+The two gating knobs are independent axes. `gameplayInput` (also `true` by default, also left alone by the Player) decides whether the ticking hooks *see* anything: while it is off, `InputMap::isDown`/`wasPressed`/`wasReleased` return `false` and `axis()` returns `0`, so the game simulates but reads nothing. Suppression is scoped to the gameplay block alone — it is switched on immediately before the fixed/variable hooks and off immediately after (`input_->setSuppressed(gate.suppressGameplayInput)`), so the editor's fly-camera and UI reads, which happen outside that window, keep working. The editor drives this knob from Game-**surface** focus, not panel focus — `setGameplayInputEnabled(playing_ && gameSurfaceFocused_)` — and forces it off at startup, when the Game panel is hidden or collapsed, and on Stop. That is what lets you fly the Scene view around a scene that is still playing, and keeps a Space typed into the `Blend` field from also jumping the player.
 
 `SetSceneRenderTarget` is how the editor gets the 3D scene into its Scene panel. **The UI callback always draws to the window backbuffer**, regardless of this setting.
 
@@ -172,7 +175,7 @@ The two gating knobs are independent axes. `gameplayInput` (also `true` by defau
 
 ## The frame: `Application::RunLoop`
 
-This is the exact per-frame order in `Engine/src/core/Application.cpp`. Anything that depends on ordering — camera lag, physics/gameplay interleaving, transform staleness — is decided here.
+This is the exact per-frame order in `Engine/src/core/Application.cpp`. `RunLoop` and `RunLoopVulkan` share one implementation, `runLoopImpl_`, and differ only from the render step on. Anything that depends on ordering — camera lag, physics/gameplay interleaving, transform staleness — is decided here.
 
 ```mermaid
 flowchart TD
@@ -188,8 +191,12 @@ flowchart TD
     G -- no --> P
     I --> P["press-latch test (ALWAYS runs): clearPressLatches unless a tick is owed"]
     P --> J["scene.UpdateTransforms()"]
-    J --> K["director_.Update (if renderFromSceneCamera_)"]
-    K --> L["renderer_.RenderFrame  -- timed as sceneRenderMs_"]
+    J --> J2["AnimatorSystem::UpdateRegistry"]
+    J2 --> K["director_.Update (if renderFromSceneCamera_)"]
+    K --> V{"RunLoopVulkan?"}
+    V -- yes --> VR["host callback renders and presents"]
+    VR --> O
+    V -- no --> L["renderer_.RenderFrame  -- timed as sceneRenderMs_"]
     L --> M["uiDraw_(deltaTime_)  -- timed as uiMs_"]
     M --> N["window_.swapBuffers()  -- timed as swapMs_"]
     N --> O["window_.pollEvents()"]
@@ -203,8 +210,8 @@ Step by step:
 3. **`input_->update(window)`** — polled *every* frame so edge states stay coherent. Only the *application* of the default camera/Quit behaviour is skipped when the UI captures keys.
 4. **Default camera + Quit** — when `!capK`: `Quit` closes the window, `MoveForward`/`MoveRight` axes move `camera_`, and gamepad `LookX`/`LookY` feed `ProcessMouseMovement`.
 5. **`handleMouseLook_()`** — when `!capM && internalCameraInput_`. Right mouse button held = cursor disabled + mouse-look.
-6. **`jobs_.pumpCompletions(2.0f)`** — finalizes completed background work (asset decodes) on the main thread with the GL context current. The 2 ms budget keeps a burst of finished jobs from hitching a frame.
-6b. **`sceneLoader_->DrainPendingSwap()`** — the scene swap point, and the only one. A `LoadScene` request made anywhere in the previous frame is serviced here: input has been polled, GL finalises are done, no subsystem is mid-tick, and `UpdateTransforms`, the camera director and `RenderFrame` have not run yet, so nothing downstream is holding a handle into the scene about to be replaced. When a swap happens the frame is marked, `fixedStep_.reset()` drops the accumulated `dt` (which was accumulated while the *old* scene was up — for a slow load, an arbitrarily large step for brand-new physics bodies to resolve), and `paused_`/`timeScale_` return to their defaults so a scene entered from a paused or slowed-down one does not open frozen. See [Changing scene at runtime](scenes-and-shipping.md#changing-scene-at-runtime).
+6. **`jobs_.pumpCompletions(2.0f)`** — finalizes completed background work (asset decodes) on the main thread, with the GL context current in `RunLoop`. `RunLoopVulkan` has no context. The 2 ms budget keeps a burst of finished jobs from hitching a frame.
+6b. **`sceneLoader_->DrainPendingSwap()`** — the scene swap point, and the only one. A `LoadScene` request made anywhere in the previous frame is serviced here: input has been polled, GL finalises are done, no subsystem is mid-tick, and `UpdateTransforms`, the camera director and `RenderFrame` have not run yet, so nothing downstream is holding a handle into the scene about to be replaced. When a swap happens the frame is marked, `fixedStep_.reset()` drops the accumulated `dt` (which was accumulated while the *old* scene was up — for a slow load, an arbitrarily large step for brand-new physics bodies to resolve), and `paused_`/`timeScale_` return to their defaults so a scene entered from a paused or slowed-down one does not open frozen. The camera director is reset and a shadow update is forced. See [Changing scene at runtime](scenes-and-shipping.md#changing-scene-at-runtime).
 
 7. **Game update**, only when `gameplayEnabled_` **and no swap happened this frame** — a fresh scene is rendered once before it is simulated:
    - `gameDt` comes from `GateFrame(deltaTime_, paused_, timeScale_, gameplayInput_, sessionLive_)` (`Engine/src/core/FrameGate.h`): `paused_ ? 0 : deltaTime_ * timeScale_`, or the raw `deltaTime_` while a mode's rollback session is live ([DETERMINISM.md](../DETERMINISM.md) T3)
@@ -215,8 +222,9 @@ Step by step:
 7b. **Press-latch bookkeeping** — immediately after the block, a press latch survives only when a fixed tick was owed but none ran (`gameplayEnabled_ && !gate.suppressGameplayInput && hasFixedConsumers && gameDt > 0.f && fixedSteps == 0`); otherwise `input_->clearPressLatches()` drops it, so a key pressed while paused, in edit mode, or with the Game view unfocused can never fire later. This runs on **every** frame, including the ones that skip the gameplay block entirely — which is exactly the case the latch has to be cleared for, and why the diagram routes both branches of the decision through it.
 
 8. **`scene.UpdateTransforms()`** — unconditional. Runs even in edit mode.
+8b. **`AnimatorSystem::UpdateRegistry(...)`** — advances every `AnimatorComponent` and writes its `SkinnedPose`. It gets `gameDt` while gameplay is enabled. In edit mode it gets the raw `deltaTime_`, and only animators with `previewInEditMode` advance. See [Animation](../wiki/Animation.md).
 9. **Camera director** — only when `renderFromSceneCamera_`. Placed *after* `UpdateTransforms` so camera entities' world matrices are current and the view tracks gameplay with **no frame lag**.
-10. **`renderer_.RenderFrame(...)`** — into `sceneTarget_->fbo()` if a render target is set (then the backbuffer is cleared for the UI), otherwise straight to the window framebuffer.
+10. **`renderer_.RenderFrame(...)`** — `RunLoop` only; under `RunLoopVulkan` the host callback replaces steps 10 to 12. Draws into `sceneTarget_->fbo()` if a render target is set (then the backbuffer is cleared for the UI; `SetSkipDefaultSceneRender(true)` skips the draw but not the clear), otherwise straight to the window framebuffer.
 11. **`uiDraw_(deltaTime_)`** — the UI callback, after the 3D draw.
 12. **`window_.swapBuffers()`**.
 13. **`window_.pollEvents()`** — note this happens at the *end* of the iteration, after the swap.
@@ -229,7 +237,7 @@ Step by step:
 
 ### Shutdown
 
-When the window closes, `RunLoop` drains the job pool before returning:
+When the window closes, both loops drain the job pool before returning:
 
 ```c++
 do {
@@ -243,6 +251,8 @@ do {
 
 ## The render pass pipeline
 
+This is the OpenGL path. The Vulkan path does not use these passes: see [Vulkan ray tracing](../wiki/Vulkan-Ray-Tracing.md).
+
 `Renderer` owns a `RenderPipeline` (`Engine/src/render/RenderPipeline.h`), a `std::vector<std::unique_ptr<IRenderPass>>` executed in insertion order. Every pass implements `IRenderPass` (`Engine/src/render/IRenderPass.h`):
 
 ```c++
@@ -252,6 +262,7 @@ struct IRenderPass {
     virtual void setup(PassContext&) {}
     virtual void resize(PassContext&, int /*w*/, int /*h*/) {}
     virtual bool execute(PassContext&, MyCoreEngine::Scene&, Camera&, const FrameParams&) = 0;
+    virtual bool wantsLdrSlot(const PassContext&, const MyCoreEngine::Scene&) const { return false; }
 };
 ```
 
@@ -264,7 +275,7 @@ The order is fixed by construction order:
 | 3 | Skybox | `SkyboxPass` | `ctx.hdrFBO` | Draws the environment cube behind the scene (`LEQUAL`) |
 | 4 | Transparent | `TransparentPass` | `ctx.hdrFBO` | Sorted back-to-front alpha-blend/cutout, depth-primed |
 | 5 | Bloom *(opt)* | `BloomPass` | `ctx.hdrFBO` | Bright-pass + blur composited additively into HDR |
-| 6 | Tonemap | `TonemapPass` | `ctx.defaultFBO` or the LDR chain | ACES tonemap + gamma of `ctx.hdrColorTex` |
+| 6 | Tonemap | `TonemapPass` | `ctx.defaultFBO` or the LDR chain | ACES tonemap + gamma of `ctx.hdrColorTex`. The scene's `toneMapper` and fog settings are not read here, only by the Vulkan path |
 | 7–10 | Outline / ColorGrade / Vignette / FXAA *(opt)* | resp. passes | LDR ping-pong → `ctx.defaultFBO` | Gamma-space post effects; the last resolves to the output |
 | 11 | UI | `UIPass` | `ctx.defaultFBO` | Screen-space 2D/UI overlay, painted on the finished frame via the per-`Renderer` `SetUIDraw` hook (`void(Renderer2D&, int w, int h, float dt)` — *not* `Application::SetUIDraw` above, which is `void(float dt)`). Added unconditionally, but self-skips when no hook is installed. Never a ping-pong stage and absent from `countLdrPostPasses_`, so UI is never bloomed, graded, vignetted or anti-aliased. Per-`Renderer` is what lets the editor show game UI in the Game view while keeping the Scene view clean. |
 
@@ -352,7 +363,7 @@ MyCoreEngine::Entity e = scene.createEntity();
 auto& t = e.addComponent<Transform>();
 ```
 
-Systems are plain free functions over `scene.registry` rather than a registered system list. The engine ships several as exported helpers:
+Systems are plain functions and classes over `scene.registry` rather than a registered system list. (`SceneRuntime` defines such a list, but neither host uses it. See [ECS and scenes](../wiki/ECS-and-Scene.md).) The engine ships several as exported helpers:
 
 ```c++
 ENGINE_API bool IsSameOrDescendantOf(entt::registry& reg, entt::entity node,
@@ -366,7 +377,7 @@ ENGINE_API bool SetParentKeepWorld(entt::registry& reg, entt::entity child,
                                    entt::entity newParent);
 ```
 
-The registry is touched from three places in a frame: your fixed/variable update hooks, `Scene::UpdateTransforms()`, and the render passes (which read it through `Scene::RenderScene` / `RenderShadowsCombined`).
+The registry is touched from these places in a frame: your fixed/variable update hooks, `Scene::UpdateTransforms()`, `AnimatorSystem`, the camera director, and the render passes (which read it through `Scene::RenderScene` / `RenderShadowsCombined`).
 
 **Gotcha:** `FindActiveCamera` picks the highest-priority *enabled* `CameraComponent` that also has a `Transform`, breaking ties by **lowest entity index**. It returns `entt::null` when the scene has none — callers must fall back to their own camera. It is stateless; for blending between cameras use `CameraDirector`, which runs the same selection internally.
 
@@ -410,7 +421,7 @@ Consumers include a single umbrella header:
 #include "Engine.h"
 ```
 
-`Engine/include/Engine.h` pulls in the public surface: `Application`, `Camera`, `CameraDirector`, `Model`, `Shader`, `Entity`, `Renderer`, `Scene`, `Event`/`EventBus`, `ImageIO`, `AssetManager`, `Material`, `SceneSerializer`, `SceneLoader`, `ProjectSettings`, `FixedTimestep`, `InputMap`, `JobSystem`, `RenderTarget`, `GLInit`, the `assets/` headers, `render/CSMSplits.h`, the physics core, the scripting core, the audio core, the 2D layer (`Renderer2D`, `Font`), and the in-game UI (`UIStyle`, `UIValue`, `UIDataSource`, `UIBinding`, `UITextField`, `UIElement`, `UIStyleSheet`, `UIMarkup`, `UIInteractionStyler`, `UIAssetDocument`, `UIComponent`, `UINavSynth`, `UIWorld`, `DemoUIContent`, `MenuUIContent`).
+`Engine/include/Engine.h` pulls in the public surface: the application and core services, scenes, reflection and prefabs, the renderer, animation, assets, build settings and pipeline, the RHI, physics, scripting, audio, the 2D layer and the in-game UI. The header itself is the list. The wiki documents each part, starting from its [home page](../wiki/Home.md).
 
 **Important:** the concrete physics backends are deliberately *not* exported. `Engine.h` exposes `PhysicsTypes`, `PhysicsComponents`, `IPhysicsBackend`, `PhysicsBackendRegistry`, `PhysicsWorld`, and `PhysicsInstall` only — callers select a backend *by name* through the registry, so no consumer ever includes an SDK header.
 
@@ -431,7 +442,7 @@ Both backends are optional (`CSE_ENABLE_JOLT`, `CSE_ENABLE_PHYSX`, both `ON` by 
 
 ### Runtime assets
 
-A single `runtime_assets` custom target (defined in the root `CMakeLists.txt`) stages every root in `CSE_ASSET_ROOTS` — `Editor/src/Exported` and a linked title's asset root — into the shared output directory. `Editor`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all depend on it.
+A single `runtime_assets` custom target (defined in the root `CMakeLists.txt`) stages every root in `CSE_ASSET_ROOTS` — `Editor/src/Exported` and a linked title's asset root — into the shared output directory. `Editor`, `Launcher`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all depend on it.
 
 **Important:** it is one shared target for a reason. Concurrent copies into the same directory race under Ninja (intermittent sharing violations), and a blind `copy_directory` clobbered editor-saved scenes with the checked-in copy on every build. The staging script (`cmake/stage_runtime_assets.cmake`) overwrites static assets but only *seeds* authored `.json` files.
 
@@ -466,6 +477,8 @@ They are measured with `std::chrono::steady_clock` around exactly the three regi
 | `frameSwapMs` | `SwapBuffers` | Absorbs the GPU wait *and* any vsync block. Always check `vsyncEnabled()` before concluding the GPU is slow — with vsync on, a large swap time may just be the frame waiting for the refresh. |
 
 The editor surfaces all three under **Rendering Stats**, alongside `dt`, the `GL_RENDERER` string, and the scene's `RenderStats`.
+
+Under `RunLoopVulkan` only `frameUiMs` is meaningful. It covers the whole callback, and the other two read 0.
 
 **Gotcha:** check the GPU string first. On a hybrid laptop, silently running on the Intel iGPU is roughly 4–5× slower than the discrete GPU, and every timer will look bad for the wrong reason. Both `EditorMain.cpp` and `PlayerMain.cpp` export `NvOptimusEnablement` and `AmdPowerXpressRequestHighPerformance` to request the discrete GPU, but that is a request, not a guarantee.
 

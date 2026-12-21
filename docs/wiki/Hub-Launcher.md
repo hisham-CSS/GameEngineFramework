@@ -1,0 +1,192 @@
+# Hub launcher
+
+Verified: 2026-12-21 @ 5a3a55d
+
+Cat Splat Hub is a small desktop program that keeps a list of engine builds and a list of projects. It creates projects from templates, starts the editor or the player on them, and copies out standalone packages. Its executable is `Launcher`.
+
+![The Hub with no projects yet](images/hub.jpg)
+
+## The whole picture
+
+The Hub does not link the engine. It finds a built editor on disk, writes plain JSON, and starts processes. This keeps it small, but it also means it repeats some engine logic.
+
+```mermaid
+flowchart LR
+    UI["LauncherMain.cpp<br/>ImGui on OpenGL 3.3"] --> Model["HubModel<br/>no UI, no OS calls"]
+    UI --> Os["LauncherOs<br/>dialogs and processes"]
+    Model --> Reg["hub.json<br/>installs and projects"]
+    Model --> Proj["Project folder<br/>Exported/project.json"]
+    Model -->|"reads"| Inst["Engine install<br/>folder with Editor.exe"]
+    Os -->|"starts"| Ed["Editor or Player"]
+    Ed -->|"--project"| Proj
+```
+
+## Where the code is
+
+| File | Role |
+|---|---|
+| `Launcher/src/HubModel.h`, `Launcher/src/HubModel.cpp` | Installs, projects, templates, launch commands, export |
+| `Launcher/src/LauncherMain.cpp` | The window, the two tabs and four dialogs |
+| `Launcher/src/LauncherOs.h`, `Launcher/src/LauncherOs.cpp` | Folder picker, process start, reveal in file manager |
+| `Launcher/CMakeLists.txt` | `LauncherModel` static library and the `Launcher` executable |
+| `tests/test_hub_launcher.cpp` | Tests for the model and for working-directory resolution |
+
+## Installs
+
+An install is any folder that contains the editor executable. There is no installer and no download.
+
+At startup, and on **Rescan Local Builds**, the Hub looks in these places:
+
+1. Its own folder, and the `RelWithDebInfo`, `Release` and `Debug` folders beside it.
+2. `out/build/<preset>/build/bin/<Config>` under the source tree it was built from. That path is compiled in.
+3. `build/bin/<Config>` under the same source tree.
+
+A folder is described by what files it holds:
+
+| Field | How it is decided |
+|---|---|
+| Player | `Player` if present, else `PlayerDebug` |
+| Vulkan | the Slang library or `Exported/Shaders/rt_scene_v2.slang` is present |
+| C# | the nethost library, `CatSplat.SDK.dll`, or a folder `Exported/Scripts` is present |
+
+These are hints for the badges in the UI. They do not prove that Vulkan or .NET works on the machine.
+
+The default install is the one you marked. If none is marked, it is the Hub's own folder when that is an install, then the first `RelWithDebInfo`, then the first `Release`, then the first entry.
+
+## The registry file
+
+The lists live in one JSON file:
+
+| System | Path |
+|---|---|
+| Windows | `%APPDATA%/CatSplatHub/hub.json` |
+| Linux | `$XDG_CONFIG_HOME/CatSplatHub/hub.json`, or the same under `~/.config` |
+
+```mermaid
+erDiagram
+    HUB_JSON ||--o{ INSTALL : installs
+    HUB_JSON ||--o{ PROJECT : projects
+    INSTALL |o--o{ PROJECT : "installId"
+    INSTALL {
+        string id
+        string name
+        string binDir
+        string editorExe
+        string playerExe
+        bool isDefault
+        bool autoDetected
+    }
+    PROJECT {
+        string name
+        string path
+        string templateName
+        string renderBackend
+        string scriptBackend
+        bool enableRayTracing
+        string installId
+        string lastOpenedIso
+    }
+```
+
+`Exported/project.json` inside the project is the truth for the renderer and script settings. The registry keeps a copy, and `RefreshProjectStatus` overwrites that copy from disk. Changing a combo box in the Hub writes the project file at once.
+
+A project with an empty or unknown `installId` uses the default install. Removing a project from the list never deletes files.
+
+## Creating a project
+
+| Template | Id | Renderer | Scripts | Scene |
+|---|---|---|---|---|
+| 3D Vulkan PBR + Ray Tracing | `vulkan-3d-pbr` | Vulkan | CSharp | The platformer demo when the install has its files, otherwise a generated scene |
+| 2D / Fighting Game | `fighting-2d` | OpenGL | CSharp | Side-view camera and two fighter anchors |
+| Blank Project | `blank` | Vulkan | CSharp | A camera and a ground plane |
+
+The renderer and script choices are defaults. The dialog lets you change both.
+
+```mermaid
+flowchart TD
+    A["Create Project"] --> B{"valid name and<br/>empty target folder?"}
+    B -->|"no"| X["show the error"]
+    B -->|"yes"| C["Make Exported/ and its folders"]
+    C --> D["Copy shaders, fonts, UI, env,<br/>layouts and basic models<br/>from the install"]
+    D --> E["Write project.json"]
+    E --> F["Write or copy scene.json"]
+    F --> G{"scripts are CSharp?"}
+    G -->|"yes"| H["StarterBehaviour.cs<br/>and GameScripts.csproj"]
+    G -->|"no"| I["Register the project"]
+    H --> I
+    I --> J["Optionally open the editor"]
+```
+
+The result on disk:
+
+```
+MyGame/
+  GameScripts.csproj        only for C#, and only if the SDK was found
+  Exported/
+    project.json
+    scene.json
+    Shaders/ Fonts/ Icon/ Layouts/ Env/ UI/ Model/ Materials/ Scripts/
+```
+
+Things to know:
+
+- **Shaders are copied, not shared.** A project keeps the shaders of the install it was created from. After you rebuild the engine with changed shaders, an old project still has the old ones.
+- `GameScripts.csproj` holds absolute paths to `CatSplat.SDK` and `CatSplat.Generators`. Moving the engine tree breaks the build of the scripts until the paths are fixed.
+- The fighting template is only a scene. It does not contain the deterministic fighter from `Games/UntitledFighter/`.
+
+## Launching
+
+```mermaid
+sequenceDiagram
+    participant H as Hub
+    participant M as HubModel
+    participant P as Editor or Player
+    H->>M: BuildLaunchCommand(index, launchPlayer)
+    M-->>H: exe, --project path, --vulkan or --opengl, cwd
+    H->>P: LaunchDetachedProcess
+    H->>M: MarkProjectOpened, then save hub.json
+    P->>P: --project sets the working directory
+    P->>P: every Exported/ path is now the project's
+```
+
+The Hub starts the process and forgets it. It does not know when the editor closes or whether it failed. On Windows the process is started with its own console, so the editor and `PlayerDebug` open a console window.
+
+The sidebar also starts the editor on the install's own `Exported/`, either on its startup scene or on `Exported/vulkan_showcase.json`.
+
+## Exporting
+
+**Export** on a project card calls `HubModel::ExportProjectPackage`. It copies a runtime folder and the project's `Exported/` into an output folder, rewrites `project.json`, and writes `Play.bat` or `play.sh` and `hardware_manifest.json`. The default output is `Builds/<preset id>` inside the project.
+
+This is a second implementation of what `ExportHardwarePackage` does in the engine. They differ:
+
+| | Hub | Editor |
+|---|---|---|
+| Scenes | all | only the build list, when it is not empty |
+| `game.pak` | never | optional |
+| Script backend | the project's | forced by the target profile |
+| `scriptWasmPath` | no | yes |
+
+See [Build and export](Build-and-Export.md) for what each target really produces.
+
+## Limits and gotchas
+
+- **Play and exports do not boot a Hub project in this repository's builds.** The player links the fighting game's front end, which outranks `project.json` when no scene is named on the command line. It then tries to load `Exported/UntitledFighter/menu.json`, which a new project does not have, and exits with an error. The Hub does not pass a scene. Start the player yourself with a scene path to work around it: `Player.exe --project <dir> Exported/scene.json`.
+- **A damaged `hub.json` is replaced.** `Load` returns false on a parse error, but the main program ignores the result and saves right after scanning. The old project list is lost.
+- **The folder picker exists only on Windows.** Elsewhere `BrowseForFolder` returns false, and you type the path in a dialog.
+- **Exports are not cleaned first.** Files from an earlier export stay in the output folder.
+- The Hub has no lock on `hub.json`. Two Hub windows overwrite each other's changes.
+
+## Changing this system
+
+- Put logic in `HubModel`, not in `LauncherMain.cpp`. The model has no UI and is what the tests cover.
+- A new template needs an enum value, five `Template...` functions, a scene in `buildTemplateSceneJson`, and a card in both template lists in `LauncherMain.cpp`.
+- If you change `ProjectSettings` in the engine, update the JSON the Hub writes in `CreateProjectFromTemplate`, `SyncProjectSettingsToDisk` and `ExportProjectPackage`. Nothing checks that they agree.
+- If you change export rules, change `ExportHardwarePackage` too, or the two exporters drift further apart.
+- `tests/test_hub_launcher.cpp` covers discovery, all three templates, export, and how `--project` is resolved. Its packages are made of stand-in files, so it does not prove that a bundle starts.
+
+## Related pages
+
+- [Editor extension API](API-Editor.md#hub-model) for `HubModel`
+- [Build and export](Build-and-Export.md)
+- [C# scripting](CSharp-Scripting.md)
+- [Editor](Editor.md)
