@@ -637,7 +637,7 @@ nearest first.
 ### Editor knobs
 
 Under **Settings → Rendering → Lighting → Sun & Shadows** in the editor
-(`Editor/src/EditorApplication.cpp`):
+(`Editor/src/EditorSettingsPanels.cpp`):
 
 | Control | Range | Maps to |
 |---|---|---|

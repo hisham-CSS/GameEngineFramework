@@ -511,32 +511,3 @@ The context's pointers are not owned. They stay valid while the mode is active.
 | Function | What it does |
 |---|---|
 | `std::string TitleFrontEndScene()` | Defined by the title. Scene path relative to the content root, or empty for none. Declared only with `CSE_HOST_TITLE_FRONT_END` |
-
-## Events
-
-Plain event structs and a singleton to pass them around. The engine itself neither publishes nor subscribes, so nothing arrives unless your code publishes it. Main thread only.
-
-**Headers:** `Engine/src/core/Event.h`, `Engine/src/core/EventBus.h`
-
-| Event | Fields |
-|---|---|
-| `WindowResizeEvent` | `width`, `height` |
-| `MouseMoveEvent` | `x`, `y` |
-| `MouseScrollEvent` | `yoffset` |
-| `KeyEvent` | `key`, `action`, `mods` |
-
-| `EventBus` member | What it does |
-|---|---|
-| `static EventBus& Get()` | The instance |
-| `int subscribe(const WindowResizeListener& f)` | Returns an id. Overloads exist for all four events |
-| `void unsubscribeResize(int id)` | Removes a resize listener |
-| `void unsubscribeMouseMove(int id)` | Removes a move listener |
-| `void unsubscribeMouseScroll(int id)` | Removes a scroll listener |
-| `void unsubscribeKey(int id)` | Removes a key listener |
-| `void publish(const WindowResizeEvent& e)` | Calls listeners at once. Overloads exist for all four events |
-| `WindowResizeListener` | Callback type for resize |
-| `MouseMoveListener` | Callback type for mouse move |
-| `MouseScrollListener` | Callback type for scroll |
-| `KeyListener` | Callback type for keys |
-
-A lambda is ambiguous between the `subscribe` overloads if its parameter is `auto`. Name the event type.

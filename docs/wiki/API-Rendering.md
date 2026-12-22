@@ -187,9 +187,7 @@ void MakeRed(MyCoreEngine::Scene& scene, entt::entity e) {
 
 Vertex and index buffers with three levels of detail and an optional skin. Move-only.
 
-**Headers:** `Engine/src/core/Model.h`, `Engine/src/core/Mesh.h`
-
-`Mesh` is declared in `Model.h`. `Engine/src/core/Mesh.h` contains only commented-out code and declares nothing.
+**Header:** `Engine/src/core/Model.h`
 
 | Method | Description |
 |---|---|

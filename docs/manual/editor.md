@@ -6,7 +6,7 @@ The Cat Splat Engine editor is the authoring tool for scenes: you place and pare
 
 This page is the how-to. For how the editor is built, read [Editor](../wiki/Editor.md) in the wiki; for its classes, [the editor API](../wiki/API-Editor.md).
 
-Source of truth for everything on this page: `Editor/src/EditorApplication.h`, `Editor/src/EditorApplication.cpp`, `Editor/src/EditorImGuiLayer.cpp`, `Editor/src/ImGuiInputMap.h`, `Editor/src/UndoHistory.h`, and `Editor/src/panels/`.
+Source of truth for everything on this page: `Editor/src/EditorApplication.h` and the files that implement it ([which file does what](../wiki/Editor.md#where-the-code-is)), `Editor/src/EditorImGuiLayer.cpp`, `Editor/src/ImGuiInputMap.h`, `Editor/src/UndoHistory.h`, and `Editor/src/panels/`.
 
 ---
 

@@ -129,7 +129,7 @@ Every writer replaces `SkinnedPose`; nothing merges two of them.
 | --- | --- | --- |
 | `AnimatorSystem::UpdateRegistry` | Every frame of `Application::RunLoop` | Entities with a skinned `ModelComponent` and an enabled `AnimatorComponent` |
 | `FightScene::Apply` in `Games/UntitledFighter/Modes/src/FightScene.cpp` | Every presented frame of a match | The two fighters, which have no Animator |
-| Title preview in `Editor/src/EditorApplication.cpp` | While a title panel shows actors in the editor viewport | Preview actors |
+| Title preview in `Editor/src/EditorTitlePreview.cpp` | While a title panel shows actors in the editor viewport | Preview actors |
 | Inspector, **Apply pose** | On click | The selected entity, as a debugging aid |
 
 The fighter does not use the Animator on purpose. Its pose must be a pure function of simulation state so that a rollback rewinds the picture too. `SamplePalette` takes an integer frame, and overloads for floating-point frames are deleted, so `seconds * 60` does not compile. See [Fighter modes and presentation](Fighter-Modes-and-Presentation.md).

@@ -32,7 +32,7 @@ The two panels share one `FighterAuthoringSession`. That is why the prover sees 
 | `Games/UntitledFighter/Editor/src/ComboProverPanel.cpp` | The prover panel |
 | `Games/UntitledFighter/Data/src/AuthoringTelemetry.cpp` | One log line per prover run |
 | `Editor/src/EditorPanel.h` | The editor's general panel, overlay and preview types |
-| `Editor/src/EditorApplication.cpp` | Draws the overlay and spawns the preview entities |
+| `Editor/src/EditorTitlePreview.cpp` | Draws the overlay and spawns the preview entities |
 
 The editor side is general. It knows about wire boxes, lines, labels and posed models, not about fighters. Any title can use it.
 

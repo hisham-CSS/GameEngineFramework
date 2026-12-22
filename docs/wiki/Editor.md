@@ -33,7 +33,14 @@ flowchart TB
 | File | Role |
 |---|---|
 | `Editor/src/EditorMain.cpp` | Entry point and discrete-GPU export symbols |
-| `Editor/src/EditorApplication.h`, `Editor/src/EditorApplication.cpp` | Startup, the frame, Scene and Game views, Settings, Play, builds, scripts |
+| `Editor/src/EditorApplication.h` | The class. The next seven files implement it |
+| `Editor/src/EditorApplication.cpp` | Startup, the frame, Scene view, menus, scene files, Play, undo, model spawning, asset validation |
+| `Editor/src/EditorGameView.cpp` | Game view |
+| `Editor/src/EditorSettingsPanels.cpp` | Rendering sections of Settings, and the Information panel |
+| `Editor/src/EditorVulkanViewport.cpp` | Device choice, ray traced viewports, OpenGL interop, device loss |
+| `Editor/src/EditorScripting.cpp` | Attaching scripts, creating and building C# |
+| `Editor/src/EditorBuild.cpp` | Build Settings actions |
+| `Editor/src/EditorTitlePreview.cpp` | Preview entities and overlay a title panel asks for |
 | `Editor/src/EditorImGuiLayer.h` | ImGui context, theme, and the OpenGL and Vulkan back ends |
 | `Editor/src/EditorTitleBar.h` | Custom title bar on Windows, no-op elsewhere |
 | `Editor/src/EditorPanel.h` | The seam a title uses to add panels |

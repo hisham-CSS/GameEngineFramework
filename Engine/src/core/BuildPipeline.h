@@ -108,7 +108,7 @@
 //     exit drain".
 //
 // So: ONE DEDICATED std::thread per job, exactly like `ValidateRun`
-// (EditorApplication.cpp:2748-2760), and it is the same thread that drains the
+// (EditorApplication::startValidate_), and it is the same thread that drains the
 // pipe rather than a second one -- ValidateRun needs two because its main thread
 // stays free; here the job thread has nothing else to do.
 //
@@ -846,7 +846,7 @@ namespace MyCoreEngine {
     //       definition of the scene format. Whoever writes the .cpp picks, and
     //       whichever they pick, this is an ERROR rather than a warning.
     //     * `AssetCooker validate <output>/Exported` IS CLEAN. The cooker is
-    //       already spawned this way by the editor (EditorApplication.cpp:2740-2741)
+    //       already spawned this way by the editor (EditorApplication::startValidate_)
     //       and its exit code is already interpreted there (:376-377: 0 clean,
     //       1 errors found), so this reuses a protocol rather than inventing one
     //       -- through the same BuildProcessLauncher as the compile.

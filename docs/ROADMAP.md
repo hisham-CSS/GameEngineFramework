@@ -1384,6 +1384,18 @@ E1–E8 are recorded in [ADR-010 §3.3](adr/ADR-010-one-roadmap-one-rule.md). Th
 live one is **E4**: promote a thing into `CseGame` the third time it is copied.
 M1.6's five witness cursors are the outstanding instance.
 
+**Repo cleanup** (branch `roadmap/cleanup`; asked for by the author on 2026-12-22,
+ahead of the order above)
+
+- `[~]` **E9 `EditorApplication.cpp` is one file per job, and code nothing calls is
+  gone.** *(S)* Claude, 2026-12-22. Pure moves into six files, no behaviour
+  change; `EventBus`, `Event.h` and `Mesh.h` deleted. `SceneRuntime` stays until
+  EV2.13 decides it.
+- `[ ]` **E10 `EditorApplication::Run` is split.** *(M)* It is about 1,400 lines, most
+  of them one lambda whose captures are the reason E9 left it alone. Unlike E9
+  this changes code, and the editor has no automated test, so it needs a person
+  to drive the editor afterwards.
+
 ## Review points — what the author checks, with their own eyes
 
 A test answers *"is it correct"*. These answer *"is it right"*, which only a

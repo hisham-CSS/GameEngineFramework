@@ -23,8 +23,6 @@ add_library(Engine SHARED
     src/core/Window.h  
     src/core/Components.h 
     src/core/Scene.h 
-    src/core/Event.h 
-    src/core/EventBus.h  
     src/thirdparty/stb_impl.cpp 
     src/core/ImageIO.h
     src/core/ImageIO.cpp

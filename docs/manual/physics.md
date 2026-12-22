@@ -92,7 +92,7 @@ It registers the built-ins, selects `backendName` (falling back to the default, 
 
 ### Selecting a backend in the editor
 
-The editor's **Settings** panel has a *Physics* section (`Editor/src/EditorApplication.cpp`) with:
+The editor's **Settings** panel has a *Physics* section (`Editor/src/EditorSettingsPanels.cpp`) with:
 
 - a **Backend** combo populated from `PhysicsBackendRegistry::Available()` — the picker is honest, so a build without an SDK simply does not offer it;
 - **Gravity**, wired to `PhysicsWorld::SetGravity` / `Gravity()`;

@@ -361,7 +361,7 @@ flowchart TD
   `PresentTextureToSwapchain` and never `RenderFrame`, so the callback never runs. Because the
   callback is also where `UIWorld::Update` and the game mode's `Draw` live, a menu does not react to
   input either, and a game mode paints nothing.
-- **Editor, native Vulkan.** `Editor/src/EditorApplication.cpp` calls `gameRenderer_.RenderFrame` only
+- **Editor, native Vulkan.** `Editor/src/EditorGameView.cpp` calls `gameRenderer_.RenderFrame` only
   when `!nativeVulkanMode_`.
 - **Editor, OpenGL, with the Game view's "Vulkan RT" box ticked.** The ray-traced image replaces the
   `RenderFrame` call, so the UI stops. A game mode that owns the screen switches back to OpenGL.

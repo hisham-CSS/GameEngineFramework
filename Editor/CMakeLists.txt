@@ -11,6 +11,13 @@
 add_executable(Editor
     src/EditorApplication.cpp
     src/EditorApplication.h
+    # EditorApplication, one file per job. Same class, same header.
+    src/EditorBuild.cpp
+    src/EditorGameView.cpp
+    src/EditorScripting.cpp
+    src/EditorSettingsPanels.cpp
+    src/EditorTitlePreview.cpp
+    src/EditorVulkanViewport.cpp
     src/EditorImGuiLayer.cpp
     src/EditorImGuiLayer.h
     src/EditorTitleBar.cpp
