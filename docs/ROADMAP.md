@@ -1387,8 +1387,8 @@ M1.6's five witness cursors are the outstanding instance.
 **Repo cleanup** (branch `roadmap/cleanup`; asked for by the author on 2026-12-22,
 ahead of the order above)
 
-- `[~]` **E9 `EditorApplication.cpp` is one file per job, and code nothing calls is
-  gone.** *(S)* Claude, 2026-12-22. Pure moves into six files, no behaviour
+- `[x]` **E9 `EditorApplication.cpp` is one file per job, and code nothing calls is
+  gone.** *(S)* `03921e8`. Pure moves into six files, no behaviour
   change; `EventBus`, `Event.h` and `Mesh.h` deleted. `SceneRuntime` stays until
   EV2.13 decides it.
 - `[ ]` **E10 `EditorApplication::Run` is split.** *(M)* It is about 1,400 lines, most
