@@ -4,7 +4,7 @@ Verified: 2026-09-06 @ 8414a7b
 
 Cat Splat Engine is being built toward a deterministic, rollback-capable fighting game. That work does not live in `Engine/`. It is a **title** — `Games/UntitledFighter/` — and the engine does not depend on any of it. The link direction is a configure-time error, not a convention.
 
-Seven libraries, and the order of this table is the dependency order:
+These are the libraries, and the order of this table is the dependency order. For the architecture with diagrams, read the wiki: [Fighter overview](../wiki/Fighter-Overview.md), and the [Fighter](../wiki/API-Fighter.md) and [Net](../wiki/API-Net.md) API references.
 
 | Piece | Directory | Links | What it does |
 |---|---|---|---|
@@ -12,9 +12,11 @@ Seven libraries, and the order of this table is the dependency order:
 | **`CseData`** | `Games/UntitledFighter/Data/` | nlohmann_json, comboprover | Loads a character file; projects it into the combo prover; bridges it into the kernel. |
 | **`CseGame`** | `Games/UntitledFighter/Game/` | `CseKernel`, `CseData` — and nothing else, by an exact whitelist | The headless game layer: the session, tick-indexed input sources, the replay format and its verifier, and the live combo judge. No GL, no window, so its claims are testable without a context. |
 | **`CseNet`** | `Net/` | GekkoNet (`PRIVATE`) | The rollback session seam. General-purpose, so it sits outside the title. |
-| **`UntitledFighterPresentation`** | `Games/UntitledFighter/Presentation/` | `CseGame` — and nothing else, by an exact whitelist | The GL-free half of the picture — today the stateless cycle phases. Headless, so DETERMINISM P4 stays a test. |
+| **`UntitledFighterPresentation`** | `Games/UntitledFighter/Presentation/` | `CseGame`, glm, nlohmann_json — and nothing else, by an exact whitelist | The GL-free half of the picture: camera framing, clip lookup, cycle phases, the look file. Headless, so DETERMINISM P4 stays a test. |
 | **`UntitledFighterModes`** | `Games/UntitledFighter/Modes/` | `Engine`, `CseGame`, `CseNet`, `UntitledFighterPresentation` | The one game mode the Player and the editor's Game view both run, registered three times by intent — training, replay, versus — plus the box overlay and the HUD the three share. |
-| **`UntitledFighterEditor`** | `Games/UntitledFighter/Editor/` | `CseData`, ImGui | The Combo Prover panel — the decision procedure's verdict in front of a designer. |
+| **`UntitledFighterEditor`** | `Games/UntitledFighter/Editor/` | `CseData`, ImGui | Two editor panels: the Combo Prover, which shows the verdict, and the Fighter Authoring Studio, which edits frame data with a live viewport preview ([Fighter Studio](../wiki/Fighter-Studio.md)). |
+| **`UntitledFighterFrontEnd`** | `Games/UntitledFighter/FrontEnd/` | `Engine` | Names the title's menu scene for the player to boot. |
+| **`UntitledFighterCatalogue`** | `Games/UntitledFighter/Catalogue/` | `CseGame`, `CseData`, `CseKernel` | A command-line tool that cooks the showcase characters. |
 
 This page explains how to use them. It is not the design rationale — that lives in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) (decisions D1–D9) and in the [ADRs](../adr/README.md), and this page links to them rather than restating them.
 
@@ -44,14 +46,14 @@ This is [DETERMINISM.md](../DETERMINISM.md) K2, and it is a configure-time build
 
 The practical consequence for you: **you cannot reach the physics world, the ECS, GLM, or the standard library's floating-point machinery from inside a tick.** If you try, the build stops at configure time with a message explaining what you are about to break. That is the intended experience. The plan itself names "just ask the physics world for the hitbox" as the standing temptation, and against a separate target it is an unresolved symbol rather than a bad idea somebody has to talk you out of.
 
-The same discipline shows up inside the source: `Games/UntitledFighter/Kernel/src/Simulate.cpp` includes `<cstring>` and nothing else, and it does not use `std::clamp` or `std::max` — because reaching for either is how a `double` overload gets selected by accident (`Games/UntitledFighter/Kernel/src/Simulate.cpp:25-32`).
+The same discipline shows up inside the source: `Games/UntitledFighter/Kernel/src/Simulate.cpp` includes `<cstring>` and nothing else, and it does not use `std::clamp` or `std::max` — because reaching for either is how a `double` overload gets selected by accident (`Games/UntitledFighter/Kernel/src/Simulate.cpp`).
 
 ### Units and rates
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `kSubUnitsPerPixel` (`GameState.h:36`) | `256` | Every position, velocity and box coordinate is `int32` sub-units. 1 pixel = 256. |
-| `kTicksPerSecond` (`GameState.h:43`) | `60` | Every duration is ticks. |
+| `kSubUnitsPerPixel` (`GameState.h`) | `256` | Every position, velocity and box coordinate is `int32` sub-units. 1 pixel = 256. |
+| `kTicksPerSecond` (`GameState.h`) | `60` | Every duration is ticks. |
 
 256 was chosen so halving a velocity is exact — friction and knockback are authored as halvings, and a rounding difference is a desync.
 
@@ -60,24 +62,24 @@ There is **no general fixed-point type** and no fixed-point multiply: a 2D fight
 ### The state
 
 ```c++
-// Kernel/include/cse/kernel/GameState.h:48
+// Kernel/include/cse/kernel/GameState.h -- the shape, abridged
 struct Fighter {
     std::int32_t  posX, posY, velX, velY;   // sub-units; posY 0 is grounded
-    std::int32_t  health, meter;
+    std::int32_t  health;
+    std::int32_t  res[kMaxResources];       // meter, juggle, ... in file order
+    std::int32_t  pushX;                    // pushback still to apply
     std::uint16_t moveId;                   // index into FighterData::moves; 0 = idle
     std::uint16_t moveFrame;                // ticks since the move started; it starts on 0
-    std::uint16_t hitstun, blockstun;
-    std::uint8_t  facing;                   // 0 = facing +X, 1 = facing -X
-    std::uint8_t  airborne;
-    std::uint8_t  comboHits;
-    std::uint8_t  alreadyHitBits;           // GameState.h:94
+    std::uint16_t hitstun, blockstun, hitstop, knockdown;
+    // ... juggle, scaling, facing, airborne, crouching, guard, reaction,
+    //     alreadyHitBits, team, active, and the input buffer
 };
 
-// Kernel/include/cse/kernel/GameState.h:98
 struct GameState {
     std::uint32_t tick;
     std::uint32_t rng;      // the PRNG lives INSIDE the snapshot
-    Fighter       p[2];
+    // ... round bookkeeping and a reserved event ring
+    Fighter       p[kMaxFighters];   // 8 slots; fighterCount says how many are live
 };
 ```
 
@@ -85,17 +87,17 @@ struct GameState {
 
 `rng` being a member is load-bearing: rolling the state back rolls the random stream back, which is the only way a re-simulated tick can reproduce its first run.
 
-> **Gotcha — a fifth `uint8_t` in `Fighter` is a wire-format change.** The four `uint8` fields exactly fill a 4-byte group, so the struct has no indeterminate padding, which is what makes hashing the object representation sound. Add a fifth without adding three more explicit bytes and the compiler inserts tail padding nobody initialises — and the desync checksum starts comparing two machines' uninitialised memory. The obligation is written out at `GameState.h:86-93`.
+> **Gotcha — any new field in `Fighter` is a wire-format change.** The struct has no indeterminate padding, which is what makes hashing the object representation sound; where a hole would fall there is an explicit `pad_` member. Break that and the desync checksum starts comparing two machines' uninitialised memory. `GameState.h` refuses to compile when padding appears (`std::has_unique_object_representations_v`) or when the size changes unaccounted for, and `StateReflection.h` refuses a field it does not list.
 
 ### Input
 
 ```c++
-// Kernel/include/cse/kernel/GameState.h:108
+// Kernel/include/cse/kernel/GameState.h
 struct Input     { std::uint16_t bits; };
-struct InputPair { Input p[2]; };          // GameState.h:122
+struct InputPair { Input p[kMaxFighters]; };
 ```
 
-Ten bits, declared at `GameState.h:111-120`: `kInputUp`, `kInputDown`, `kInputLeft`, `kInputRight`, `kInputLP`, `kInputMP`, `kInputHP`, `kInputLK`, `kInputMK`, `kInputHK`.
+Ten bits: `kInputUp`, `kInputDown`, `kInputLeft`, `kInputRight`, `kInputLP`, `kInputMP`, `kInputHP`, `kInputLK`, `kInputMK`, `kInputHK`.
 
 Input is a **value parameter**; `Simulate` never queries `InputMap` ([DETERMINISM.md](../DETERMINISM.md) N1–N2). D6 is the reason and the [gameplay page](gameplay-scripting.md)'s `consumePressed` latch is the hazard it is avoiding: that latch is hidden, order-dependent, consuming state living outside the snapshot.
 
@@ -107,23 +109,23 @@ Input is a **value parameter**; `Simulate` never queries `InputMap` ([DETERMINIS
 using namespace cse::kernel;
 
 GameState s{};
-ResetMatch(s, 0xC0FFEEu);            // Simulate.h:42 — opens the two fighters
+ResetMatch(s, 0xC0FFEEu);            // Simulate.h — opens the two fighters
                                      // 200 px apart with 1000 health each
 
 InputPair in{};
 in.p[0].bits = kInputRight | kInputLP;
 in.p[1].bits = kInputLeft;
 
-Simulate(s, in, match);              // Simulate.h:29 — `match` is a MatchData
-const std::uint32_t h = Checksum(s); // Simulate.h:51 — FNV-1a over the bytes
+Simulate(s, in, match);              // Simulate.h — `match` is a MatchData
+const std::uint32_t h = Checksum(s); // Simulate.h — FNV-1a over the bytes
 ```
 
 There are two overloads:
 
 | Call | When |
 |---|---|
-| `Simulate(state, inputs, data)` (`Simulate.h:29`) | The real one. `data` is the read-only `MatchData` both fighters are fought with. |
-| `Simulate(state, inputs)` (`Simulate.h:36`) | No characters loaded. Delegates to `kNoMoves` (`Combat.h`), which has `moveCount 0` and a degenerate hurtbox, so nothing can start, no box can be live, and nothing can hit. This is **exactly** the pre-hitbox kernel, not approximately — the cross-toolchain golden hashes were recorded against it, and since the jump move is opt-in ([ADR-018](../adr/ADR-018-the-jump-move-is-opt-in.md)) the golden also pins the *fallback* jump: `kNoMoves` authors none. |
+| `Simulate(state, inputs, data)` (`Simulate.h`) | The real one. `data` is the read-only `MatchData` both fighters are fought with. |
+| `Simulate(state, inputs)` (`Simulate.h`) | No characters loaded. Delegates to `kNoMoves` (`Combat.h`), which has `moveCount 0` and a degenerate hurtbox, so nothing can start, no box can be live, and nothing can hit. This is **exactly** the pre-hitbox kernel, not approximately — the cross-toolchain golden hashes were recorded against it, and since the jump move is opt-in ([ADR-018](../adr/ADR-018-the-jump-move-is-opt-in.md)) the golden also pins the *fallback* jump: `kNoMoves` authors none. |
 
 `ResetMatch` is a free function rather than a constructor because `GameState` must stay an aggregate with no user-provided constructors; that is what keeps it trivially copyable, and trivially copyable is what makes the snapshot a `memcpy`.
 
@@ -185,7 +187,7 @@ Half-open removes the off-by-one that inclusive bounds smuggle into every width 
 
 If p0's hit were applied before p1's overlap were tested, a trade would stop being a trade — p1 would already be in hitstun, and whether it landed its own blow would depend on which slot was checked first. That is worse than a rounding bug, because it is *stable*: it never looks like nondeterminism locally, it just makes player 1 lose trades.
 
-The rule today is the **symmetric** one: both fighters land.
+The default is the **symmetric** one: both fighters land. `MoveDef::priority` breaks it when two moves meet on one tick and one is higher, but `MatchBuilder` does not carry a file's `priority`, so every trade in a real match is symmetric.
 
 **A hit's consequences beyond stun are opt-in `engine.reaction` fields** — per move, off by default, a hit authoring none behaves exactly as before (ADR-011's rule, cited as history):
 
@@ -198,18 +200,18 @@ The rule today is the **symmetric** one: both fighters land.
 
 Three behaviours to design against:
 
-- **The multi-hit guard.** `Fighter::alreadyHitBits` records which slots this active window has already connected on. Without it a 3-frame jab deals its damage three times and every string in the game is an infinite for a reason that has nothing to do with the character. It is cleared when a move starts and when it ends (`StepAttack`, in `Games/UntitledFighter/Kernel/src/Combat.cpp`) — the bug on the other side of that line is a jab that connects once per match. `tests/test_combat.cpp:349` and `:378` are the pair.
+- **The multi-hit guard.** `Fighter::alreadyHitBits` records which slots this active window has already connected on. Without it a 3-frame jab deals its damage three times and every string in the game is an infinite for a reason that has nothing to do with the character. It is cleared when a move starts and when it ends (`StepAttack`, in `Games/UntitledFighter/Kernel/src/Combat.cpp`) — the bug on the other side of that line is a jab that connects once per match. `tests/test_combat.cpp` holds the pair.
 - **Hitstun is set, not added.** A fresh hit refreshes stun rather than stacking it. Stacking is how a two-hit string becomes inescapable.
 - **Being hit interrupts the defender's move** (`moveId = 0`). Hitstun gates *starting* a move and nothing else, so without this a fighter would go on swinging while being hit.
 
-**Moves start on the PRESS, and a press is an edge.** `StepAttack` (`Games/UntitledFighter/Kernel/src/Combat.cpp`) scans move slots in ascending order and takes the first whose `button` mask is entirely down *and* newly down this tick — `bits & ~prevButtons`. `Fighter::prevButtons` is where last tick's buttons live, and it is in `GameState` rather than in the input producer because a rollback hands `Simulate` only the current tick's bits, so an edge computed anywhere else replays a press as a hold ([DETERMINISM.md](../DETERMINISM.md) D6). Holding a button therefore starts a move **once**, and holding it is reserved for mechanics that do not exist yet.
+**Moves start on the PRESS, and a press is an edge.** `StepAttack` (`Games/UntitledFighter/Kernel/src/Combat.cpp`) scans move slots in ascending order and takes the first whose `button` mask is entirely down *and* newly down this tick — `bits & ~prevButtons`. `Fighter::prevButtons` is where last tick's buttons live, and it is in `GameState` rather than in the input producer because a rollback hands `Simulate` only the current tick's bits, so an edge computed anywhere else replays a press as a hold ([DETERMINISM.md](../DETERMINISM.md) D6). Holding a button therefore starts a move **once**.
 
 Two routes reach a move besides that press, both opt-in per character or per move:
 
 - **A buffered press.** `FighterData::inputBufferFrames` — zero, and so off, unless a file asks for it — remembers a press made while the fighter could not act, and **consumes** it the tick they can. It feeds the button scan *and* the cancel scan: a buffered press takes a cancel the tick its window opens, which is what makes a two-frame link something a human can hit. Consumed rather than aged, or one press would walk a fighter down a chain. Only bits some move can use are recorded, so a direction tap cannot clobber a buffered reversal — with one deliberate admission: a character that binds Up (a jump move, ADR-018) admits Up to that union, so an Up tap in hitstun buffers the *jump* and may replace a buffered attack. Replace-on-write with a real input is a choice the player made, not the clobber bug the mask fixed. **Hitstop does not eat it**: recording runs during the freeze, aging is suspended (frozen ticks are not time), and the `prevButtons` latch is withheld so a release inside the freeze still fires a negative edge on thaw — the three `P3Input` freeze tests in `tests/test_p2_mechanics.cpp` pin all of this.
 - **A release.** `MoveDef::negativeEdge`, off by default, lets a move fire on `~bits & prevButtons` — the SF-lineage hold-motion-release special. Nothing distinguishes a "normal" from a "special" in the schema, so the rule *no normal fires on release* holds by construction: a normal that opts in is an authoring error, not a kernel one.
 
-> **Gotcha — a move whose mask is a superset of an earlier slot's can never start.** Slot order still decides, so `{Down, LP}` in a later slot is unreachable if `{LP}` sits in an earlier one; see the binding warning below. A test that wants a single hit now simply presses, but a test that wants the *same* move twice must release between the two presses — two presses on consecutive ticks is one hold.
+> **Gotcha — a move whose mask is a superset of an earlier slot's can never start.** Slot order still decides, so `{LP, MP}` in a later slot is unreachable if `{LP}` sits in an earlier one that the same stance allows; see the binding warning below. A test that wants a single hit now simply presses, but a test that wants the *same* move twice must release between the two presses — two presses on consecutive ticks is one hold.
 
 ### Snapshot, restore, checksum
 
@@ -223,18 +225,18 @@ for (std::size_t t = from; t < to; ++t)
     Simulate(live, inputs[t], match);   // re-simulate
 ```
 
-`Checksum` (`Simulate.h:51`) is FNV-1a over the raw bytes — ADR-002 CHOICE C's desync checksum, which an online session compares on every confirmed frame (`ISession.h`). Hashing the object representation is only sound because the struct has no padding holes and no pointers; `tests/test_kernel.cpp:53` asserts `sizeof`, `alignof` and trivial-copyability **before** any hash, so a padding change reports itself as a padding change rather than as an arithmetic divergence.
+`Checksum` (`Simulate.h`) is FNV-1a over the raw bytes — ADR-002 CHOICE C's desync checksum, which an online session compares on every confirmed frame (`ISession.h`). Hashing the object representation is only sound because the struct has no padding holes and no pointers; `tests/test_kernel.cpp` asserts `sizeof`, `alignof` and trivial-copyability **before** any hash, so a padding change reports itself as a padding change rather than as an arithmetic divergence.
 
 Properties the suite pins down, so you know what you may rely on:
 
 | Property | Test |
 |---|---|
-| Same inputs → byte-identical state | `tests/test_kernel.cpp:92` |
-| Re-simulating from a snapshot reproduces the straight run | `tests/test_kernel.cpp:126` |
-| Every rewind depth 1–8 is exact | `tests/test_kernel.cpp:150`; with real character data, `MatchBridgeSimulation.EveryRewindDepthUpToTheBudgetIsExact` |
-| The checksum catches a single flipped bit | `tests/test_kernel.cpp:167` |
-| Walking left and right are exact mirrors through `Simulate` | `tests/test_determinism_crossplat.cpp:923` |
-| A recorded hash reproduces across MSVC and GCC | `tests/test_determinism_crossplat.cpp:667` |
+| Same inputs → byte-identical state | `tests/test_kernel.cpp` |
+| Re-simulating from a snapshot reproduces the straight run | `tests/test_kernel.cpp` |
+| Every rewind depth 1–8 is exact | `tests/test_kernel.cpp`; with real character data, `MatchBridgeSimulation.EveryRewindDepthUpToTheBudgetIsExact` |
+| The checksum catches a single flipped bit | `tests/test_kernel.cpp` |
+| Walking left and right are exact mirrors through `Simulate` | `tests/test_determinism_crossplat.cpp` |
+| A recorded hash reproduces across MSVC and GCC | `tests/test_determinism_crossplat.cpp` |
 
 ---
 
@@ -247,7 +249,7 @@ next to every executable — holds:
 
 | File | What it is |
 |---|---|
-| `fighter_a.json` | **This project's own character**, authored against schema v2 with the engine's own numbers in front of the author. 18 moves, 73 cancels, TERMINATING in the corner, and the first character here to carry a ranking certificate |
+| `fighter_a.json` | **This project's own character**, authored with the engine's own numbers in front of the author. 22 moves, 94 cancels, TERMINATING in the corner, and the first character here to carry a ranking certificate |
 | `fighter_a_infinite.json` | A second character of the same family carrying **one deliberate bug**: `cancels[0]` is `stand_lp` cancelling into itself after 2 ticks. INFINITE, and the printed loop executes. (It is not `fighter_a` plus an edge — the move lists differ — so read it as its own character) |
 | `schema.v2.json` | The current schema, including its `x-load-assertions` block |
 
@@ -294,20 +296,20 @@ off: an unpatched character must hash as before.
 
 `Games/UntitledFighter/Data/include/cse/data/CharacterData.h` is the whole in-memory model. It is a plain vector-of-struct: no hash containers anywhere, because this repository has twice had iteration order over a hash container leak into a simulation.
 
-| Type | Header | Carries |
-|---|---|---|
-| `CharacterData` | `:267` | id, name, `stage`, walk speed, scaling table, decay, resources, gap actions, moves, cancels, starters, plus prebuilt `cancelsFrom` and `moveIndexById` |
-| `Move` | `:155` | The prover-read subset (`startup`, `active`, `recovery`, `hitstun`, damage, `reachSub`, `pushbackSub`, stance, `effect`, `guard`) plus engine-only extras |
-| `Cancel` | `:208` | `from`, `to`, `delay`, `on`, effects, guards, and `certain` |
-| `GapAction` | `:236` | Frames, max uses, effects, guards, and the `__space` displacement only gap actions may author |
-| `Decay` | `:258` | `kind` (None / Linear / Table), `step`, `floor`, permille table |
-| `ResourceDef` | `:95` | Name, initial, floor, optional ceiling |
-| `HitRecord` | `:123` | One HitDef of a move that registers several |
-| `MotionKey` | `:145` | One keyframe of the attacker's own displacement |
+| Type | Carries |
+|---|---|
+| `CharacterData` | id, name, `stage`, walk speed, scaling table, decay, resources, gap actions, moves, cancels, starters, plus prebuilt `cancelsFrom` and `moveIndexById` |
+| `Move` | The prover-read subset (`startup`, `active`, `recovery`, `hitstun`, damage, `reachSub`, `pushbackSub`, stance, `effect`, `guard`) plus engine-only extras |
+| `Cancel` | `from`, `to`, `delay`, `on`, effects, guards, and `certain` |
+| `GapAction` | Frames, max uses, effects, guards, and the `__space` displacement only gap actions may author |
+| `Decay` | `kind` (None / Linear / Table), `step`, `floor`, permille table |
+| `ResourceDef` | Name, initial, floor, optional ceiling |
+| `HitRecord` | One HitDef of a move that registers several |
+| `MotionKey` | One keyframe of the attacker's own displacement |
 
-**Every field is an integer.** The authored files carry damage, reach, pushback, walk speed and the scaling table as JSON floats; the loader converts once, at load. Distances are sub-units (1 px = 256), durations are ticks, damage is **hundredths** of a point, meter is in units of 10 MUGEN power, and scaling/decay tables are permille (`CharacterData.h:35-41`). Where a file ships a pre-quantized integer beside the float — `engine.quantized_sources` — the **integer wins**, because it is the number the author actually derived.
+**Every field is an integer.** The authored files carry damage, reach, pushback, walk speed and the scaling table as JSON floats; the loader converts once, at load. Distances are sub-units (1 px = 256), durations are ticks, damage is **hundredths** of a point, meter is in units of 10 MUGEN power, and scaling/decay tables are permille (`CharacterData.h`). Where a file ships a pre-quantized integer beside the float — `engine.quantized_sources` — the **integer wins**, because it is the number the author actually derived.
 
-Two things are deliberately **not** loaded (`CharacterData.h:301-316`): the structured predicate form of `hit_condition` / `engine.condition` (every file in the tree authors prose instead, and evaluating one needs an opponent namespace that the trigger expression language would have owned -- and that language is deliberately not being built; see [ARCHITECTURE.md](../ARCHITECTURE.md) section 2), and the remaining unread `engine.*` sub-objects — the header note in `CharacterData.h` is their one list, and it has been shrinking: `engine.movement` loads since M1.3(b1) and `engine.reaction`'s counter/launch/air/on_hit fields since (c)/(d). `engine.constants` stays deliberately unread forever, which is why you have to supply a body to the bridge yourself.
+Two things are deliberately **not** loaded (`CharacterData.h`): the structured predicate form of `hit_condition` / `engine.condition` (every file in the tree authors prose instead, and evaluating one needs an opponent namespace that the trigger expression language would have owned -- and that language is deliberately not being built; see [ARCHITECTURE.md](../ARCHITECTURE.md) section 2), and the remaining unread `engine.*` sub-objects — the header note in `CharacterData.h` is their one list, and it has been shrinking: `engine.movement` loads since M1.3(b1) and `engine.reaction`'s counter/launch/air/on_hit fields since (c)/(d). `engine.constants` is read for `crouch_height_px` alone, which is why you have to supply a body to the bridge yourself.
 
 ### Loading one
 
@@ -316,15 +318,15 @@ Two things are deliberately **not** loaded (`CharacterData.h:301-316`): the stru
 
 using namespace cse::data;
 
-LoadOptions options;                                    // CharacterData.h:320
+LoadOptions options;                                    // CharacterData.h
 options.expectedResources = { "meter", "juggle" };      // the BUILD's order
 // options.maxFileBytes defaults to 64 MiB
 
 CharacterData character;
-LoadReport    report;                                   // CharacterData.h:338
+LoadReport    report;                                   // CharacterData.h
 
 if (!LoadCharacterFile("Exported/Characters", "fighter_a.json",  // as staged, next to the exe
-                       options, character, report)) {   // CharacterData.h:349
+                       options, character, report)) {   // CharacterData.h
     // report.error is non-empty; report.rule names the load assertion ("A01",
     // "A21") when one is what refused it, and is empty for an ordinary check.
     log(report.error);
@@ -333,7 +335,7 @@ if (!LoadCharacterFile("Exported/Characters", "fighter_a.json",  // as staged, n
 for (const std::string& w : report.warnings) log(w);    // non-fatal
 ```
 
-`LoadCharacterJson` (`CharacterData.h:359`) takes JSON already in memory. It exists so a test can construct a character that violates a load assertion without writing a hostile file to disk — an assertion nobody has watched fail is not an assertion.
+`LoadCharacterJson` (`CharacterData.h`) takes JSON already in memory. It exists so a test can construct a character that violates a load assertion without writing a hostile file to disk — an assertion nobody has watched fail is not an assertion.
 
 **A rejected file is a normal outcome.** There is no `throw`, no `abort` and no `exit` anywhere in the loader: authored content is untrusted, and a hostile or merely broken character must not be able to take a match-start path down.
 
@@ -349,31 +351,31 @@ These are ADR-001's assertions, and they run at load because load time is where 
 
 | Rule | Site | Refuses | Because |
 |---|---|---|---|
-| **A01** | `CharacterData.cpp:812` | `decay.floor` greater than the smallest **nonzero** hitstun in the file | Both implementations compute `max(floor, base − step·n)`, so a floor *above* a move's authored hitstun **raises** it and invents frame advantage. This is not hypothetical: the project's own draft house rule (linear, step 2, floor 10) exceeded Kung Fu Girl's `stand_lp` hitstun of 9 and **fabricated an infinite combo**. Minimised over moves that actually deal hitstun, because a dash or a taunt would otherwise drag the minimum to zero and fail every file with a nonzero floor. |
-| **A02** | `CharacterData.cpp:600` | `decay.kind: "multiplicative"` | Both reference implementations compute it as a chain of float multiplies then a truncating cast, and an integer kernel reproduces neither. For a decision that turns on `hitstun >= startup − advantage`, a one-frame disagreement is the whole difference between TERMINATING and INFINITE. Banning the kind removes a divergence class instead of bounding it. Use `linear`, or `table` with integer permille multipliers. |
-| **A03** | `CharacterData.cpp:576` | A resource order that disagrees with `LoadOptions::expectedResources` | The prover keys its resource vector **positionally**, so a character whose index 0 is `juggle` compares juggle against meter and says nothing about it. This is a cross-file rule no single file can check, so the caller supplies the build's order. Leaving `expectedResources` empty **skips** the check and records a warning — it never passes silently. |
-| **A04** | `CharacterData.cpp:267` | `__space` in a move's or a cancel's effect/guard map | `__space` is the prover's spatial resource. On a gap action it is the only way to express displacement and every character in the tree authors it, so gap actions are exempt. |
-| **A05** | `CharacterData.cpp:372` | `hits[0]` disagreeing with the move's own `startup` / `hitstun` scalars | A cancel delay is measured from first contact, and `startup` is what that arithmetic subtracts. The scalars must **be** the first hit, not an average of the hits. |
-| **A06** | `CharacterData.cpp:393` | A multi-hit move whose last *unconditional* hit changes the hitstun, with no `engine.hits_projection_caveat` naming the direction of the error | Only unconditional records count as sequels. Kung Fu Girl's chop registers its second HitDef only when the first **whiffed**, so the two can never both land — a draft of this check without the exclusion fired on it. |
-| **A07** | `CharacterData.cpp:351` | `engine.hits[]` ticks that do not strictly increase | Out-of-order hits make "the first hit" ambiguous. |
-| **A08** | `CharacterData.cpp:431` | `engine.motion[]` ticks that do not strictly increase, or a non-integer velocity | Two keyframes on one tick means the result depends on which the loader applied last; a float velocity is a float in the simulation. |
+| **A01** | `CharacterData.cpp` | `decay.floor` greater than the smallest **nonzero** hitstun in the file | Both implementations compute `max(floor, base − step·n)`, so a floor *above* a move's authored hitstun **raises** it and invents frame advantage. This is not hypothetical: the project's own draft house rule (linear, step 2, floor 10) exceeded Kung Fu Girl's `stand_lp` hitstun of 9 and **fabricated an infinite combo**. Minimised over moves that actually deal hitstun, because a dash or a taunt would otherwise drag the minimum to zero and fail every file with a nonzero floor. |
+| **A02** | `CharacterData.cpp` | `decay.kind: "multiplicative"` | Both reference implementations compute it as a chain of float multiplies then a truncating cast, and an integer kernel reproduces neither. For a decision that turns on `hitstun >= startup − advantage`, a one-frame disagreement is the whole difference between TERMINATING and INFINITE. Banning the kind removes a divergence class instead of bounding it. Use `linear`, or `table` with integer permille multipliers. |
+| **A03** | `CharacterData.cpp` | A resource order that disagrees with `LoadOptions::expectedResources` | The prover keys its resource vector **positionally**, so a character whose index 0 is `juggle` compares juggle against meter and says nothing about it. This is a cross-file rule no single file can check, so the caller supplies the build's order. Leaving `expectedResources` empty **skips** the check and records a warning — it never passes silently. |
+| **A04** | `CharacterData.cpp` | `__space` in a move's or a cancel's effect/guard map | `__space` is the prover's spatial resource. On a gap action it is the only way to express displacement and every character in the tree authors it, so gap actions are exempt. |
+| **A05** | `CharacterData.cpp` | `hits[0]` disagreeing with the move's own `startup` / `hitstun` scalars | A cancel delay is measured from first contact, and `startup` is what that arithmetic subtracts. The scalars must **be** the first hit, not an average of the hits. |
+| **A06** | `CharacterData.cpp` | A multi-hit move whose last *unconditional* hit changes the hitstun, with no `engine.hits_projection_caveat` naming the direction of the error | Only unconditional records count as sequels. Kung Fu Girl's chop registers its second HitDef only when the first **whiffed**, so the two can never both land — a draft of this check without the exclusion fired on it. |
+| **A07** | `CharacterData.cpp` | `engine.hits[]` ticks that do not strictly increase | Out-of-order hits make "the first hit" ambiguous. |
+| **A08** | `CharacterData.cpp` | `engine.motion[]` ticks that do not strictly increase, or a non-integer velocity | Two keyframes on one tick means the result depends on which the loader applied last; a float velocity is a float in the simulation. |
 | **A21** | `checkAnim3d` in `CharacterData.cpp` | With `engine.anim3d.model` authored: a move whose clip (its id, or `engine.anim3d.clip`) is missing from the model's `<stem>.clips.json`, or has any length but `startup + active + recovery` (each clamped at zero) | Blender frame *k* is move frame *k* ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D2), so a clip one frame short shows the wrong pose on the last active frame and nothing downstream can tell. The message names the move, the clip, expected and actual, and shows the sum. `scripts/check_clips.py` spells the same sum from the glTF itself. |
 | **A22** | `checkAnim3d` in `CharacterData.cpp` | A presentation model whose sidecar lacks any of the fourteen reserved cycles (`idle` … `win`, `kReservedCycleNames`) | A missing cycle is a pose the selector will ask for and the artist never keyed; refusing at load names it instead of showing a rest pose mid-match. `test_pose_select` pins the list against `PoseKindName`. |
 
-A09–A20 are the schema-v3 assertions (invincibility, boxes, motion keys); their register is `x-load-assertions` in `Games/UntitledFighter/Assets/Characters/schema.v2.json`, which is the one place every rule id is listed. A21 and A22 are off by default: a character with no `engine.anim3d.model` checks neither, and the model itself is never opened by the loader — only its sidecar, read with nlohmann. The model path is authored relative to the character file, the way a glTF's own URIs are, resolved from `LoadOptions::fileDir` and contained against `LoadOptions::contentRoot` like every authored path, then stored root-relative for the presentation (`CharacterData.PresentationModelIsOptionalAndSandboxed`, `CharacterData.TheModelPathResolvesFromTheCharacterFilesDirectory`). Both assertions run on a variant's MERGED document too, so a variant that adds a move needs a clip of that move's duration or drops the model: `fighter_a/variants/jump_cancel.json` drops it and fights in 2D. An unknown key under `engine.anim3d` at either level is an ordinary load error naming the key (`CharacterData.AnAnim3dKeyOutsideTheContractIsALoadErrorNamingTheKey`).
+A14–A20 are the schema-v3 assertions (airborne tick, boxes, priority, invincibility). A09–A13 are written in the schema, but the loader does not check them. The register is `x-load-assertions` in `Games/UntitledFighter/Assets/Characters/schema.v2.json`, which is the one place every rule id is listed. A21 and A22 are off by default: a character with no `engine.anim3d.model` checks neither, and the model itself is never opened by the loader — only its sidecar, read with nlohmann. The model path is authored relative to the character file, the way a glTF's own URIs are, resolved from `LoadOptions::fileDir` and contained against `LoadOptions::contentRoot` like every authored path, then stored root-relative for the presentation (`CharacterData.PresentationModelIsOptionalAndSandboxed`, `CharacterData.TheModelPathResolvesFromTheCharacterFilesDirectory`). Both assertions run on a variant's MERGED document too, so a variant that adds a move needs a clip of that move's duration or drops the model: `fighter_a/variants/jump_cancel.json` drops it and fights in 2D. An unknown key under `engine.anim3d` at either level is an ordinary load error naming the key (`CharacterData.AnAnim3dKeyOutsideTheContractIsALoadErrorNamingTheKey`).
 
-The corresponding tests are in `tests/test_character_data.cpp` — `:320` for the A01 case that fabricated an infinite, `:393` for A02, `:273` and `:300` for A03's two halves.
+The corresponding tests are the `LoadAssertions.*` suite in `tests/test_character_data.cpp`: `A01RejectsTheDraftHouseRuleThatFabricatedAnInfinite`, `A02RejectsMultiplicativeDecayByName`, and `A03FiresWhenAFileDisagreesWithTheBuild` with `A03IsSkippedLOUDLYWhenTheCallerNamesNoOrder` for A03's two halves.
 
 ### Talking about moves
 
 ```c++
-const MoveIndex i = character.FindMove("stand_lp");   // CharacterData.h:294
-if (i == kInvalidMove) { /* CharacterData.h:62 — 0xFFFF, NOT 0 */ }
+const MoveIndex i = character.FindMove("stand_lp");   // CharacterData.h
+if (i == kInvalidMove) { /* CharacterData.h — 0xFFFF, NOT 0 */ }
 ```
 
 `FindMove` is a binary search over a sorted vector. The sentinel is `0xFFFF` rather than `0` because 0 is a perfectly good move index here — a sentinel that collides with a real value is how "not found" becomes "the first move in the file".
 
-If you assemble a `CharacterData` by hand rather than loading one, call `RebuildIndices()` (`CharacterData.h:298`) afterwards. It rebuilds `moveIndexById` and `cancelsFrom`; without it `FindMove` finds nothing.
+If you assemble a `CharacterData` by hand rather than loading one, call `RebuildIndices()` (`CharacterData.h`) afterwards. It rebuilds `moveIndexById` and `cancelsFrom`; without it `FindMove` finds nothing.
 
 ---
 
@@ -414,7 +416,7 @@ cse::kernel::Simulate(state, inputs, build.data);
 
 ### Two things you must supply, because the schema has neither
 
-**The body.** `CharacterData` carries no hurtbox at all — the files put it in `engine.constants`, which the loader deliberately does not read. So `BodySpec` (`MatchBuilder.h`) is the caller's. Leave it at zero and you get `kDefaultBodyHalfWidthSub` / `kDefaultBodyHeightSub` (13 px and 60 px, `MatchBuilder.h`) **plus a warning naming them** — so a mystery number never looks like the character's own. The box is symmetric about the origin and stands on the floor: `x ∈ [-halfWidth, +halfWidth)`, `y ∈ [0, height)`.
+**The body.** `CharacterData` carries no hurtbox at all — the files put it in `engine.constants`, of which the loader reads only the crouch height. So `BodySpec` (`MatchBuilder.h`) is the caller's. Leave it at zero and you get `kDefaultBodyHalfWidthSub` / `kDefaultBodyHeightSub` (13 px and 60 px, `MatchBuilder.h`) **plus a warning naming them** — so a mystery number never looks like the character's own. The box is symmetric about the origin and stands on the floor: `x ∈ [-halfWidth, +halfWidth)`, `y ∈ [0, height)`.
 
 **The button bindings.** The schema has no input notation — not a command list, not a motion, not a button name. Move ids like `stand_lp` carry it only in the English of their spelling, and reading a button out of a string suffix is exactly the heuristic import D7 rejects. So bindings come from the caller, where they are visible. A move nobody binds gets `button = 0`, which the kernel reads as "not startable from a button".
 
@@ -426,10 +428,7 @@ Three binding diagnostics, all warnings rather than errors:
 | The same move bound twice | Warning; **first wins** (`MatchBridgeOptions.ADuplicateBindingKeepsTheFirstAndSaysSo`) | "The last one in the list" is a rule nobody reading the call site can see |
 | A binding that can never start | Warning saying `can never start` (`MatchBridgeOptions.ABindingThatCanNeverStartIsReportedAndReallyNeverStarts`) | See below |
 
-> **Gotcha — a crouching normal bound to Down+LP silently never fires.**
-> *(Being fixed: [ROADMAP.md](../ROADMAP.md) M1.1c makes a binding
-> `button → strength` and lets the move's `stance` disambiguate, so a
-> crouching normal is LP-while-crouching rather than a chord.)* `StepAttack` takes the first move in slot order whose buttons are *all* down on the tick they are pressed. `stand_lp` is slot 1 with `{LP}` and `crouch_lp` is slot 12 with `{Down, LP}`, so holding Down+LP can only ever produce `stand_lp`. That is the natural way somebody binds crouching normals, and it does not work. The builder detects the shadowing and warns; `MatchBridgeOptions.ABindingThatCanNeverStartIsReportedAndReallyNeverStarts` checks the warning *against the kernel* rather than merely believing it.
+> **Gotcha — a binding that can never start.** `StepAttack` takes the first move in slot order whose buttons are all asked for and whose stance allows it. Two moves on the same button are fine when their stances cannot both hold: `stand_lp`, `crouch_lp` and `air_lp` all sit on LP, and what is held selects between them, so bind the button and not a Down+LP chord. When stances cannot tell two moves apart, the earlier slot always wins and the builder warns; `MatchBridgeOptions.ABindingThatCanNeverStartIsReportedAndReallyNeverStarts` checks the warning *against the kernel* rather than merely believing it.
 
 ### Capacity: a refusal, not a truncation
 
@@ -460,8 +459,8 @@ struct BuildReport {
     std::string              error;            // empty iff the build succeeded
     std::vector<std::string> warnings;
     std::vector<BuildLoss>   losses;
-    std::int32_t             lossesThatBite  = 0;   // :224
-    bool                     playsAsAnalysed = false; // :239
+    std::int32_t             lossesThatBite  = 0;
+    bool                     playsAsAnalysed = false;
 };
 ```
 
@@ -500,6 +499,7 @@ Here is the full table for Kung Fu Girl; `MatchBridgeLosses.EveryDropIsCountedAg
 | `move.launch` | 0 | Exact |
 | `move.on_hit` | 0 | Exact |
 | `move.hitstop` | 0 | Exact |
+| `move.blockstun` | 0 | Exact |
 | `move.stance` | 25 | Exact |
 | `move.blocked_as` | 0 | Exact |
 | `move.guard` | 2 | Exact |
@@ -519,9 +519,11 @@ Here is the full table for Kung Fu Girl; `MatchBridgeLosses.EveryDropIsCountedAg
 | `move.hitbox.y` | 25 | KernelPermits |
 | `hurtbox` | 1 | KernelPermits |
 
-Nineteen entries bite, so `lossesThatBite == 19` — nonzero `Exact` rows count too, because a nonzero row of any direction is a place somebody has to have looked. Her eleven zero-count `Exact` rows (juggle gate, input buffer, hitstop, blocked_as, movement, motion keys, corner push, and since M1.3(c)/(d) counter-hit, air hitstun, launch and on_hit) are the why-zero exhibits: her converted file authors none of those mechanics, and the row is the proof a check ran.
+Nineteen entries bite, so `lossesThatBite == 19` — nonzero `Exact` rows count too, because a nonzero row of any direction is a place somebody has to have looked. Her twelve zero-count `Exact` rows (juggle gate, input buffer, hitstop, blockstun, blocked_as, movement, motion keys, corner push, and since M1.3(c)/(d) counter-hit, air hitstun, launch and on_hit) are the why-zero exhibits: her converted file authors none of those mechanics, and the row is the proof a check ran.
 
 The first eight rows replaced what used to be a single `cancels` entry with a count of 134. **All 134 of her edges are now carried**; what remains listed is the part of each edge the kernel cannot yet honour, and every row still short errs `KernelPermits` — the game chains in situations the file does not allow. A combo system uniformly more permissive than the analysed one is exactly how a `TERMINATING` verdict becomes a game with an infinite in it, which is the next section. `cancel.on` left that list at M1.3 slice (a): the contact mask carries the file's `on` whole — `on: hit` no longer fires off a blocked contact, `on: block` no longer off a clean hit, and `on: whiff` (the kara) is expressible at all — so its row reads `Exact`, with the count recording how many edges the old one-bit collapse used to move.
+
+**Four authored facts have no row at all.** `invincibility`, `priority`, `engine.hurtbox_sub` and `engine.airborne_from_tick` load and validate, the kernel has a slot for each, and `BuildFighterData` copies none of them. In a match they do nothing, and this report does not say so. The table is on the wiki, [Data and prover](../wiki/Fighter-Data-and-Prover.md).
 
 ### `playsAsAnalysed`
 
@@ -671,8 +673,8 @@ ticks to run is the caller's job, which is the whole of
 
 ### Input sources — "what did the player press on tick T" is a pure function of T
 
-`InputSource.h` has three implementations and the difference between them is the
-whole design:
+`InputSource.h` has three implementations (`ReplayInputSource` in `Replay.h` is a
+fourth) and the difference between them is the whole design:
 
 | Source | What it is | Why it exists |
 |---|---|---|
@@ -1018,7 +1020,7 @@ That is not a prediction. It was executed on 2026-08-13, on this project's own c
 | `juggle` | `initial: 4`, `floor: 0` — and nothing anywhere in the file returns a point |
 | therefore | the model permits that self-cancel exactly **4 times**, and `nonNegative` refuses the fifth |
 
-The verdict is `TERMINATING` over 68 usable cancels of 73 (5 are printed dead), with a worst case of 21 hits, and it carries a **ranking certificate** — the first in this repository. The certificate is the whole termination argument: a resource strictly runs down.
+The verdict is `TERMINATING` over 88 usable cancels of 94 (6 are printed dead), with a worst case of 21 hits, and it carries a **ranking certificate** — the first in this repository. The certificate is the whole termination argument: a resource strictly runs down.
 
 It names both resources, in order, `meter, juggle`. Only juggle can actually run down inside a cycle: the other two spenders are `air_hk` (2 juggle) and `super_beam` (100 meter behind a `guard` of 100), and **neither has a single outgoing cancel**, so no cycle passes through either. Juggle is what ends them.
 
@@ -1036,7 +1038,7 @@ It names both resources, in order, `meter, juggle`. Only juggle can actually run
 | `move.blocked_as` ×9 | `Exact` since M1.3e — a low goes through a standing block and an overhead through a crouching one, on the shipped file |
 | `move.hitstop` ×22 | `Exact` since M1.3i — the authored freeze reaches `MoveDef::hitstop` and ResolveHits imposes it on BOTH fighters, so every clock stops together: no frame-data relationship moves, only wall-clock periods stretch (the air loop's hit period is now 23 = the 11-tick cancel plus 12 of freeze) |
 
-`tests/test_ground_truth.cpp` then hands the kernel a trace derived from the prover's own witness — nothing hardcodes a button; the trace is built by walking `ProverResult`, so the claim is that *the engine* can read the verdict, not that a human can. Before M1.3e the kernel performed `air_mp` into itself 18 times in 200 ticks — a cancel the model permits four of. **Since M1.3e the loop must jump, and the arc ends every string at exactly the model's count: four hits per jump at a fixed period, then a landing on which the defender is genuinely free.** The count agrees, and since M1.1f the reason does too: the ballistic arc runs out of air at four, and the wired juggle budget — `FighterData::juggleMax` mirroring the resource the certificate ranks — would refuse the fifth aerial in the same breath. `GroundTruthGap.TheArcEndsEveryStringAtTheCountTheModelChargesToJuggle` is that sentence as a test. `BuildReport::playsAsAnalysed` is still `false` (priority, chip and scaling are still dropped, and the carried cancel conditions are honoured only in part), and the tests are what the flag costs.
+`tests/test_ground_truth.cpp` then hands the kernel a trace derived from the prover's own witness — nothing hardcodes a button; the trace is built by walking `ProverResult`, so the claim is that *the engine* can read the verdict, not that a human can. Before M1.3e the kernel performed `air_mp` into itself 18 times in 200 ticks — a cancel the model permits four of. **Since M1.3e the loop must jump, and the arc ends every string at exactly the model's count: four hits per jump at a fixed period, then a landing on which the defender is genuinely free.** The count agrees, and since M1.1f the reason does too: the ballistic arc runs out of air at four, and the wired juggle budget — `FighterData::juggleMax` mirroring the resource the certificate ranks — would refuse the fifth aerial in the same breath. `GroundTruthGap.TheArcEndsEveryStringAtTheCountTheModelChargesToJuggle` is that sentence as a test. `BuildReport::playsAsAnalysed` is still `false` (priority, invincibility, hurtbox overrides and scaling are still dropped, and the carried cancel conditions are honoured only in part), and the tests are what the flag costs.
 
 The model agrees, once you ask it the right question. Hand the *same* character to `AnalyseCharacter` with every move and cancel `effect` and `guard` emptied — the resource declarations left in place, because the pool existing and nothing moving it is exactly the kernel's state — and the verdict is **`INFINITE COMBO`, with the loop `air_mp`**. That is the panel's third question, and it names the very loop whose infinite the movement rules then close on the stage.
 
@@ -1050,21 +1052,21 @@ The claim is precise, and overstating it would cost the page its usefulness:
 - **It does not mean every model cycle is performable in the game.** The kernel differs in both directions at once, and the model's loop is one question while the kernel performing it is another. What is settled is that the *bound* is gone.
 - **A loop being inert in the kernel is not a safety property.** An edge whose authored delay outlives its source resolves to an empty window, so the kernel can never take it *as a cancel* — but the file's requirement was **contact**, and the ordinary button start permits the follow-up whether or not the source connected. `MatchBuilder` records that case as `cancels (link, not cancel)`, direction **`KernelPermits`**. What closed the gap was never that inertness: it was the genre's own movement rules landing one by one — the press edge (M1.1d) killed the hold-repeat chain, and M1.3e's stance wire plus commitment, the ballistic jump and posture-following-the-move killed the ground route. The execution gap went **97 → 77 → 0 of 121**: `GapExtentKernel.ZeroOfThe121RunForever` measures that every cycle must now take a real jump each turn and the landing hands the defender their turn. The standing account lives in [ROADMAP.md](../ROADMAP.md) § Where this stands; the attempt-by-attempt history lives in git, not here.
 - **And the question is now asked of the game by searching the game.** `ComboSearch` ([ADR-013](../adr/ADR-013-verdicts-by-execution.md), `Games/UntitledFighter/Game/include/cse/game/ComboSearch.h`) performs macro-actions on the real kernel — each "ask for move M" pressed the way a player presses it — and returns INFINITE with a replayable witness, TERMINATING with the executed worst case, or UNRESOLVED when the budget ran out (a budget is never a verdict). On the shipped pair: `fighter_a_infinite` comes back **INFINITE** and the test replays the witness; `fighter_a` comes back **TERMINATING with an executed worst case of 7 hits** against the model's stated 21 — the sound half is loose by 14 on this character, and the bound held. `tests/test_combo_search.cpp` and `GapExtentSearch.TheExecutedWorstCaseIsInsideTheModels`.
-- **Frame arithmetic survives the projection far better than resources do**, and for a structural reason: the kernel counts `hitstun` down every tick, so a follow-up that arrives after the defender is free meets a defender who can act. Nothing in the kernel counts a resource down. Termination that rests on frames is carried by the simulation; termination that rests on a resource is carried by nothing.
+- **Frame arithmetic survives the projection far better than resources do**, and for a structural reason: the kernel counts `hitstun` down every tick, so a follow-up that arrives after the defender is free meets a defender who can act. Termination that rests on a resource is carried only as far as the bridge carries that resource. Move effects, guards, limits and the juggle budget cross; a cancel's own `guard` and `effect` do not (`cancel.guard`, `cancel.effect`).
 
 #### What to do about it today
 
 1. **Read the block the Combo Prover panel draws under the verdict.** It computes this check for the character on screen — see [The resource warning under the verdict](#the-resource-warning-under-the-verdict).
 2. **Read `lossesThatBite` and `playsAsAnalysed` on any build you make yourself**, and never let a UI you write imply that a verdict describes the running game while that flag is false.
-3. **Prefer a termination argument the kernel can carry.** If the only thing standing between your character and a loop is a resource, you have a design that is proved safe and ships unsafe. Make the frame arithmetic do the work, or accept the loop knowingly and write it in the file's `notes`.
-4. **Re-run the day resources land.** The panel's warning and the bridge's loss table are both computed rather than remembered, so they turn themselves off when the kernel grows the mechanism — nobody has to remember to delete this paragraph.
+3. **Prefer a termination argument the kernel can carry.** If the only thing standing between your character and a loop is a resource guard on a cancel, you have a design that is proved safe and ships unsafe. Make the frame arithmetic do the work, or accept the loop knowingly and write it in the file's `notes`.
+4. **Re-run after any change to the kernel or the bridge.** The panel's warning and the loss table are both computed rather than remembered, so they turn themselves off when a mechanism is carried.
 
 #### Where this is measured
 
 | Test | What it establishes |
 |---|---|
 | `tests/test_ground_truth.cpp` | The printed loop executes; and the safe character's certified bound does not exist in the kernel. Both numbers above come from here |
-| `tests/test_gap_extent.cpp` | How **wide** the gap is: how many of `fighter_a`'s cycles are ended by a resource the kernel does not implement, and how many of those the kernel will execute forever |
+| `tests/test_gap_extent.cpp` | How **wide** the gap is: how many of `fighter_a`'s cycles are ended by a resource in the model, and how many of those the kernel will execute forever |
 | `tests/test_one_frame.cpp` | How **close** an authoring mistake is to the edge of it: one integer moved on one cancel delay, and what the prover and the kernel each do across the sweep |
 | `tests/test_match_bridge.cpp` | The loss table itself, counted out of a real file, row by row |
 
@@ -1072,9 +1074,9 @@ The claim is precise, and overstating it would cost the page its usefulness:
 
 ## The Combo Prover panel
 
-**Window → Combo Prover** in the editor. It is **off by default** (`Editor/src/EditorApplication.h:341`): it is a fighting-game authoring tool, and an editor session that is not authoring a character should not have it in the way. The menu item is at `Editor/src/EditorApplication.cpp:1634`.
+**Window → Combo Prover** in the editor. It is **off by default**: it is a fighting-game authoring tool, and an editor session that is not authoring a character should not have it in the way. The title registers it through the editor's panel seam, in `Games/UntitledFighter/Editor/src/UntitledFighterPanels.cpp`, beside the **Fighter Authoring Studio** ([Fighter Studio](../wiki/Fighter-Studio.md)).
 
-The panel owns the character it is inspecting — a path field and a Load button — rather than following the scene selection, because nothing in the ECS represents a character yet.
+When the Studio has a character loaded, the panel analyses that one, unsaved edits included, and clicking a move selects it there. Otherwise it owns the character it is inspecting, with a path field and a Load button. It never follows the scene selection, because nothing in the ECS represents a character.
 
 ### The verdict answers the CORNER, whatever the file says
 
@@ -1082,46 +1084,46 @@ The banner at the top of the panel is not collapsible, and this is why:
 
 **The corner and midscreen are two different questions, and the same character gets two different answers.** The in-engine decision procedure scopes itself to a defender pinned against the wall: no distance between the players, therefore no walking forward to stay in range. Phase 0 ran Kung Fu Man both ways and measured **TERMINATING midscreen and INFINITE in the corner** — both correct.
 
-The three MUGEN fixtures declare `"stage": "midscreen"` in their files while the in-engine answer is the corner one (`fighter_a` declares `corner` and agrees), so `ProverResult` carries **both** the stage it answered (`stage`, `ProverAdapter.h:124`) and the stage the file claims (`fileStage`, `:125`). A panel that prints "the" verdict without saying which question it answered is showing a coin flip.
+The three MUGEN fixtures declare `"stage": "midscreen"` in their files while the in-engine answer is the corner one (`fighter_a` declares `corner` and agrees), so `ProverResult` carries **both** the stage it answered (`stage`, `ProverAdapter.h`) and the stage the file claims (`fileStage`, `:125`). A panel that prints "the" verdict without saying which question it answered is showing a coin flip.
 
 How to read the corner answer: it is the attacker's best case. **A combo that dies here dies everywhere, and one that loops here need not loop midscreen.** Away from the wall the verdict is an under-approximation. Midscreen is not available in-engine — that model lives in Python, and its pushback constant is *estimated* rather than derived (MUGEN records a velocity and a friction and never a displacement), so a 20% error in the estimate flips one of the three Phase-0 verdicts.
 
 ### The three verdicts
 
-`ProverStatus` (`ProverAdapter.h:48`) has three members, and the panel gives them equal weight (`Games/UntitledFighter/Editor/src/ComboProverPanel.cpp`):
+`ProverStatus` (`ProverAdapter.h`) has three members, and the panel gives them equal weight (`Games/UntitledFighter/Editor/src/ComboProverPanel.cpp`):
 
 | Verdict | What it means | What to do |
 |---|---|---|
 | **INFINITE COMBO** | A loop exists in the corner. `result.prefix` then `result.loop` is the sequence, and `loop` ends on the move it returns to. Every move is a clickable button. | Break one link in the loop. |
 | **TERMINATING** | No loop **in the file**. `maxHits`, `maxFrames` and `maxDamageHundredths` bound the worst case. | Read the two qualifications drawn with it: the soundness alarm, which changes the verdict's colour rather than adding small print, and [the resource warning](#the-resource-warning-under-the-verdict) directly beneath it. Absent both, nothing. |
-| **UNRESOLVED** | The search hit `ProverOptions::limit` (`ProverAdapter.h:211`, default 200 000). | Raise the budget with the control the panel provides. An unfinished search dressed up as a clean bill of health is worse than no answer at all. |
+| **UNRESOLVED** | The search hit `ProverOptions::limit` (`ProverAdapter.h`, default 200 000). | Raise the budget with the control the panel provides. An unfinished search dressed up as a clean bill of health is worse than no answer at all. |
 
 **And since ADR-015 (accepted 2026-09-01, option 3), every analysis answers PER OPENING.** `ProverOpening` (`ProverAdapter.h`) names the three ways a string can start — **neutral** (the grounded hit every verdict above describes), **counter**, and **air** — and `ProverResult::openings` carries a complete result for each; the top-level fields stay the *neutral* answer verbatim, so nothing that reads the single-verdict surface changed meaning. Which numbers differ: **counter charges each move's authored `counter_hit` bonus** (M1.3(c), authored as `engine.reaction.counter_hit { hitstun_bonus, damage_bonus }` and simulated by `ResolveHits` when the defender is caught mid-startup — startup only, a trade is a trade; the *model* charges the bonus on every hit of that opening's search while the game grants it on the opening hit only, the Permissive direction, named in the opening's own loss row; a character authoring no bonus restates neutral exactly, and the tests pin that identity); **air substitutes each move's authored `air_hitstun_ticks`** — simulated since M1.3(d): `ResolveHits` charges the air number as the base stun against an airborne defender (falling back to ground where unauthored), a launcher (`engine.reaction.launch { vel_x_sub, vel_y_sub }`, +Y up, X pointed away from the attacker) is what puts one there, and a launched body keeps its arc through stun (`Fighter::reaction` marks it; an un-launched air hit still drops straight — recorded golden behaviour). The air opening's own loss rows name the charge rule: air for the whole string in the model, only while airborne in the game, split Permissive/Conservative by which number is larger — a move whose air stun is *shorter* than ground raises the alarm on that opening. `AnalyseCharacter` runs the model once per opening — three runs cost well under a millisecond.
 
 Two caveats the panel surfaces for INFINITE:
 
-- **`loopEntryKnown`** (`ProverAdapter.h:139`). When the loop is not entered on the very first move, the prover omits the opening move from both lists.
-- **`loopHoldsUnderCeilings`** / **`ceilingReplayRan`** (`ProverAdapter.h:155-156`). The prover carries no resource ceilings, so it searches a state space in which meter grows past three bars forever. That over-approximates the attacker — the *safe* direction — but an INFINITE verdict may rest on meter the game would never have handed out. The adapter replays the reported loop through its own clamped loop; if the replay fails, the verdict stands (you cannot conclude TERMINATING from a failed replay) but the loop was not reproducible under the character's declared ceilings.
+- **`loopEntryKnown`** (`ProverAdapter.h`). When the loop is not entered on the very first move, the prover omits the opening move from both lists.
+- **`loopHoldsUnderCeilings`** / **`ceilingReplayRan`** (`ProverAdapter.h`). The prover carries no resource ceilings, so it searches a state space in which meter grows past three bars forever. That over-approximates the attacker — the *safe* direction — but an INFINITE verdict may rest on meter the game would never have handed out. The adapter replays the reported loop through its own clamped loop; if the replay fails, the verdict stands (you cannot conclude TERMINATING from a failed replay) but the loop was not reproducible under the character's declared ceilings.
 
-For reference, the corner verdicts: `fighter_a` TERMINATING **with a ranking certificate over `meter, juggle`** and the soundness alarm up, `fighter_a_infinite` INFINITE (the loop is `stand_lp` into itself) — `tests/test_ground_truth.cpp`. On the three MUGEN fixtures: `kung_fu_girl` INFINITE (again `stand_lp` into itself), `kung_fu_man` INFINITE, `aof2_strength_training` TERMINATING with a worst case of exactly one hit — `tests/test_prover_adapter.cpp:230`, `:245`, `:265`.
+For reference, the corner verdicts: `fighter_a` TERMINATING **with a ranking certificate over `meter, juggle`** and the soundness alarm up, `fighter_a_infinite` INFINITE (the loop is `stand_lp` into itself) — `tests/test_ground_truth.cpp`. On the three MUGEN fixtures: `kung_fu_girl` INFINITE (again `stand_lp` into itself), `kung_fu_man` INFINITE, `aof2_strength_training` TERMINATING with a worst case of exactly one hit — `tests/test_prover_adapter.cpp`, `:245`, `:265`.
 
 ### The part designers use daily
 
-Drawn directly under the verdict with no collapsing header in front of it (`ComboProverPanel.cpp:967`), because these land before anyone cares about the theorem.
+Drawn directly under the verdict with no collapsing header in front of it (`ComboProverPanel.cpp`), because these land before anyone cares about the theorem.
 
-**Dead cancels** (`ProverAdapter.h:174`). A cancel you authored that can never connect: by the time the follow-up becomes dangerous, the defender is already free. Each row reads `from -> to  leaves N, needs M, short by K`, where `shortfall() == startup - advantage` (`ProverAdapter.h:115`). That number tells you exactly how many frames you need to find.
+**Dead cancels** (`ProverAdapter.h`). A cancel you authored that can never connect: by the time the follow-up becomes dangerous, the defender is already free. Each row reads `from -> to  leaves N, needs M, short by K`, where `shortfall() == startup - advantage` (`ProverAdapter.h`). That number tells you exactly how many frames you need to find.
 
-> **Important — the panel shows the PRE-DECAY list by default, and you need to know why.** Both implementations evaluate every edge at the **settled** hitstun, so a decay rule reports real cancels as dead. Under this project's own draft house rule, **128 of Kung Fu Girl's 134 cancels** collapsed to dead. `deadCancelsPreDecay` (`ProverAdapter.h:180`) is the list that blames you only for what you actually authored; `deadCancels` is the model's own. The checkbox switches between them (`ComboProverPanel.h:388`). If the two lists differ wildly, that is a statement about your decay curve, not about your character.
+> **Important — the panel shows the PRE-DECAY list by default, and you need to know why.** Both implementations evaluate every edge at the **settled** hitstun, so a decay rule reports real cancels as dead. Under this project's own draft house rule, **128 of Kung Fu Girl's 134 cancels** collapsed to dead. `deadCancelsPreDecay` (`ProverAdapter.h`) is the list that blames you only for what you actually authored; `deadCancels` is the model's own. The checkbox switches between them (`ComboProverPanel.h`). If the two lists differ wildly, that is a statement about your decay curve, not about your character.
 
-**Unreachable moves** (`ProverAdapter.h:181`). No combo can produce these.
+**Unreachable moves** (`ProverAdapter.h`). No combo can produce these.
 
-> **Gotcha — an empty unreachable list means nothing unless the file declares starters.** The prover reads an empty `starters` list as "any move may open a combo", under which almost nothing can be unreachable. **`fighter_a` declares none** — so on the panel's own default character the list is empty for a reason that says nothing about the character, and the panel prints a warning rather than a green "none" (`ComboProverPanel.cpp:1011`). The other files do declare them (`fighter_a_infinite` 17, `kung_fu_girl` 21, `kung_fu_man` 23, `aof2_strength_training` 10), and there the answer means something. Author starters.
+> **Gotcha — an empty unreachable list means nothing unless the file declares starters.** The prover reads an empty `starters` list as "any move may open a combo", under which almost nothing can be unreachable. **`fighter_a` declares none** — so on the panel's own default character the list is empty for a reason that says nothing about the character, and the panel prints a warning rather than a green "none" (`ComboProverPanel.cpp`). The other files do declare them (`fighter_a_infinite` 17, `kung_fu_girl` 21, `kung_fu_man` 23, `aof2_strength_training` 10), and there the answer means something. Author starters.
 
 **Usable cancels** and the **settling index** sit above both lists. Every cancel is judged at the hitstun the decay curve has settled to by that hit, which is how the prover judges them too — so the two lists cannot drift apart.
 
 ### The missing certificate means four different things
 
-`RankingAbsence` (`ProverAdapter.h:80`) exists because "no certificate" is bad news in one case and the best possible news in another:
+`RankingAbsence` (`ProverAdapter.h`) exists because "no certificate" is bad news in one case and the best possible news in another:
 
 | Value | Meaning |
 |---|---|
@@ -1131,7 +1133,7 @@ Drawn directly under the verdict with no collapsing header in front of it (`Comb
 | `NothingLoops` | No usable cancel between two reachable moves. **The strongest termination result the tool can produce**: nothing can loop at all. |
 | `NoDescendingOrder` | Spend-only, edges exist, but no resource strictly runs down across all of them. |
 
-`tests/test_prover_adapter.cpp:323` pins the distinction: `aof2_strength_training` is `NothingLoops` with 0 usable cancels, `kung_fu_man` is `CharacterGainsAResource` because `stand_lp` carries `effect.meter = +5`.
+`tests/test_prover_adapter.cpp` pins the distinction: `aof2_strength_training` is `NothingLoops` with 0 usable cancels, `kung_fu_man` is `CharacterGainsAResource` because `stand_lp` carries `effect.meter = +5`.
 
 ### The resource warning under the verdict
 
@@ -1158,7 +1160,7 @@ The cost is a second `AnalyseCharacter` plus a bridge build, and it runs only wh
 
 ### The projection-loss table and the soundness alarm
 
-The panel's one collapsible section (`ComboProverPanel.cpp:1025`) is about the **tool** rather than about the character. Each `ProjectionLoss` (`ProverAdapter.h:100`) carries a direction (`ProverAdapter.h:70`):
+The panel's one collapsible section (`ComboProverPanel.cpp`) is about the **tool** rather than about the character. Each `ProjectionLoss` (`ProverAdapter.h`) carries a direction (`ProverAdapter.h`):
 
 | Direction | What it costs you |
 |---|---|
@@ -1168,35 +1170,35 @@ The panel's one collapsible section (`ComboProverPanel.cpp:1025`) is about the *
 
 The asymmetry is not a preference: a tool whose failure mode is "you have work you did not know about" costs an afternoon; one whose failure mode is "you are finished" costs the shipped game.
 
-Any `Conservative` loss with a nonzero count raises **`soundnessAlarm`** (`ProverAdapter.h:195`), which is drawn *outside* the collapsing header so that collapsing the section cannot hide it, and which changes the colour of a TERMINATING verdict rather than qualifying it in small print. On all three Phase-0 characters it is false (`tests/test_prover_adapter.cpp:370`).
+Any `Conservative` loss with a nonzero count raises **`soundnessAlarm`** (`ProverAdapter.h`), which is drawn *outside* the collapsing header so that collapsing the section cannot hide it, and which changes the colour of a TERMINATING verdict rather than qualifying it in small print. On all three Phase-0 characters it is false (`tests/test_prover_adapter.cpp`).
 
 Losses with count 0 are hidden behind a checkbox but kept, because a check that ran and found nothing is not the same as a check that does not exist.
 
 ### It re-runs on data changes, not on frames
 
-The panel takes no change notification from the editor and does not want one. Every draw it folds the character into a 64-bit fingerprint — one pass over moves, cancels, resources and gap actions, integer mixing, no allocation — and re-runs only when the fingerprint moves (`ComboProverPanel.cpp:302`). The options are folded in too, which is what makes "raise the budget" work through the ordinary path with no second code path to rot.
+The panel takes no change notification from the editor and does not want one. Every draw it folds the character into a 64-bit fingerprint — one pass over moves, cancels, resources and gap actions, integer mixing, no allocation — and re-runs only when the fingerprint moves (`ComboProverPanel.cpp`). The options are folded in too, which is what makes "raise the budget" work through the ordinary path with no second code path to rot.
 
 The road not taken is a dirty flag set by whoever edits the character. It is cheaper per frame and it is wrong the first time somebody adds a second edit path and forgets to set it — and the failure is *silent*, a stale verdict that looks live.
 
-The footer (`ComboProverPanel.cpp:1078`) shows run count, last / worst / mean milliseconds, and a **Copy verdict** button that produces `DescribeVerdict` text (`ProverAdapter.h:253`) — the same text the tests assert on, so a bug report and a test can never describe the character differently.
+The footer (`ComboProverPanel.cpp`) shows run count, last / worst / mean milliseconds, and a **Copy verdict** button that produces `DescribeVerdict` text (`ProverAdapter.h`) — the same text the tests assert on, so a bug report and a test can never describe the character differently.
 
 **And every real run is recorded** ([ADR-017](../adr/ADR-017-one-line-per-prover-run.md)): one JSON line — wall time, the file read, character, nonce-free content hash, changed-since-last (`false` for a Re-run on unchanged bytes), move/cancel counts, resource ranges, `explored`, run ms with the resource-check ms as its own field, verdict — appended to `telemetry/prover_runs.jsonl` beside the content root, through the sandboxed writer/reader pair in `cse::data::AuthoringTelemetry.h`. The footer says `recorded:` or shows the writer's error; a failed append never blocks the analysis. The reader skips-and-counts torn lines, and `tests/test_prover_telemetry.cpp` pins the round trip. The log lives with the working directory and dies with a build-tree wipe — copy it out before cleaning if you mean to keep it; the honest limits on harvesting it (the recording began 2026-09-01, and lines bucket by machine) are in [ARCHITECTURE.md](../ARCHITECTURE.md)'s research section.
 
 ### Two wiring caveats
 
-The editor calls `comboProver_.Draw(nullptr, &panels_.comboProver)` (`Editor/src/EditorApplication.cpp:281`) and does not call `SetContentRoot` or `SetExpectedResources`. Two consequences today:
+`UntitledFighterPanels.cpp` passes the editor's content root to the panel each frame and never calls `SetExpectedResources`. Two consequences:
 
-- **The default content root is `"Exported"`** (`ComboProverPanel.h:269`), resolved relative to the process working directory, and the default path is `Characters/fighter_a.json` (`:282`) — this project's own character, chosen because a default path is a promise that something is there and the MUGEN corpus stopped being staged. The characters live in `Games/UntitledFighter/Assets/Characters`, which the asset staging copies next to the executable as `Exported/Characters`, so the default finds them with no configuration. A `..` in the path field is refused lexically before anything opens a file, so you cannot climb out. A wrong root is visible rather than silent — the panel prints the loader's own error, which names the file.
-- **A03 is skipped**, not passed. With no expected resource order supplied, the loader records a warning and the panel shows it in the same colour as everything else that could make the verdict meaningless. Call `SetExpectedResources({"meter", "juggle"})` (`ComboProverPanel.h:211`) if you wire this up yourself.
+- **The content root is the editor's**, and the default path is `Characters/fighter_a.json` — this project's own character, chosen because a default path is a promise that something is there and the MUGEN corpus stopped being staged. The characters live in `Games/UntitledFighter/Assets/Characters`, which the asset staging copies next to the executable as `Exported/Characters`, so the default finds them with no configuration. A `..` in the path field is refused lexically before anything opens a file, so you cannot climb out. A wrong root is visible rather than silent — the panel prints the loader's own error, which names the file.
+- **A03 is skipped**, not passed. With no expected resource order supplied, the loader records a warning and the panel shows it in the same colour as everything else that could make the verdict meaningless. Call `SetExpectedResources({"meter", "juggle"})` (`ComboProverPanel.h`) if you wire this up yourself.
 
 ### Running the analysis outside the editor
 
-The panel is a view. `AnalyseCharacter` (`ProverAdapter.h:240`) is the API, and `comboprover.hpp` appears nowhere in its header — not in a member, not in a signature, not in a forward declaration:
+The panel is a view. `AnalyseCharacter` (`ProverAdapter.h`) is the API, and `comboprover.hpp` appears nowhere in its header — not in a member, not in a signature, not in a forward declaration:
 
 ```c++
 #include "cse/data/ProverAdapter.h"
 
-ProverOptions options;                              // ProverAdapter.h:198
+ProverOptions options;                              // ProverAdapter.h
 options.expectedResources = { "meter", "juggle" };
 // options.limit                 = 200000
 // options.ceilingReplayRounds   = 64
@@ -1215,7 +1217,7 @@ if (!AnalyseCharacter(character, options, result, report)) {
 // answer; "I could not run" is not.
 ```
 
-`ProverStage` (`ProverAdapter.h:53`) has exactly one member, `Corner`, and that is deliberate — the day the midscreen model is ported, every `switch` over it stops compiling until it is handled. That is also the moment to add an async worker, and not before: corner runs measure 0.033–0.041 ms, and an async path with nothing slow behind it is a race condition with no benefit.
+`ProverStage` (`ProverAdapter.h`) has exactly one member, `Corner`, and that is deliberate — the day the midscreen model is ported, every `switch` over it stops compiling until it is handled. That is also the moment to add an async worker, and not before: corner runs measure 0.033–0.041 ms, and an async path with nothing slow behind it is a race condition with no benefit.
 
 ---
 

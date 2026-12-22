@@ -79,7 +79,8 @@ SKIP_RELPREFIXES = ("docs/archive/",)
 # asset README, a fixture note -- is still link- and path-checked, but nobody
 # re-reads it against the code on a schedule, so demanding a stamp would only
 # teach people to write one without meaning it.
-LIVING_GLOBS = ["README.md", "CLAUDE.md", "docs/*.md", "docs/manual/*.md"]
+LIVING_GLOBS = ["README.md", "CLAUDE.md", "docs/*.md", "docs/manual/*.md",
+                "docs/wiki/*.md"]
 
 # An accepted ADR is frozen: it carries a Status line instead of a stamp, and it
 # is allowed the annotation markers a living document is not, because its
@@ -95,6 +96,7 @@ ADR_NAME = re.compile(r"^ADR-\d+.*\.md$")
 PATH_PREFIXES = (
     "Engine/", "Editor/", "Player/", "Games/", "Net/", "Cooker/",
     "docs/", "tests/", "scripts/", "cmake/", "tools/", "ThirdParty/",
+    "Scripting/", "Launcher/",
     # Directories that USED to be at the top level and are now under
     # Games/UntitledFighter/. Listed because a prefix list of directories that
     # exist is blind to exactly the citation that went stale: fourteen lines in
@@ -217,6 +219,10 @@ def is_adr(rel: str) -> bool:
 
 def is_living(rel: str, repo: Path) -> bool:
     if is_adr(rel):
+        return False
+    # The wiki's _Sidebar and _Footer are navigation drawn on every page: they
+    # state nothing that could be verified, and a stamp would render there.
+    if rel.startswith("docs/wiki/_"):
         return False
     return any(rel == g or (g.endswith("/*.md") and rel.startswith(g[:-5] + "/")
                             and "/" not in rel[len(g) - 4:])

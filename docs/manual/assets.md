@@ -1,10 +1,12 @@
 # Assets
 
-Verified: 2026-09-02 @ b502fa9
+Verified: 2026-12-21 @ 5a3a55d
 
 Assets are the files your game loads at runtime: models, their textures, shaders and saved scenes. This page covers where they live, how the engine loads them (synchronously and asynchronously), how the editor sees them, and how to validate them before you ship.
 
 Everything here is CPU/GPU plumbing you can drive from code, plus two user-facing surfaces: the editor's **Assets** panel and the headless `AssetCooker` executable.
+
+For how the parts fit together, with diagrams, the cooked formats, GUIDs and `.pak` archives, see the wiki: [Asset pipeline](../wiki/Asset-Pipeline.md) and [Assets API](../wiki/API-Assets.md). Playing the clips a model carries is [Animation](../wiki/Animation.md).
 
 ## The asset root
 
@@ -14,7 +16,7 @@ The engine loads from a single runtime asset root directory, `Exported`, resolve
 explicit AssetIndex(std::string root = "Exported");
 ```
 
-Paths used throughout the engine are *engine-style*: forward slashes, rooted at the asset root, e.g. `Exported/Model/backpack.obj`.
+Paths used throughout the engine are *engine-style*: forward slashes, rooted at the asset root, e.g. `Exported/Model/cube.obj`.
 
 Source content lives in `Editor/src/Exported/` and is staged into the runtime `Exported/` next to the built executables by the shared `runtime_assets` CMake target, defined in the root `CMakeLists.txt` (which lists the content roots in `CSE_ASSET_ROOTS`) and driving `cmake/stage_runtime_assets.cmake`. `Editor`, `PlayerDebug`, `PlayerShipping` and `AssetCooker` all `add_dependencies` on that single target. **One writer owns that directory**, and the reason — plus what happens to a scene you saved — is [the staging rule](scenes-and-shipping.md#the-staging-rule).
 
@@ -27,15 +29,15 @@ Source content lives in `Editor/src/Exported/` and is staged into the runtime `E
 
 **Important:** what Assimp *can* import and what the editor *shows you* are different things. The editor's asset index classifies files by extension (`classify()` in `Engine/src/assets/AssetIndex.cpp`), and only these are recognised:
 
-| Extension | `AssetIndex::Kind` | Browser tag |
+| Extension | `AssetIndex::Kind` | Panel badge |
 | --- | --- | --- |
-| `.obj` `.gltf` `.glb` | `Model` | `[MDL]` |
-| `.json` (except `project.json`) | `SceneJson` | `[SCN]` |
-| `.png` `.jpg` `.jpeg` `.hdr` `.tga` `.bmp` | `Texture` | `[TEX]` |
-| `.glsl` | `Shader` | `[SHD]` |
-| anything else | `Other` | `[ - ]` |
+| `.obj` `.gltf` `.glb` | `Model` | `3D` |
+| `.json` (except `project.json`) | `SceneJson` | `SCN` |
+| `.png` `.jpg` `.jpeg` `.hdr` `.tga` `.bmp` | `Texture` | `TEX` |
+| `.glsl` | `Shader` | `SHD` |
+| anything else | `Other` | `FILE`, or by extension: `SHD` (`.slang`), `C#`, `LUA`, `WASM`, `PFB`, `MAT`, `UI`, `JSON` |
 
-A `.fbx` file dropped into `Exported/` shows up as `Other`: you cannot spawn it from the browser and `AssetCooker validate` will not check it, even though `Model::Decode` would probably load it if you passed the path by hand. glTF (`.gltf`, `.glb`) is classified since ROADMAP M3.2a because it is the interchange the art pipeline exports ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D1); `AssetIndex.ClassifiesGltfAndGlbAsModels` pins it. Extend `classify()` if you need another format surfaced — and mean it, because surfacing a format is a promise the cooker then keeps.
+A `.fbx` file dropped into `Exported/` shows up as `Other`: you cannot spawn it from the browser and `AssetCooker validate` will not check it, even though `Model::Decode` would probably load it if you passed the path by hand. glTF (`.gltf`, `.glb`) is classified because it is the interchange the art pipeline exports ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D1); `AssetIndex.ClassifiesGltfAndGlbAsModels` pins it. Extend `classify()` if you need another format surfaced — and mean it, because surfacing a format is a promise the cooker then keeps.
 
 ## Materials and colour space
 
@@ -45,12 +47,14 @@ A `.fbx` file dropped into `Exported/` shows up as `Other`: you cannot spawn it 
 | --- | --- | --- | --- |
 | albedo | `BASE_COLOR` | `DIFFUSE` | sRGB |
 | normal | `NORMALS` | `HEIGHT` | linear |
-| metallic | `METALNESS` | — | linear |
-| roughness | `DIFFUSE_ROUGHNESS` | — | linear |
-| ambient occlusion | `AMBIENT_OCCLUSION` | `AMBIENT` | linear |
-| emissive | `EMISSIVE` | `EMISSIVE` | sRGB |
+| metallic | `METALNESS` | `UNKNOWN` | linear |
+| roughness | `DIFFUSE_ROUGHNESS` | `UNKNOWN` | linear |
+| ambient occlusion | `AMBIENT_OCCLUSION` | `LIGHTMAP`, then `AMBIENT` | linear |
+| emissive | `EMISSIVE` | none | sRGB |
 
-Colour space decides the GL internal format at upload: `GL_SRGB8_ALPHA8` for sRGB slots, `GL_RGBA8` otherwise (`Model::uploadTextureRGBA_`). Scalars read from the material are `AI_MATKEY_COLOR_DIFFUSE`, `AI_MATKEY_COLOR_EMISSIVE`, `AI_MATKEY_METALLIC_FACTOR` and `AI_MATKEY_ROUGHNESS_FACTOR` (the last two clamped to `[0,1]`).
+Colour space decides the GL internal format at upload: `GL_SRGB8_ALPHA8` for sRGB slots, `GL_RGBA8` otherwise (`Model::uploadTextureRGBA_`). Scalars read from the material are `AI_MATKEY_BASE_COLOR` (its alpha becomes the opacity; `AI_MATKEY_COLOR_DIFFUSE` is the fallback), `AI_MATKEY_COLOR_EMISSIVE`, `AI_MATKEY_METALLIC_FACTOR` and `AI_MATKEY_ROUGHNESS_FACTOR` (the last two clamped to `[0,1]`), `AI_MATKEY_TWOSIDED`, and glTF's alpha mode and alpha cutoff.
+
+Images embedded in a `.glb` or a data URI are decoded like files, under the name `<model>#embedded:<name>`.
 
 Uploaded textures are shared through a global cache keyed by normalized path plus `|srgb` / `|lin`, so the same file used at two colour spaces is two GPU textures, and the same file used by twenty materials is one.
 
@@ -94,7 +98,7 @@ void Clear();
 
 `GetModel` is synchronous: it decodes and uploads inline on the calling thread, which **must be the main thread**. It blocks for the whole load. Use it at boot time and for paths where you expect a cache hit.
 
-`ReloadModel` forces a fresh load from disk and replaces the cache entry. Existing holders keep their old `shared_ptr` — retarget them yourself if you want them to see the new model.
+`ReloadModel` forces a fresh load from disk and replaces the cache entry. Existing holders keep their old `shared_ptr` — retarget them yourself if you want them to see the new model. Textures are not re-read: the texture cache is keyed by path and never evicts. Nothing in the editor calls `ReloadModel`.
 
 `GarbageCollect` drops expired entries. `Clear` empties the map; callers holding `shared_ptr`s keep their instances.
 
@@ -198,13 +202,13 @@ aiProcess_FlipUVs
 
 If you suspect this has regressed, `AssetCooker validate` reports it directly (see below).
 
-**Node transforms are baked into unskinned vertices** (since ROADMAP M3.2a). glTF and FBX place meshes under transformed nodes; `collectMeshes` used to copy vertices verbatim, so a Blender export with unapplied transforms landed every part at the origin — unnoticed for as long as every shipped asset was OBJ, which has no node tree. Decode now accumulates each node's transform down the hierarchy and applies it to positions (normals and tangents by the inverse transpose) when the accumulated transform is not the identity and the mesh has no bones; a skinned mesh stays in bind space, because its placement is the skeleton's job. Identity means bit-identical: nothing already shipped moves. `ModelDecodeGltf.AChildNodesTransformLandsItsVerticesInWorldSpace` pins it on `tests/fixtures/models/child_offset.gltf`.
+**Node transforms are baked into unskinned vertices** . glTF and FBX place meshes under transformed nodes, so copying vertices verbatim would land every part of a Blender export with unapplied transforms at the origin. Decode accumulates each node's transform down the hierarchy and applies it to positions (normals and tangents by the inverse transpose) when the accumulated transform is not the identity and the mesh has no bones; a skinned mesh stays in bind space, because its placement is the skeleton's job. Identity means bit-identical: nothing already shipped moves. `ModelDecodeGltf.AChildNodesTransformLandsItsVerticesInWorldSpace` pins it on `tests/fixtures/models/child_offset.gltf`.
 
 **Both formats decode to one UV convention, and `aiProcess_FlipUVs` stays.** glTF authors texture coordinates with the origin at the image's top-left and Assimp's glTF2 importer flips V on import; OBJ authors them bottom-left and its importer does not. `aiProcess_FlipUVs` then flips both once more, so a glTF quad and an OBJ quad of the same corners arrive with the same `v` — top-left origin, matched against the rows `stbi` flips on load. Removing the flag "because glTF is already flipped" would ship one format's textures upside down; `ModelDecodeGltf.AGltfAndAnObjOfTheSameQuadSampleTheSameTexel` pins the agreement and the convention on `tests/fixtures/models/uv_quad.*`.
 
-**Skeletons and skins** (since ROADMAP M3.2b). When any mesh has bones, `Decode` builds one `Skeleton` (`Engine/src/anim/Skeleton.h`) for the whole model from the **node tree**, not from a mesh's bone list — Assimp gives every mesh its own `aiBone` array, so two meshes sharing one skin would otherwise disagree about joint indices. A node is a joint when some mesh names it as a bone; its parent is the nearest joint ancestor and its local bind pose is the product of the node transforms between them; the inverse bind matrix comes from the bone. Joints are ordered parent-first (the sampler composes them in one pass). Each skinned mesh carries a `SkinData` beside its vertices — at most four joint indices and weights per vertex, the four largest kept and re-normalised to sum to one — so the static `Vertex` layout, the LOD stride and every shipped OBJ stay byte-identical. The cap is applied in `collectMeshes`, deliberately **not** with `aiProcess_LimitBoneWeights`: that pass also deletes every bone left with no nonzero weight, and the glTF importer gives an unweighted skin joint exactly one zero weight, so a joint that only drives children (a hips bone) would vanish along with its animation channel. A rig over `kMaxSkeletonJoints` (128, the std140 palette the skinned draw path will use) is refused at import with the count in `ModelCPUData::importError`, which `AssetCooker validate` prints as the `ERR` line; nothing is truncated. Fixtures: `tests/fixtures/models/two_bone_strip.gltf`, `two_meshes_one_skin.gltf`, `too_many_joints.gltf`.
+**Skeletons and skins.** When any mesh has bones, `Decode` builds one `Skeleton` (`Engine/src/anim/Skeleton.h`) for the whole model from the **node tree**, not from a mesh's bone list — Assimp gives every mesh its own `aiBone` array, so two meshes sharing one skin would otherwise disagree about joint indices. A node is a joint when some mesh names it as a bone; its parent is the nearest joint ancestor and its local bind pose is the product of the node transforms between them; the inverse bind matrix comes from the bone. Joints are ordered parent-first (the sampler composes them in one pass). Each skinned mesh carries a `SkinData` beside its vertices — at most four joint indices and weights per vertex, the four largest kept and re-normalised to sum to one — so the static `Vertex` layout, the LOD stride and every shipped OBJ stay byte-identical. The cap is applied in `collectMeshes`, deliberately **not** with `aiProcess_LimitBoneWeights`: that pass also deletes every bone left with no nonzero weight, and the glTF importer gives an unweighted skin joint exactly one zero weight, so a joint that only drives children (a hips bone) would vanish along with its animation channel. A rig over `kMaxSkeletonJoints` (128, the std140 palette the skinned draw path uses) is refused at import with the count in `ModelCPUData::importError`, which `AssetCooker validate` prints as the `ERR` line; nothing is truncated. Fixtures: `tests/fixtures/models/two_bone_strip.gltf`, `two_meshes_one_skin.gltf`, `too_many_joints.gltf`.
 
-**Clips are integer frames on the 60 Hz grid** (since ROADMAP M3.2c). Every animation in a skinned file becomes a `Clip` (`Engine/src/anim/ClipSet.h`): `N` frames of one local transform per joint, frame-major, and nothing else — no duration, no key times, no interpolation mode. `Decode` asserts the grid rather than resampling: a channel component with one key is a constant (Assimp synthesises one for every un-animated component of an animated joint, so a rotation-only joint is ordinary); every component with more than one key must carry exactly `N` keys at `k / 60` s within `1e-3` of a frame, else the import is refused naming the clip, the joint, the component and the key; a joint with no channel wears its bind pose in every frame. Sample `k` **is** key `k`. `ModelDecodeClips.*` pins it on `two_bone_strip.gltf` (`fourteen`: 14 keys → 14 frames; `held`: five identical keys → five frames, never collapsed) and `off_grid.gltf` (a key at 1/50 s → refused).
+**Clips are integer frames on the 60 Hz grid.** Every animation in a skinned file becomes a `Clip` (`Engine/src/anim/ClipSet.h`): `N` frames of one local transform per joint, frame-major, and nothing else — no duration, no key times, no interpolation mode. `Decode` asserts the grid rather than resampling: a channel component with one key is a constant (Assimp synthesises one for every un-animated component of an animated joint, so a rotation-only joint is ordinary); every component with more than one key must carry exactly `N` keys at `k / 60` s within `1e-3` of a frame, else the import is refused naming the clip, the joint, the component and the key; a joint with no channel wears its bind pose in every frame. Sample `k` **is** key `k`. `ModelDecodeClips.*` pins it on `two_bone_strip.gltf` (`fourteen`: 14 keys → 14 frames; `held`: five identical keys → five frames, never collapsed) and `off_grid.gltf` (a key at 1/50 s → refused). The refusal covers the whole model, mesh included, so an animated glTF that was not baked at 60 Hz does not load at all.
 
 ## The AssetIndex
 
@@ -241,27 +245,30 @@ Three robustness rules are baked in, each covering a recurring crash class:
 
 ### The Assets panel
 
-The editor's Assets panel (`Editor/src/panels/AssetBrowserPanel.cpp`) is a pure view over the index — it owns no disk state.
+The editor's Assets panel (`Editor/src/panels/AssetBrowserPanel.cpp`) has two roots: **Assets**, a view over the index, and **Scripting**, the script sources.
 
+- Toolbar: **Up**, **+ New** (C# script, Lua script, folder), **Build C#**, **Refresh**, **Explorer**, **Validate**, an icon or list view toggle, icon size, and a search box.
 - **Refresh** calls `index.forceRescan()`.
 - **Validate** spawns `AssetCooker validate` (see below); disabled while a run is in progress.
-- Breadcrumbs (`Exported > Model > …`) are clickable; every segment navigates.
 - A folder tree on the left, a resizable splitter, contents on the right.
 - Single-click a file to select it for the Inspector's asset view.
-- Double-click: a directory drills in, a model spawns into the scene, a scene `.json` loads (blocked during play).
-- Models can be dragged into the viewport to spawn where they land.
-- Right-click context menus: models offer *Spawn in Scene*, *Assign to Selected Entity* and *Copy Path*; scenes offer *Load Scene*, *Set as Startup Scene* and *Copy Path*; everything else offers *Copy Path*.
-- While async loads are outstanding, the toolbar shows `loading N model(s)...`.
+- Double-click: a directory drills in, a model spawns into the scene, a scene `.json` loads (blocked during play), a text file opens in your code editor, anything else opens in its default application.
+- Models can be dragged into the viewport to spawn where they land. Scripts can be dragged onto an entity.
+- Right-click menus add, by type: *Spawn in Scene* and *Assign to Selected Entity* for models, *Load Scene* and *Set as Startup Scene* for scenes, *Attach to Selected Entity* for scripts, and *Show in File Explorer*, *Copy Relative Path* and *Copy Full Path*.
+- While async loads are outstanding, the panel shows `loading N...`.
 
 Spawn and assign go through `RequestModel`, so they never block the editor. The drop position and target entity are captured at request time; if the target entity dies while the model decodes, the assign is dropped.
 
 ## Import settings (.import sidecars)
 
-Per-asset import settings live in a JSON sidecar next to the asset: `foo.png` → `foo.png.import` (`Engine/src/assets/ImportSettings.h`). This is the seam for the eventual import pipeline — the editor's Inspector edits them, `AssetCooker` enforces them.
+Per-asset import settings live in a JSON sidecar next to the asset: `foo.png` → `foo.png.import` (`Engine/src/assets/ImportSettings.h`). The editor's Inspector edits them and `AssetCooker` acts on them. The runtime loader ignores them.
 
 ```c++
 struct ImportSettings {
-    int maxDimension = 0; // 0 = unlimited
+    int maxDimension = 0;               // 0 = unlimited
+    std::string guid;                   // AssetDatabase identity
+    std::string textureFormat = "Auto"; // stored; no code acts on it
+    bool sRGB = true;                   // recorded by the cook
 };
 
 ENGINE_API std::string ImportSettingsPathFor(const std::string& assetPath);
@@ -272,7 +279,10 @@ ENGINE_API bool SaveImportSettings(const std::string& assetPath,
 
 | Setting | Meaning | Enforced by |
 | --- | --- | --- |
-| `maxDimension` | For textures: the largest width/height this asset should ship at. `0` = unlimited. | `AssetCooker validate` reports a warning when the source exceeds it. |
+| `maxDimension` | For textures: the largest width/height this asset should ship at. `0` = unlimited. | `AssetCooker validate` warns when the source exceeds it; `AssetCooker cook` downscales to it. |
+| `guid` | The asset's identity. | `AssetDatabase::Scan` reads it. |
+| `textureFormat` | A format name. | Nothing. |
+| `sRGB` | Colour space of a texture. | `AssetCooker cook` records it in the output. The live loader decides by material slot instead. |
 
 Loading is deliberately forgiving: a missing *or malformed* sidecar yields defaults, never an error. An asset without settings is the normal case, and these files get hand-edited. Saving writes even default settings, because an explicit reset is user intent; `SaveImportSettings` closes the stream before checking failure, since a buffered write failure (disk full, a OneDrive lock) only surfaces at close.
 
@@ -283,9 +293,11 @@ Two things to know about sidecars:
 - **They are editor-only and never shipped.** The player never reads them, so `Player/CMakeLists.txt` excludes `*.import` from the installed bundle in both the source-tree copy (`PATTERN "*.import" EXCLUDE`) and the editor-authored overlay. They behave like Unity's `.meta` files in that respect. The same two routes leave out every file listed in `Player/unshipped_assets.txt` -- today the unlicensed sample backpack ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D10) -- and `Assets.EveryModelHasALicenceBesideIt` reads that list too, so what ships and what carries a `CREDITS.md` cannot disagree; `AssetCooker validate` warns on a model directory without one.
 - **They are hidden from the Assets panel.** `AssetIndex::scanDir_` skips any filename ending in `.import`, so they are metadata, not browsable content. `index.find("Exported/tex.png.import")` returns `nullptr`.
 
-> **Gotcha — sidecars are keyed by PATH, not by GUID.** Moving or renaming an asset means moving its `.import` file with it, by hand. GUID identity and reference fixup are not implemented.
+> **Gotcha — sidecars are keyed by PATH, not by GUID.** Moving or renaming an asset means moving its `.import` file with it, by hand. `AssetDatabase` can map a GUID to a path, but no editor action assigns GUIDs, and scenes and prefabs refer to models by path, so a move breaks them.
 
-Also not implemented (planned only): per-asset sRGB override, compression format, and mesh import options.
+> **Gotcha — the Max Dimension combo rewrites the whole sidecar.** It saves a fresh `ImportSettings`, so a `guid`, `textureFormat` or `sRGB` already in the file returns to its default.
+
+There are no mesh import options.
 
 ## AssetCooker validate
 
@@ -301,10 +313,11 @@ AssetCooker validate <assetRoot>
 
 | Check | Level | Meaning |
 | --- | --- | --- |
+| Model directory has no `CREDITS.md` | `WARN` | The licence of what is in it is not recorded. |
 | Texture does not decode | `ERR` | `stbi_info` failed; the reason from `stbi_failure_reason()` is included. |
 | Texture exceeds its `maxDimension` | `WARN` | Reported with the actual `WxH`. |
 | Model decode never completed | `ERR` | Checked first for each model: the decode job's `onComplete` never ran, so nothing was decoded. Signals a job-system fault or a violation of the dedicated-`JobSystem` contract below — not a bad asset. Reported as `decode never completed (job system)`. |
-| Model failed to import | `ERR` | Assimp rejected the file. |
+| Model failed to import | `ERR` | Assimp rejected the file, or the engine refused its rig or clips; the engine's reason is included. |
 | Model imports but contains no meshes | `ERR` | Lenient importers (OBJ especially) accept garbage as an empty scene; an invisible model at runtime is an error, not a warning. |
 | Model references a missing/undecodable texture | `WARN` | One line per bad texture. |
 | LOD-eligible meshes accepted no level | `WARN` | The OBJ disconnected-vertex symptom. |
@@ -345,6 +358,6 @@ Building the Editor also builds `AssetCooker` (`add_dependencies(Editor AssetCoo
 
 > **Important — pass a dedicated JobSystem if you call the validator directly.** `ValidateAssetTree(root, jobs)` pumps completions itself, which must not race an application main loop pumping the same pool. That is why the cooker constructs its own `JobSystem` and the editor spawns a process instead.
 
-### Not implemented
+### The other commands
 
-`cook-textures` (BC7/mips applying `maxDimension`), `cook-meshes` and `pack` are planned commands. They do not exist today; `validate` is the only command.
+`AssetCooker cook <assetRoot> <outDir>` writes binary models and textures, and `AssetCooker pack <cookedDir> <out.pak>` archives a directory. Both work, but **no application loads their output**: the editor and the Player read the loose files in `Exported/`. Textures are not compressed, whatever format the profile names. Formats, profiles and limits are in the wiki: [Asset pipeline](../wiki/Asset-Pipeline.md).

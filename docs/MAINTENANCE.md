@@ -40,10 +40,12 @@ before you commit — a stray marker left in is worse than no proof.
 
 CI (`.github/workflows/ci.yml`) does the first part of this for you on every push
 and PR, but it is deliberately NOT a substitute for running the suite locally:
-the required job excludes the 11 tests labelled `gl` (a GitHub runner has no
+the main job excludes the tests labelled `gl` (a GitHub runner has no
 OpenGL context) and the `perf` budget test (a shared vCPU cannot measure it).
-Those eleven cover the render passes, the post-process chain, IBL and the UI
-pass -- which is to say, the places where failures are silent. Run them.
+A second required job runs the `gl` ones under a software rasteriser, where the
+Vulkan ray tracing tests SKIP because there is no capable device. They cover the
+render passes, the post-process chain, IBL, the UI pass and the whole Vulkan
+path -- which is to say, the places where failures are silent. Run them.
 
 ```bash
 ctest --preset x64-relwithdebinfo-tests            # everything, locally
@@ -67,7 +69,7 @@ ctest --preset x64-relwithdebinfo-tests --output-on-failure
 
 The four presets are `x64-debug`, `x64-release`, `x64-relwithdebinfo` and
 `x64-relwithdebinfo-tests`. Only the last builds tests; the first three build
-the Editor, both Players and the Cooker.
+the Editor, the Launcher, both Players and the Cooker.
 
 **Building only the test config is not enough.** A missing symbol shows up when
 the *Player* links, not the Engine — a deleted `Font::AppendUTF8` compiled and
@@ -162,7 +164,8 @@ Update, in the same commit:
   and any gap your change *created* starts being. Manual pages no longer keep
   their own "not there yet" lists: two lists of gaps disagree within a week, and
   the one nobody edits is the one people read;
-- the file inventory table, if you added a header;
+- the [API reference](wiki/API-Core.md), if you added a public header or method --
+  `scripts/wiki.py check` fails on a header no page covers;
 - the header comment of anything whose contract you changed.
 
 ---
@@ -180,12 +183,16 @@ practitioner's version of B1 and I3, and where the two ever disagree,
 
 ### Closed lists that must be updated together
 
-`EntitySnapshot` is a **closed list**. A new ECS component must be wired into:
+A NEW component should be registered with `ComponentRegistry`, which saves, undoes
+and inspects it generically ([recipe](wiki/Recipes.md#add-a-component)). The
+components the engine ships predate that and are registered `builtinHandled`,
+which tells the generic path to leave them alone. For those, `EntitySnapshot` is a
+**closed list**, and a new field must be wired into:
 
 - `SceneSerializer` (save *and* load), and
 - the editor's undo `capture` / `apply` / `snapEq` (`Editor/src/UndoHistory.*`).
 
-Miss the second and the component silently vanishes on undo — no error, no
+Miss the second and the change silently vanishes on undo — no error, no
 crash, just a field that resets.
 
 ### Authored paths are untrusted
@@ -347,7 +354,7 @@ later.
 ## Before you commit
 
 - [ ] Four configurations build clean.
-- [ ] 53/53 (or whatever the current count is — it should only ever go up).
+- [ ] The whole suite passes, and the number of tests has not gone down.
 - [ ] The fix was proved by reverting it, and no `REVERTED` marker survives.
 - [ ] The manual page that now says something false has been fixed.
 - [ ] "Not there yet" reflects what you closed and what you opened.

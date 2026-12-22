@@ -1,6 +1,6 @@
 # Entities and Components
 
-Verified: 2026-09-03 @ ecde2d3
+Verified: 2026-12-21 @ 5a3a55d
 
 Everything in a Cat Splat scene is an **entity**: an id with a bag of **components** attached to it. There is no `GameObject` base class — an entity *is* its components, and systems (rendering, physics, scripting, camera selection, serialization) find work by asking for entities that have a particular combination of them.
 
@@ -17,6 +17,8 @@ public:
 ```
 
 `registry` is public and you are expected to use it. The `Entity` wrapper is a convenience, not a wall.
+
+Reflection, prefabs and run-time scene swaps are described in the wiki: [ECS and scenes](../wiki/ECS-and-Scene.md), with signatures in [API: scene and ECS](../wiki/API-Scene.md).
 
 ## Creating entities
 
@@ -69,11 +71,11 @@ There is no `removeComponent` on the wrapper. Use the registry: `scene.registry.
 
 ## Component reference
 
-Every component that exists, with its fields and defaults exactly as declared.
+Every component the engine defines, with its fields and defaults exactly as declared. A title or your own code can add more through `ComponentRegistry`.
 
 ### Core components — `Engine/src/core/Components.h`
 
-Five of the entries below are declared elsewhere: `ScriptComponent` in `Engine/src/script/ScriptComponent.h`, `AudioSourceComponent` and `AudioListenerComponent` in `Engine/src/audio/AudioComponents.h`, `UIDocumentComponent` in `Engine/src/ui/UIComponent.h`, and `NoShadow` in `Engine/src/core/Scene.h`. They are grouped here by role, not by header.
+Seven of the entries below are declared elsewhere: `AnimatorComponent` in `Engine/src/anim/AnimationStateMachine.h`, `PrefabInstance` in `Engine/src/core/Prefab.h`, `ScriptComponent` in `Engine/src/script/ScriptComponent.h`, `AudioSourceComponent` and `AudioListenerComponent` in `Engine/src/audio/AudioComponents.h`, `UIDocumentComponent` in `Engine/src/ui/UIComponent.h`, and `NoShadow` in `Engine/src/core/Scene.h`. They are grouped here by role, not by header.
 
 **`Name`**
 
@@ -126,7 +128,7 @@ Maps a mesh's material slot index to an override. `MaterialHandle` is `std::shar
 | `palette` | `std::vector<glm::mat4>` | empty |
 | `valid` | `bool` | `false` |
 
-The pose a skinned entity wears this frame — one matrix per joint, parent-first, `world × inverseBind`, exactly what `SamplePalette` produces ([Rendering](rendering.md), the skinning sections). **Derived, never authored, never saved**: the fight mode writes it from `GameState` every rendered frame, the renderer reads it, `SceneSerializer` never writes it (`SceneSerializer.SkinnedPoseIsDerivedAndNeverSaved`), and the Inspector shows it read-only with a debug-only clip scrub in edit mode. An entity whose pose is not `valid`, or whose palette is not sized for its model's skeleton, draws in its rest pose. A posed entity counts as a dynamic shadow caster every frame it carries a valid pose.
+The pose a skinned entity wears this frame — one matrix per joint, parent-first, `world × inverseBind`, exactly what `SamplePalette` produces ([Rendering](rendering.md), the skinning sections). **Derived, never authored, never saved**: the fight mode writes it from `GameState` every rendered frame, `AnimatorSystem` writes it for every entity with an active `AnimatorComponent`, the renderer reads it, `SceneSerializer` never writes it (`SceneSerializer.SkinnedPoseIsDerivedAndNeverSaved`), and the Inspector shows it read-only with a debug-only clip scrub in edit mode. An entity whose pose is not `valid`, or whose palette is not sized for its model's skeleton, draws in its rest pose. A posed entity counts as a dynamic shadow caster every frame it carries a valid pose.
 
 **`AABB`** (derives from `BoundingVolume`)
 
@@ -137,14 +139,38 @@ The pose a skinned entity wears this frame — one matrix per joint, parent-firs
 | `min` | `glm::vec3` | `{0,0,0}` |
 | `max` | `glm::vec3` | `{0,0,0}` |
 
-`AABB` has **no default constructor** — build it with `AABB(min, max)`, `AABB(center, iI, iJ, iK)`, or (normally) `generateAABB(const Model&)`, which walks every mesh vertex. It is model-local; frustum tests transform it by `Transform::modelMatrix`. Without an `AABB`, an entity is not rendered at all: every draw path (forward, depth and shadow) iterates `view<ModelComponent, Transform, AABB>()`, so an entity missing the component is skipped entirely, and it is not tracked as a dynamic shadow caster either.
+`AABB` has **no default constructor** — build it with `AABB(min, max)`, `AABB(center, iI, iJ, iK)`, or (normally) `generateAABB(const Model&)`, which walks every mesh vertex. It is model-local; frustum tests transform it by `Transform::modelMatrix`. Without an `AABB`, the OpenGL renderer does not draw an entity at all: every draw path (forward, depth and shadow) iterates `view<ModelComponent, Transform, AABB>()`, so an entity missing the component is skipped entirely, and it is not tracked as a dynamic shadow caster either. The Vulkan ray tracer does not ask for an `AABB`, so the same entity shows up there.
+
+**`AnimatorComponent`** (in `namespace MyCoreEngine`)
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `enabled` | `bool` | `true` | |
+| `playing` | `bool` | `true` | |
+| `previewInEditMode` | `bool` | `true` | advance while the editor is stopped |
+| `globalSpeed` | `float` | `1.0f` | |
+| `sampleRateHz` | `float` | `60.0f` | |
+| `defaultState` | `std::string` | `""` | state entered first |
+
+It also holds the states, transitions, parameters and the run-time playback position. See [Animation](../wiki/Animation.md) for those.
+
+**`PrefabInstance`** (in `namespace MyCoreEngine`)
+
+| Field | Type | Default |
+| --- | --- | --- |
+| `prefabPath` | `std::string` | `""` |
+| `nodeId` | `std::string` | `"root"` |
+| `isRoot` | `bool` | `true` |
+
+Written by `PrefabSystem::Instantiate`. See [ECS and scenes](../wiki/ECS-and-Scene.md) for what prefabs do and do not keep.
 
 **`ScriptComponent`**
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `path` | `std::string` | `""` | script file, relative to `Exported/Scripts` |
+| `path` | `std::string` | `""` | script file, relative to `Exported/Scripts`, or a C# file or behaviour name |
 | `enabled` | `bool` | `true` | a disabled script still loads (so errors surface) but never runs — no update, no fixed update, and no collisions |
+| `floatProps`, `boolProps`, `intProps`, `vec3Props`, `colorProps`, `stringProps` | maps by field name | empty | values authored in the Inspector, applied before `OnStart` |
 
 Each entity gets its own instance with isolated globals, even when several
 entities share one file. See [Lua scripting](gameplay-scripting.md#lua-presentation-and-tooling-only-never-the-simulation).
@@ -392,7 +418,7 @@ serializer.Load("scenes/level1.scene");
 }
 ```
 
-**One JSON key per component.** A key is written only if the component is present, and **a missing key means the component is absent** on load — there is no "default component". The mapping:
+**One JSON key per built-in component.** Components registered through `ComponentRegistry` share one `reflected` object, keyed by component name. A key is written only if the component is present, and **a missing key means the component is absent** on load — there is no "default component". The mapping:
 
 | JSON key | Component | Serialized fields |
 | --- | --- | --- |
@@ -403,7 +429,8 @@ serializer.Load("scenes/level1.scene");
 | `noShadow` | `NoShadow` | `true` |
 | `camera` | `CameraComponent` | `fovDeg`, `nearClip`, `farClip`, `priority`, `enabled`, `projection` (int), `orthoHalfHeight` |
 | `light` | `LightComponent` | `type`, `color`, `intensity`, `range`, `innerAngleDeg`, `outerAngleDeg`, `enabled` |
-| `script` | `ScriptComponent` | `path`, `enabled` |
+| `script` | `ScriptComponent` | `path`, `enabled`, and each non-empty property map (`floatProps`, `boolProps`, `intProps`, `vec3Props`, `colorProps`, `stringProps`) |
+| `animator` | `AnimatorComponent` | playback settings, states, transitions and the float and bool parameters. Triggers and run-time state are not saved |
 | `rigidBody` | `RigidBody` | `type` (int), `mass`, `friction`, `restitution`, `linearDamping`, `angularDamping`, `isTrigger`, `initialLinearVelocity` |
 | `boxCollider` | `BoxCollider` | `halfExtents`, `offset` |
 | `sphereCollider` | `SphereCollider` | `radius`, `offset` |
@@ -413,6 +440,7 @@ serializer.Load("scenes/level1.scene");
 | `audioListener` | `AudioListenerComponent` | `true` (an empty tag — presence is the whole state, like `noShadow`) |
 | `uiDocument` | `UIDocumentComponent` | `markup`, `stylesheet`, `sortOrder`, `enabled`, `interactive`, `region` (a 4-element `[x, y, w, h]` array of surface fractions in `0..1`), and the three scale keys `uiScaleMode` (`0` Constant, `1` ScaleWithScreen), `uiScaleReference` (a 2-element `[w, h]`, default `1920x1080`) and `uiScaleMatch` (`0` follow width, `1` follow height, between = a **log-space** blend; default `0`). Every one of these keys is read with a default, so an absent key means "as before" and an older scene loads unchanged. Both paths are containment-checked on load |
 | `materialOverrides` | `MaterialOverrides` | array of `{ slot, baseColor, emissive, metallic, roughness, ao, alphaMode, opacity, alphaCutoff, doubleSided, shadingModel, toonBands, toonSpecStrength, toonSpecSize, toonRimStrength }`; slots whose override is null are skipped, and the key is omitted entirely when nothing survives |
+| `reflected` | any registered component without its own key | every serializable field. A name nobody registered is skipped on load, so the next save drops it |
 
 `AABB` is **not** serialized. It is derived data, regenerated from the model on load — and skipped entirely for models that loaded with zero meshes, whose bounds would be garbage. For a skinned model the regenerated box is its **pose bounds** (every frame of every clip), not its rest mesh. `SkinnedPose` is not serialized either, for the stronger reason above: a file that carried one would ship a pose the simulation did not produce.
 
@@ -439,4 +467,4 @@ Because physics fields are plain engine enums and floats, a scene authored again
 
 ### After loading
 
-A load calls `registry.clear()`, so **every entity handle you were holding is now invalid**. The editor's `loadSceneFromFile_` shows the full list of what must be reset: selection, undo history, camera-director handles, in-flight asset operations, the shadow cascades (wholesale replacement bypasses dirty tracking), the physics world's entity→body map, the script world's entity→instance map, and any audio voices still playing from the old scene.
+A load calls `registry.clear()`, so **every entity handle you were holding is now invalid**. Subsystems installed with `InstallPhysics`, `InstallScripting` and `InstallAudio` clear and rebuild themselves when the swap goes through `SceneLoader`; a direct `SceneSerializer::Load` notifies nobody. This is the full list of what must be reset, and the editor resets it in observers added to its `SceneLoader`: selection, undo history, camera-director handles, in-flight asset operations, the shadow cascades (wholesale replacement bypasses dirty tracking), the physics world's entity→body map, the script world's entity→instance map, and any audio voices still playing from the old scene.

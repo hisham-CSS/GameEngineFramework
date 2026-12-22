@@ -12,9 +12,9 @@ that are easy to misdiagnose as engine bugs.
 
 ## What gets built
 
-The top-level `CMakeLists.txt` adds seven subdirectories — `ThirdParty`, `Net`,
-`Games/UntitledFighter`, `Engine`, `Editor`, `Player`, `Cooker`, plus `docs` and (with
-`ENABLE_TESTS`) `tests`. Five of them produce the targets you run:
+The top-level `CMakeLists.txt` adds eight subdirectories — `ThirdParty`, `Net`,
+`Games/UntitledFighter`, `Engine`, `Editor`, `Launcher`, `Player`, `Cooker` — and `tests` when
+`ENABLE_TESTS` is on. These are the targets you run:
 
 | Target | Kind | Purpose |
 |---|---|---|
@@ -22,6 +22,7 @@ The top-level `CMakeLists.txt` adds seven subdirectories — `ThirdParty`, `Net`
 | `Editor` | executable (`Editor.exe`) | ImGui editor: viewport, hierarchy, inspector, renderer tuning |
 | `PlayerDebug` | executable (`PlayerDebug.exe`) | Standalone player, console subsystem — keeps the terminal for logs |
 | `PlayerShipping` | executable (`Player.exe`) | Standalone player, WIN32 subsystem — no console window |
+| `Launcher` | executable (`Launcher.exe`) | Cat Splat Hub: creates projects and starts the editor or player ([wiki](../wiki/Hub-Launcher.md)) |
 | `AssetCooker` | executable (`AssetCooker.exe`) | Headless asset work; the editor spawns it as a child process |
 
 `PlayerDebug` and `PlayerShipping` are built from the same source file
@@ -64,6 +65,18 @@ Unit tests are built by default; `option(ENABLE_TESTS "Build unit tests" ON)` tu
    clone will not have it. Skip this step and every preset fails to configure with
    `Could not find toolchain file: /scripts/buildsystems/vcpkg.cmake`.
 
+6. **The submodules.** Clone with `--recursive`, or run `git submodule update --init --recursive`.
+   `ThirdParty/GekkoNet` is required and configure stops without it. `ThirdParty/nvrhi` is
+   optional: without it the Vulkan backend is left out and OpenGL still works.
+7. **The .NET 10 SDK**, for C# scripting. Optional: configure looks for the `hostfxr` headers in
+   the installed SDK and prints `CoreCLR C# backend disabled` when it finds none.
+8. **Network access for the first configure.** GoogleTest and the Wasmtime C API are downloaded
+   by CMake rather than by vcpkg.
+
+Running the Vulkan renderer also needs a GPU and driver with Vulkan 1.3 ray queries. Every
+optional part prints whether it was found, and
+[Backend seams](../wiki/Backend-Seams.md#compile-time-switches) lists the switches.
+
 `vcpkg-configuration.json` pins the default registry to a specific vcpkg baseline commit, so
 everyone resolves the same package versions.
 
@@ -71,8 +84,10 @@ everyone resolves the same package versions.
 
 `glfw3`, `glad`, `stb`, `glm`, `assimp`, `entt`, `nlohmann-json`, `meshoptimizer`, `imguizmo`,
 `miniaudio` (audio), `yoga` (flexbox layout for the in-game UI) and `pugixml` (CXML markup),
-`joltphysics`, `physx` (Windows-only), `sol2` + `lua[cpp]` (scripting), and `imgui` with the
-`docking-experimental`, `glfw-binding`, and `opengl3-binding` features.
+`joltphysics`, `physx` (Windows-only), `sol2` + `lua[cpp]` (scripting), `vulkan-headers`,
+`vulkan-loader`, `vulkan-memory-allocator`, `directx-headers` (Windows-only), `shader-slang`
+(shader compiler), and `imgui` with the `docking-experimental`, `glfw-binding`,
+`opengl3-binding` and `vulkan-binding` features.
 
 **The two physics SDKs are optional.** `Engine/CMakeLists.txt` looks for them with
 `find_package(... CONFIG QUIET)` behind the `CSE_ENABLE_JOLT` and `CSE_ENABLE_PHYSX` options
@@ -203,7 +218,7 @@ GLFW's X11 development packages, which vcpkg builds glfw3 against and cannot
 install itself:
 
 ```bash
-sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev   # Debian/Ubuntu
+sudo apt install libvulkan-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev   # Debian/Ubuntu
 sudo dnf install libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel libXi-devel   # Fedora
 ```
 
@@ -256,7 +271,7 @@ Linux install layout are not built yet, and neither is scheduled — see
 
 ## Where the binaries land
 
-All four executables and `Engine.dll` share one output directory per configuration:
+Every executable and `Engine.dll` share one output directory per configuration:
 
 ```
 <cmake-binary-dir>/build/bin/<Config>/
@@ -265,7 +280,7 @@ All four executables and `Engine.dll` share one output directory per configurati
 So a Release build configured into `out/build/x64-Release` puts everything in
 `out/build/x64-Release/build/bin/Release/`. Import libraries go to `build/lib/<Config>/`.
 
-`Editor`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all set the same
+`Editor`, `Launcher`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all set the same
 `RUNTIME_OUTPUT_DIRECTORY_<CONFIG>` values. That sharing is intentional and load-bearing: it
 means all of them see the same `Engine.dll`, the same third-party DLLs that vcpkg deploys
 beside them, and — most importantly — the same `Exported/` asset directory. A scene you save
@@ -279,10 +294,13 @@ cd out/build/x64-Release/build/bin/Release
 Editor.exe
 ```
 
-**Run from that directory.** The engine loads assets by relative path — for example
-`Editor/src/EditorApplication.cpp` builds its shader from `Exported/Shaders/vertex.glsl` and
-`Exported/Shaders/frag.glsl`. Launching with a different working directory means those paths
-do not resolve.
+**Assets resolve against the working directory.** The engine loads them by relative path, such as
+`Exported/Shaders/vertex.glsl`. So before anything else runs, `Application::ResolveStartupWorkingDirectory`
+picks a directory: the one given with `--project <dir>`, else the current one if it contains
+`Exported/`, else the executable's own. Starting the editor from anywhere therefore works, but
+starting it from a folder that has its own `Exported/` opens *that* project.
+
+Add `--vulkan` or `--opengl` to choose the renderer for this run.
 
 At boot the editor reads `Exported/project.json` (a `MyCoreEngine::ProjectSettings`) and opens
 `startupScene`, falling back to `Exported/scene.json` when the setting is empty. If that file
@@ -311,22 +329,12 @@ default.** The scene is the first argument that does not begin with `--`; a `--k
 value after it, and every such pair stays on `Application::commandLine()` for a linked title's
 mode to read (the fighter's Versus lobby takes `--slot`, `--port` and `--peer` —
 [fighting-core.md](fighting-core.md#the-modes-three-intents-one-presentation)). With no scene
-argument the player loads `Exported/project.json` and uses `startupScene`,
-whose default value is `Exported/scene.json` (`Engine/src/core/ProjectSettings.h`):
-
-```c++
-struct ENGINE_API ProjectSettings {
-    std::string startupScene = "Exported/scene.json";
-    float masterVolume = 1.0f; // 0..1; the editor writes it, the player boots at it
-
-    static const char* DefaultPath() { return "Exported/project.json"; }
-
-    // Missing file is not an error: defaults stand. Malformed JSON logs
-    // and returns false, keeping defaults.
-    bool Load(const std::string& path = DefaultPath());
-    bool Save(const std::string& path = DefaultPath()) const;
-};
-```
+argument, a build that links a title boots the title's front end
+(`Exported/UntitledFighter/menu.json` here) and prints that it did. Only a build with no title
+loads `Exported/project.json` and uses `startupScene`,
+whose default value is `Exported/scene.json` (`Engine/src/core/ProjectSettings.h`).
+The other settings in that file are in the
+[API reference](../wiki/API-Core.md).
 
 You set `startupScene` from the editor: **File → "Set Current Scene as Player Startup"** (the
 File menu on the editor's title bar).
@@ -348,9 +356,9 @@ the editor's Game view.
 
 ## How assets get next to the executables
 
-Authored assets live in the source tree at `Editor/src/Exported/`: a seed `scene.json` at the
-root, plus static asset subdirectories — today `Env/` (HDRIs), `Fonts/`, `Icon/`, `Layouts/`,
-`Model/`, `Scripts/` (Lua), `Shaders/` and `UI/` (`.cxml` / `.cstyle` documents). They are
+Authored assets live in the source tree at `Editor/src/Exported/`: seed `scene.json`, `menu.json`,
+`project.json` and `vulkan_showcase.json` files at the root, plus static asset subdirectories — today `Env/` (HDRIs), `Fonts/`, `Icon/`, `Layouts/`,
+`Model/`, `Scripts/` (C# and Lua), `Shaders/` and `UI/` (`.cxml` / `.cstyle` documents). They are
 copied to the runtime `Exported/` directory beside the
 executables by a single custom target, `runtime_assets`, defined in the root `CMakeLists.txt`
 (`CSE_ASSET_ROOTS` is `Editor/src/Exported` plus a linked title's asset root; the quoting and
@@ -366,7 +374,7 @@ add_custom_target(runtime_assets
   VERBATIM)
 ```
 
-`Editor`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all `add_dependencies(... 
+`Editor`, `Launcher`, `PlayerDebug`, `PlayerShipping`, and `AssetCooker` all `add_dependencies(... 
 runtime_assets)`, so any of them being built stages the assets — but there is only ever **one
 writer**.
 
@@ -401,10 +409,9 @@ endforeach()
 directory and then left alone forever. Once you save a scene from the editor, rebuilding will
 not revert it.
 
-`Exported/project.json` is not seeded at all — the staging script only copies `*.json` files
-that exist in the source asset tree, and that one does not. It appears the first time the
-editor writes it (File → Set Current Scene as Player Startup, or the Audio tab's master-volume
-slider), and the same seed-only-if-missing rule protects it from then on.
+`Exported/project.json` follows the same rule: it is seeded from the source tree once, and from
+then on belongs to the editor, which writes it from File → Set Current Scene as Player Startup
+and from the Audio tab's master-volume slider.
 
 > **Important — never add another copy step into `bin/Exported`.** Both failure modes here
 > were reproduced in practice and are recorded in `Editor/CMakeLists.txt` and

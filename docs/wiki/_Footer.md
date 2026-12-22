@@ -1,0 +1,1 @@
+Generated from [`docs/wiki/`](../wiki) by `scripts/wiki.py`. Edits made here are overwritten: change the page in the repository and open a pull request. What is built and what is next lives only in the [roadmap](../ROADMAP.md).

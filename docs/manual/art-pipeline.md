@@ -39,6 +39,12 @@ retuned for a world where one unit is one pixel by the committed
 applies on adopt and a headless test holds to ADR-019 D5 ([fighting-core.md](fighting-core.md),
 the reconciler).
 
+The fighter samples clips by integer frame and never uses the engine's Animator
+(states, crossfades, blend trees in seconds). That is for ordinary 3D scenes;
+the wiki's [Animation](../wiki/Animation.md) page covers both. The platformer
+demo's characters do not come from Blender either:
+`scripts/generate_platformer_assets.py` writes them directly.
+
 ## Tools on the development machine
 
 Neither is a repository, CMake or CI dependency. CI has no Blender and never
@@ -96,9 +102,9 @@ needs one: every check reads committed exported bytes.
   and a `redistribution allowed: yes/no` line. Test fixtures are code-adjacent
   data under the repository's MIT. Project-authored *content* carries MIT too
   ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D10, answered
-  2026-09-06), restated in the `CREDITS.md` beside it; the sample backpack the
-  engine's demo scene uses stops shipping in the Player package instead of
-  being relicensed.
+  2026-09-06), restated in the `CREDITS.md` beside it; the sample backpack that
+  `Editor/src/Exported/vulkan_showcase.json` uses is left out of the installed
+  Player package (`Player/unshipped_assets.txt`) instead of being relicensed.
 - **Mixamo is closed.** Its files may not be redistributed in any form, and a
   public repository is distribution.
 

@@ -139,7 +139,6 @@ enough to act on rather than spread through the tables.
 
 | Rules | What would close them | WP |
 |---|---|---|
-| S3 | `static_assert(std::has_unique_object_representations_v<GameState>)` beside the struct | M1.1(d) |
 | S6, K7, K10, A3 | Nothing cheap. They stay review-only and are named here so that is a decision rather than an oversight | — |
 
 Four rows left this table in M1.0. K4 and K5 became the include allowlist, B3

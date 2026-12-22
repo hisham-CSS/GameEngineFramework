@@ -1,12 +1,17 @@
 # Performance
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
 Cat Splat Engine gives you two ways to answer "why is this frame slow?": a live
 counter panel in the editor, and an automated benchmark suite that fails `ctest`
 when a frame-time budget regresses. This page explains both, then lists what
 profiling this engine has actually shown — several of the "obvious" optimisations
 measure as no-ops here, and knowing that saves you days.
+
+> **Note** — everything here measures the OpenGL renderer. The Vulkan ray traced
+> renderer ignores LOD, culling and shadow settings; its cost follows the output
+> resolution and the rays per pixel. It has no automated budget. See
+> [Vulkan ray tracing](../wiki/Vulkan-Ray-Tracing.md).
 
 ---
 
@@ -41,11 +46,11 @@ struct RenderStats {
 | Panel line | Field | Meaning |
 |---|---|---|
 | `dt` | — | Last frame's delta time in ms, plus the derived FPS. |
-| `GPU` | — | `glGetString(GL_RENDERER)`. See the hybrid-GPU gotcha below. |
+| `GPU` | — | `glGetString(GL_RENDERER)`, or the Vulkan device name when the editor runs natively on Vulkan. See the hybrid-GPU gotcha below. |
 | `3D submit` / `editor UI` / `swap/wait` | — | CPU frame breakdown, see next section. |
 | `Cascades` / `res` | — | `renderer().getCSMNumCascades()` and `getCSMBaseResolution()`. |
 | `Draws` | `draws` | Individual `glDraw*` calls for runs that could not be instanced (a run of 1). |
-| `Instanced draws` | `instancedDraws` | Instanced calls. With **Enable instancing** on (the default, under **Post & Toggles**), `Scene::RenderScene` instances any adjacent run of **2 or more** items sharing texture key + mesh + LOD + alpha mode + double-sidedness + shading model — differ in any one of those six and the items land in separate runs. Turning instancing off collapses every run into individual `draws`. |
+| `Instanced draws` | `instancedDraws` | Instanced calls. With **Enable instancing** on (the default, under **Post & Toggles**), `Scene::RenderScene` instances any adjacent run of **2 or more** items sharing texture key + mesh + LOD + alpha mode + double-sidedness + shading model — differ in any one of those six and the items land in separate runs. Posed skinned items are never instanced. Turning instancing off collapses every run into individual `draws`. |
 | `Instances` | `instances` | Total instances covered by those instanced calls. |
 | `Texture binds` | `textureBinds` | Material rebinds — one per new texture bucket. A large number relative to draw calls means poor material sorting. |
 | `VAO binds` | `vaoBinds` | Vertex-array rebinds (incremented on a material bind and on each mesh change within a bucket). |
@@ -67,6 +72,12 @@ suspect (see [What we measured](#what-we-measured)).
 > **Gotcha:** the panel reads the **Scene view's** stats. The editor deliberately
 > draws it *before* the Game view renders, because the Game view uses a second
 > `Renderer` and would overwrite `lastStats_`.
+
+> **Gotcha:** the counters describe the last OpenGL frame. With the editor
+> running natively on Vulkan they stay at zero, and the frame breakdown reports
+> the whole frame as `editor UI`. When **Vulkan RT** is ticked for the Scene view
+> in an OpenGL-hosted editor, the OpenGL scene pass is skipped, so they stop
+> describing what you see.
 
 ### The frame breakdown
 

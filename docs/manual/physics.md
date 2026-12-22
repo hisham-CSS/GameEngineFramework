@@ -1,10 +1,12 @@
 # Physics
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
 Cat Splat Engine simulates rigid bodies through a **backend-agnostic seam**. You author physics with a small set of ECS components (`RigidBody` plus one collider), and the actual solving is done by whichever physics library the build selected — Jolt, PhysX, or the built-in dependency-free "Simple" backend. Your scene data, your gameplay code, and the editor UI never mention a library type, so you can switch engines at runtime and compare results.
 
 This page covers how the seam works, how to set up simulated objects, how to react to collisions and triggers, how to query the world with raycasts, and how to plug in a new physics library.
+
+For diagrams, a backend comparison and known limits, see the wiki page [Physics and audio](../wiki/Physics-and-Audio.md).
 
 Source: `Engine/src/physics/`. Everything below is exported through `Engine/include/Engine.h`.
 
@@ -98,7 +100,7 @@ The editor's **Settings** panel has a *Physics* section (`Editor/src/EditorAppli
 - a warning when `SkippedEntities()` is non-empty;
 - a status line, plus `"Bodies build on Play."` / `"Simulating."`.
 
-Switching backends is **refused mid-play** (`"Stop play before switching backend."`): bodies would vanish and every simulated pose would snap back.
+Switching backends is **refused mid-play** (`"Stop play before switching backend."`): bodies would vanish and every simulated pose would snap back. The choice is not saved with the project, and the player always uses the default backend.
 
 ---
 
@@ -144,6 +146,8 @@ All of these round-trip through the scene file under the JSON keys `rigidBody`, 
 
 > **Gotcha — colliders are scaled by the entity's Transform scale.** Shapes are authored in local units but simulate in world space, so `Build` bakes the entity's world scale into the shape: box half-extents multiply component-wise; a sphere's radius multiplies by the largest of the three scale axes; a capsule's radius multiplies by `max(scale.x, scale.z)` and its half-height by `scale.y`; `Plane` is unaffected. The collider `offset` is scaled too. A 300× scaled ground box really is 300× wide in the simulation.
 
+> **Gotcha — keep `offset` at zero on moving bodies.** The Jolt and PhysX backends create the body at entity position plus offset and report that position back, so a `Dynamic` entity jumps by its offset on the first step, and a `Kinematic` body loses the offset. `Static` bodies are fine.
+
 ---
 
 ## Body types and which way transforms flow
@@ -179,7 +183,7 @@ bool IsBuilt() const;
 - **In the editor**, native bodies exist only for a play session. `startPlay_` calls `physics_.Rebuild(scene.registry)` so play starts from exactly the poses the author sees; `stopPlay_` calls `physics_.Clear()` **before** restoring the pre-play snapshot. Edit mode is static.
 - **In the player**, there is no Play button, so bodies are built right after the scene loads: `scene.UpdateTransforms(); InstallPhysics(*this, scene, physics_); physics_.Build(scene.registry);` (`Player/src/PlayerMain.cpp`).
 
-`Rebuild` **must** run after any bulk registry restore — play-stop, undo, redo, history jump, scene load, New Scene. Those paths call `reg.clear()` and resurrect entities via `create(hint)`, so every cached entity → body pair is stale even though the handles look identical. The editor also calls `physics_.Clear()` when a new scene replaces the old one.
+`Rebuild` **must** run after any bulk registry restore — play-stop, undo, redo, history jump, scene load, New Scene. It must also run before an entity spawned during play can have a body, because only `Build` creates them. The restore paths call `reg.clear()` and resurrect entities via `create(hint)`, so every cached entity → body pair is stale even though the handles look identical. The editor also calls `physics_.Clear()` when a new scene replaces the old one.
 
 > **Gotcha — never trust `Transform::modelMatrix` right after a scene load.** It is a *cache* that `UpdateTransforms` fills; immediately after a load every `Transform` is dirty and its cached matrix is still identity. `Build` therefore resolves the world pose from the local TRS chain (`ResolveWorldMatrix`) whenever `t.dirty` is set, and only uses `modelMatrix` when it is known-clean. This was a real shipped bug: a 300×-scaled ground at y=-3 became a 1×1 box at the origin and everything fell straight through it — in the player but not the editor, which had already ticked for frames before Play. The regression test is `PhysicsWorldTest.BuildUsesWorldPoseEvenWithDirtyTransforms` in `tests/test_physics.cpp`.
 
@@ -347,7 +351,7 @@ size_t    BodyCount() const;
 const std::vector<entt::entity>& SkippedEntities() const;
 ```
 
-`ApplyImpulse` and `SetLinearVelocity` return `false` when the world has no backend or the entity has no body, and both **wake the body** afterwards — a sleeping body ignores an impulse, so without the wake a script that nudges a settled object appears to do nothing. This pair is what `ScriptWorld` bridges to the scripting host, and it surfaces in Lua as `applyImpulse(v)` / `setVelocity(v)` (see [Lua scripting](gameplay-scripting.md#lua-presentation-and-tooling-only-never-the-simulation)).
+`ApplyImpulse` and `SetLinearVelocity` return `false` when the world has no backend or the entity has no body, and both **wake the body** afterwards — a sleeping body ignores an impulse, so without the wake a script that nudges a settled object appears to do nothing. This pair is what `ScriptWorld` bridges to the scripting host, and it surfaces in Lua as `applyImpulse(v)` / `setVelocity(v)` (see [Lua scripting](gameplay-scripting.md#lua-presentation-and-tooling-only-never-the-simulation)) and in C# as `Entity.AddImpulse` / `Entity.Velocity` (see [C# scripting](../wiki/CSharp-Scripting.md)).
 
 `SetGravity` updates the stored settings even when no backend is active, so the value is kept while the world has no backend. It does **not** survive a backend switch: `SetBackend` replaces the stored settings with the ones passed to it (default gravity when omitted), so re-apply your gravity afterwards. `Gravity()` reads from the backend when there is one, otherwise from the stored settings.
 
@@ -460,7 +464,7 @@ if (CSE_ENABLE_MYPHYSICS)
 endif()
 ```
 
-The helper is `cse_add_isolated_backend(<target>, <source file>, <compile define>, <SDK targets...>)` — the define is the third positional argument and the SDK targets are trailing and variadic, because a backend may need more than one (the Lua backend passes `sol2 lua-cpp`). It is shared with the scripting seam, which is why it is no longer named after physics.
+The helper is `cse_add_isolated_backend(<target>, <source file>, <compile define>, <SDK targets...>)` — the define is the third positional argument and the SDK targets are trailing and variadic, because a backend may need more than one (the Lua backend passes `sol2 lua-cpp`). The Lua scripting backend uses it too.
 
 > **Important — use the `cse_add_isolated_backend` helper; do not link an SDK straight into `Engine`.** Each backend gets its own **STATIC** library with the SDK linked `PRIVATE`, and that isolation is load-bearing rather than stylistic: Jolt's imported target propagates `_HAS_EXCEPTIONS=0` as an INTERFACE compile definition, which once rebuilt the entire engine without exception support. The full account — what it broke, and why `STATIC` rather than `OBJECT` is the part that matters — is on the [architecture page](architecture.md#the-sdk-isolation-rule), which is its one home.
 

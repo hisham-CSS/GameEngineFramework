@@ -1,6 +1,6 @@
 # Writing Gameplay
 
-Verified: 2026-08-17 @ e2f08bd
+Verified: 2026-12-21 @ 5a3a55d
 
 This page is about gameplay written in **C++**: logic installed into the running
 `Application` through callbacks — one variable-rate `Update`, and a fixed-rate
@@ -9,14 +9,17 @@ logic over a `Scene`, reading input, and reacting to collisions.
 
 The engine also ships a **per-entity scripting layer**, which is the other way
 to write behaviour: a `ScriptComponent` (script path + enabled flag), an
-`IScriptBackend`/`IScriptHost` seam mirroring the physics one, and a Lua 5.4 +
-sol2 backend driving `OnStart` / `OnUpdate` / `OnFixedUpdate` / `OnCollision` /
-`OnDestroy` per scripted entity. It lives in `Engine/src/script/`, is owned by
+`IScriptBackend`/`IScriptHost` seam mirroring the physics one, and Lua 5.4, C#
+(CoreCLR) and WebAssembly backends driving `OnStart` / `OnUpdate` /
+`OnFixedUpdate` / `OnCollision` / `OnDestroy` per scripted entity (WebAssembly
+gets no collisions). It lives in `Engine/src/script/`, is owned by
 `ScriptWorld`, and is installed into both hosts by `InstallScripting`
 (`ScriptInstall.h`) exactly the way physics is. Use scripts when one entity
 needs behaviour authored as data; use the C++ hooks below when you are writing a
-system that runs for the whole scene. The Lua half of that seam is documented at the bottom of this page:
+system that runs for the whole scene. Lua is documented at the bottom of this page:
 **[Lua: presentation and tooling only](#lua-presentation-and-tooling-only-never-the-simulation)**.
+For C#, read [C# scripting](../wiki/CSharp-Scripting.md); for how the backends
+fit together, [Scripting overview](../wiki/Scripting-Overview.md).
 
 Everything here is available from the single umbrella header
 (`Engine/include/Engine.h`), which pulls in `Application.h`, `Scene.h`,
@@ -28,7 +31,7 @@ each of which keeps its SDK (Jolt/PhysX, sol2/Lua, miniaudio) behind a backend
 
 `Application::RunLoop` (`Engine/src/core/Application.cpp`) runs one loop per
 frame: poll input → camera/quit handling → job completions → **game update** →
-`scene.UpdateTransforms()` → camera director → render → UI → present.
+`scene.UpdateTransforms()` → animation → camera director → render → UI → present.
 
 The game-update stage has two halves:
 
@@ -46,7 +49,8 @@ void SetFixedUpdate(UpdateFn fn);
 ### The accumulator, the cap, and dropped backlog
 
 Fixed ticks come from `FixedTimestep` (`Engine/src/core/FixedTimestep.h`), a
-plain accumulator:
+plain accumulator (while a rollback session is live, pause, time scale and input
+suppression are overridden; see `Engine/src/core/FrameGate.h`):
 
 ```c++
 template <typename Fn>
@@ -572,8 +576,7 @@ keyboard — not merely the panel, and not one of its toolbar widgets — and
 # Lua: presentation and tooling only, never the simulation
 
 A script runs **per entity** and is edited as a data file, where the C++ hooks
-above run for the whole scene. Two examples ship in `Editor/src/Exported/Scripts`:
-`spinner.lua` (rotation) and `bouncer.lua` (collisions and input).
+above run for the whole scene.
 
 **Nothing authoritative is ever authored in Lua**, and that is a decision with
 teeth rather than a style preference ([ARCHITECTURE.md](../ARCHITECTURE.md) D7).
@@ -591,11 +594,18 @@ integer kernel ([DETERMINISM.md](../DETERMINISM.md) §1).
 3. Set **File** to a path relative to `Exported/Scripts`, e.g. `spinner.lua`.
 4. Press **Play**.
 
+A world runs one scripting backend at a time. The editor switches it to match the
+extension of the script you attach or select, and saves the choice in the
+project settings, which is what the player uses. In a project set to C#, `.lua`
+scripts do not run.
+
 Two examples ship in `Editor/src/Exported/Scripts`: `spinner.lua` (rotation)
 and `bouncer.lua` (collisions and input).
 
-Scripts load when Play starts and are destroyed on Stop, so a script can never
-disturb the edit-mode scene you are looking at. The **Enabled** checkbox stops
+Scripts are loaded in edit mode too, but no hook runs until Play, so a script can
+never disturb the edit-mode scene you are looking at. One exception: file-scope
+code runs when the script loads, so keep it to definitions. Stop destroys the
+running instances. The **Enabled** checkbox stops
 a script running while still loading it — so syntax errors surface in the
 Inspector immediately, rather than the first time you remember to tick the box.
 
@@ -737,7 +747,7 @@ The sandbox is the trust boundary for the "run scripts you did not author" case
   drive/UNC roots, and `..` are rejected, so a hostile scene cannot point outside
   the project. This covers script paths, model paths, the environment's HDRi
   path, a UI document's `.cxml`/`.cstyle` paths, and **audio clip paths** (a clip
-  flows straight into miniaudio's WAV/MP3/FLAC/OGG decoders, which parse
+  flows straight into miniaudio's WAV/MP3/FLAC decoders, which parse
   attacker-controlled binary). Model, audio-clip and UI paths are checked at scene
   load: a rejected path is cleared and logged, leaving the component in place, so
   the asset degrades gracefully rather than failing the load. A script path is
@@ -749,7 +759,7 @@ The sandbox is the trust boundary for the "run scripts you did not author" case
 `ScriptSettings::allowUnsafeLibraries` opts back into the full language
 (io/os/package/debug, the loaders, coroutines, and `require` from the script
 directory) for **trusted** content. Nothing ships with it on: the editor and the
-player both build `ScriptSettings` with only `scriptDirectory` set, so the editor
+player both set only `scriptDirectory` and the C# assembly path, so the editor
 runs the same untrusted sandbox a shipped game does — a host that knows its
 scripts are trusted has to turn it on itself.
 
@@ -765,13 +775,15 @@ which is what both hosts (the editor and the shipped Player) run today.
 The seam is the same shape as [physics](physics.md):
 
 - `IScriptBackend` — the engine calls into scripts (load, lifecycle hooks).
-- `IScriptHost` — scripts call into the engine (transform, physics, input).
+- `IScriptHost` — scripts call into the engine (transform, physics, input,
+  entities, components, animation).
 - `ScriptBackendRegistry` — name → factory, with explicit registration.
 - `ScriptWorld` — the only place the ECS meets scripting.
 
 A new language implements `IScriptBackend` and reuses the existing host, so
-the capability set is written once. Each backend is compiled into its own
-**static** library by the `cse_add_isolated_backend` helper, which links the SDK
+the engine side is written once. Lua is compiled into its own **static**
+library by the `cse_add_isolated_backend` helper (the C# and WebAssembly
+libraries have the same shape, written out by hand), which links the SDK
 into that library privately and then links the library into `Engine` (that is how
 the registry reaches `LuaScriptBackend`). Because it is `STATIC` rather than
 `OBJECT`, CMake records the private SDK dep as `$<LINK_ONLY:...>`, so `Engine`
@@ -785,12 +797,15 @@ nothing.
 
 ### The limits are the design
 
-Scripts cannot add or remove components, spawn or destroy entities, or read
-materials and lights; there is no hot reload (editing a `.lua` requires
-Stop/Play); the default sandbox has no coroutines; and each instance recompiles
-its chunk, which is fine for dozens of scripted objects and would want a shared
-cache for thousands. None of these is scheduled, and that is deliberate — Lua is
-not on the path to the fighting game, so growing it costs the thing that is.
+Lua scripts cannot add or remove components, spawn or destroy entities, play
+animations, or read materials and lights; the default sandbox has no coroutines;
+and each instance recompiles its chunk, which is fine for dozens of scripted
+objects and would want a shared cache for thousands. This is deliberate: C# has
+those engine calls, and Lua stays the small sandboxed option.
+
+To pick up an edited `.lua` file, press **Reload** in the Inspector or
+**Hot-Reload Scripts** in Settings, in edit mode or during Play. Every script
+starts over with fresh state; nothing watches the file for you.
 
 Isolation prevents accidental collisions between scripts, not deliberate ones.
 The sandbox boundary is between *the host and untrusted content*, not between
