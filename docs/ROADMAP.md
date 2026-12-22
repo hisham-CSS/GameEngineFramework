@@ -1395,6 +1395,10 @@ ahead of the order above)
   of them one lambda whose captures are the reason E9 left it alone. Unlike E9
   this changes code, and the editor has no automated test, so it needs a person
   to drive the editor afterwards.
+- `[ ]` **E11 A refusal survives packet loss.** *(S)* A refusing peer answers with its
+  offer once and stops, so over a real network one lost packet still leaves the
+  other side with "the peer never offered". Done when the lobby keeps answering
+  for a grace period and a lossy-wire test shows both sides naming the reason.
 
 ## Review points — what the author checks, with their own eyes
 

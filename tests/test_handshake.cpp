@@ -234,3 +234,36 @@ TEST(Handshake, SurvivesLossAndQueuesWhatIsNotAnOffer) {
     EXPECT_EQ(decoded.slot, 1);
     EXPECT_EQ(decoded.stateBytes, sizeof(cse::kernel::GameState));
 }
+
+namespace {
+// A wire whose far end is not listening yet: the first `lost` sends vanish.
+class LateListener final : public ITransport {
+public:
+    LateListener(ITransport& inner, int lost) : inner_(inner), lost_(lost) {}
+    void Send(const std::string& to, const std::uint8_t* bytes, std::uint32_t length) override {
+        if (lost_ > 0) { --lost_; return; }
+        inner_.Send(to, bytes, length);
+    }
+    std::vector<TransportPacket> Receive() override { return inner_.Receive(); }
+private:
+    ITransport& inner_;
+    int         lost_;
+};
+} // namespace
+
+// A5, for BOTH peers. A's only offer went out before B was listening, and B's
+// arrived in the same pump, so A refuses without B ever having heard it. The
+// refusal must still reach B: A's caller stops pumping (and online_peer exits),
+// so without an answer B waits out its timeout and reports "the peer never
+// offered" instead of the content hash.
+TEST(Handshake, ARefusalAnswersAPeerThatMissedEveryOffer) {
+    LoopbackNetwork net;
+    LateListener wire(net.Endpoint("A"), 1);
+    Handshake a(wire, "B", offerFor(0xAAAA0001u, 0));
+    Handshake b(net.Endpoint("B"), "A", offerFor(0xAAAA0002u, 1));
+    b.Pump(); net.Tick();
+    ASSERT_EQ(a.Pump().state, HandshakeState::Refused);
+    for (int i = 0; i < 8; ++i) { net.Tick(); b.Pump(); }   // A is never pumped again
+    ASSERT_EQ(b.Result().state, HandshakeState::Refused) << "B never heard A's offer";
+    EXPECT_NE(b.Result().reason.find("content hash"), std::string::npos) << b.Result().reason;
+}
