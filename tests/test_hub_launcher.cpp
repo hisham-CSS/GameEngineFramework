@@ -162,7 +162,7 @@ TEST(HubModelTest, CreateProjectsFromAllTemplatesStageAssetsAndSyncSettings) {
         "OpenGL", "CSharp", installId, err)) << err;
     ASSERT_TRUE(model.CreateProjectFromTemplate(
         workspaceRoot, "CleanSandbox", hub::ProjectTemplate::Blank,
-        "Vulkan", "Lua", installId, err)) << err;
+        "Vulkan", "Null", installId, err)) << err;
 
     ASSERT_EQ(model.projects().size(), 3u);
 
@@ -272,4 +272,51 @@ TEST(HubModelTest, ExportProjectPackageProducesStrippedRunnableBundle) {
 #else
     (void)sum;
 #endif
+}
+
+TEST(HubModelTest, CreateProjectGeneratesIdeWorkspaceAndEscapesXmlPaths) {
+    ScopedTempDir tmp;
+    // Deliberately include '&' in the engine path to catch unescaped XML attributes.
+    const fs::path binDir = tmp.path / "Engine & SDK" / "RelWithDebInfo";
+    writeDummyFile(binDir / kEditorBin, "EDITOR");
+    writeDummyFile(binDir / kPlayerBin, "PLAYER");
+    writeDummyFile(binDir / "Scripting" / "CatSplat.SDK.dll", "SDK");
+    writeDummyFile(binDir / "Scripting" / "CatSplat.Generators.dll", "GEN");
+
+    hub::HubModel model;
+    ASSERT_EQ(model.DiscoverLocalInstalls(binDir), 1);
+    const std::string installId = model.DefaultInstall()->id;
+
+    std::string err;
+    ASSERT_TRUE(model.CreateProjectFromTemplate(
+        tmp.path / "projects", "MyIdeGame", hub::ProjectTemplate::Vulkan3DPBR,
+        "Vulkan", "CSharp", installId, err)) << err;
+
+    const fs::path projPath(model.projects()[0].path);
+    EXPECT_TRUE(fs::is_regular_file(projPath / "GameScripts.csproj"))
+        << "Expected GameScripts.csproj in new Hub project";
+    EXPECT_TRUE(fs::is_regular_file(projPath / "CatSplat.SDK.props"))
+        << "Expected auto-synced CatSplat.SDK.props in new Hub project";
+    EXPECT_TRUE(fs::is_regular_file(projPath / "MyIdeGame.sln"))
+        << "Expected <ProjectName>.sln in new Hub project";
+    EXPECT_TRUE(fs::is_regular_file(projPath / ".vscode" / "settings.json"))
+        << "Expected .vscode/settings.json for VS Code / Roslyn LSP";
+    EXPECT_TRUE(fs::is_regular_file(projPath / ".vscode" / "extensions.json"))
+        << "Expected .vscode/extensions.json recommending C# Dev Kit";
+    EXPECT_TRUE(fs::is_regular_file(projPath / ".editorconfig"))
+        << "Expected .editorconfig in new Hub project";
+
+    auto readAll = [](const fs::path& p) {
+        std::ifstream in(p);
+        return std::string((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    };
+    const std::string propsXml = readAll(projPath / "CatSplat.SDK.props");
+    EXPECT_NE(propsXml.find("Engine &amp; SDK"), std::string::npos)
+        << "CatSplat.SDK.props must XML-escape '&' in SDK paths";
+    const std::string csprojXml = readAll(projPath / "GameScripts.csproj");
+    EXPECT_EQ(csprojXml.find("<BaseIntermediateOutputPath>"), std::string::npos)
+        << "Hub-generated GameScripts.csproj must not set BaseIntermediateOutputPath inside SDK project";
+    EXPECT_NE(csprojXml.find("Engine &amp; SDK"), std::string::npos)
+        << "Hub-generated GameScripts.csproj must XML-escape '&' in fallback paths";
 }

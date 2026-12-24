@@ -45,7 +45,7 @@ namespace MyCoreEngine {
         ScriptWorld(const ScriptWorld&) = delete;
         ScriptWorld& operator=(const ScriptWorld&) = delete;
 
-        // Selects and initializes a backend by registry name ("Lua", "Null").
+        // Selects and initializes a backend by registry name ("CSharp", "Wasm", "Null").
         // Destroys any existing instances first. Returns false and leaves the
         // world EMPTY (not half-built) when the name is unknown or the backend
         // fails to initialize.

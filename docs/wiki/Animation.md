@@ -333,7 +333,7 @@ public sealed class Runner : EntityBehaviour
 }
 ```
 
-`PlayAnimation` adds an `AnimatorComponent` if there is none. The `Set*` calls do not: they return false. These functions reach scripts through the C ABI that the CoreCLR backend uses; the Lua and WebAssembly backends do not expose them. See [C# scripting](CSharp-Scripting.md).
+`PlayAnimation` adds an `AnimatorComponent` if there is none. The `Set*` calls do not: they return false. These functions reach scripts through the C ABI that the CoreCLR backend uses; the WebAssembly backend does not expose them. See [C# scripting](CSharp-Scripting.md).
 
 ### From C++
 

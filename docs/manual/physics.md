@@ -351,7 +351,7 @@ size_t    BodyCount() const;
 const std::vector<entt::entity>& SkippedEntities() const;
 ```
 
-`ApplyImpulse` and `SetLinearVelocity` return `false` when the world has no backend or the entity has no body, and both **wake the body** afterwards — a sleeping body ignores an impulse, so without the wake a script that nudges a settled object appears to do nothing. This pair is what `ScriptWorld` bridges to the scripting host, and it surfaces in Lua as `applyImpulse(v)` / `setVelocity(v)` (see [Lua scripting](gameplay-scripting.md#lua-presentation-and-tooling-only-never-the-simulation)) and in C# as `Entity.AddImpulse` / `Entity.Velocity` (see [C# scripting](../wiki/CSharp-Scripting.md)).
+`ApplyImpulse` and `SetLinearVelocity` return `false` when the world has no backend or the entity has no body, and both **wake the body** afterwards — a sleeping body ignores an impulse, so without the wake a script that nudges a settled object appears to do nothing. This pair is what `ScriptWorld` bridges to the scripting host, surfacing in C# as `Entity.AddImpulse` / `Entity.Velocity` (see [C# scripting](../wiki/CSharp-Scripting.md)).
 
 `SetGravity` updates the stored settings even when no backend is active, so the value is kept while the world has no backend. It does **not** survive a backend switch: `SetBackend` replaces the stored settings with the ones passed to it (default gravity when omitted), so re-apply your gravity afterwards. `Gravity()` reads from the backend when there is one, otherwise from the stored settings.
 
@@ -464,7 +464,7 @@ if (CSE_ENABLE_MYPHYSICS)
 endif()
 ```
 
-The helper is `cse_add_isolated_backend(<target>, <source file>, <compile define>, <SDK targets...>)` — the define is the third positional argument and the SDK targets are trailing and variadic, because a backend may need more than one (the Lua backend passes `sol2 lua-cpp`). The Lua scripting backend uses it too.
+The helper is `cse_add_isolated_backend(<target>, <source file>, <compile define>, <SDK targets...>)` — the define is the third positional argument and the SDK targets are trailing and variadic, because a backend may need more than one target.
 
 > **Important — use the `cse_add_isolated_backend` helper; do not link an SDK straight into `Engine`.** Each backend gets its own **STATIC** library with the SDK linked `PRIVATE`, and that isolation is load-bearing rather than stylistic: Jolt's imported target propagates `_HAS_EXCEPTIONS=0` as an INTERFACE compile definition, which once rebuilt the entire engine without exception support. The full account — what it broke, and why `STATIC` rather than `OBJECT` is the part that matters — is on the [architecture page](architecture.md#the-sdk-isolation-rule), which is its one home.
 

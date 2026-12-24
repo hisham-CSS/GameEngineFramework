@@ -50,6 +50,19 @@ TEST(HardwareProfile, Tier1PresetsRoundTripAndValidateTemplates) {
     std::vector<std::string> missing;
     EXPECT_FALSE(ValidateExportTemplate(win, missing));
     EXPECT_FALSE(missing.empty());
+
+    // Legacy profile JSON written before ADR-026 removed Lua (scriptingMode == 3)
+    // must upgrade cleanly to CSharpCoreClr rather than landing on a dead mode.
+    {
+        const std::string legacyPath = (dir.path / "legacy_lua.profile.json").string();
+        std::ofstream f(legacyPath);
+        f << R"({"version":1,"id":"legacy","scriptingMode":3})";
+        f.close();
+        HardwareBuildProfile legacyLoaded;
+        ASSERT_TRUE(HardwareBuildProfile::Load(legacyPath, legacyLoaded));
+        EXPECT_EQ(legacyLoaded.scriptingMode, ScriptingRuntimeMode::CSharpCoreClr)
+            << "legacy scriptingMode 3 (removed Lua) did not upgrade to CSharpCoreClr";
+    }
 }
 
 TEST(HardwareProfile, PackagesCookedAssetsAndWasmIntoTemplateBundle) {

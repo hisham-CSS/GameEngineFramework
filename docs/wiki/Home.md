@@ -36,7 +36,7 @@ flowchart TB
         Scene["ECS and scenes"]
         Render["Rendering<br/>OpenGL and Vulkan RT"]
         Sim["Physics, audio, animation"]
-        Script["Scripting<br/>Lua, C#, WASM"]
+        Script["Scripting<br/>C# and WASM"]
         UI["UI toolkit and 2D"]
         Assets["Assets"]
     end
@@ -62,7 +62,7 @@ flowchart TB
 Two rules explain most of the structure:
 
 1. **A title may depend on the engine. The engine may never depend on a title.** CMake checks this at configure time.
-2. **Third-party libraries stay behind seams.** Jolt, PhysX, Lua, .NET, Wasmtime, NVRHI and GekkoNet are each reached through an interface the engine owns. See [Backend seams](Backend-Seams.md).
+2. **Third-party libraries stay behind seams.** Jolt, PhysX, .NET, Wasmtime, NVRHI and GekkoNet are each reached through an interface the engine owns. See [Backend seams](Backend-Seams.md).
 
 ## What it looks like
 

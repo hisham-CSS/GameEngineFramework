@@ -68,9 +68,9 @@
 #include "../src/physics/PhysicsBackendRegistry.h"
 #include "../src/physics/PhysicsWorld.h"
 #include "../src/physics/PhysicsInstall.h"
-// scripting: same shape as physics. The concrete language backends (Lua, and
-// whatever follows) sit behind IScriptBackend and are reached through the
-// registry, so no consumer ever includes sol2 or a Lua header.
+// scripting: same shape as physics. The concrete language backends (CoreCLR,
+// Wasmtime) sit behind IScriptBackend and are reached through the registry,
+// so no consumer ever includes hostfxr or wasmtime headers.
 #include "../src/script/ScriptTypes.h"
 #include "../src/script/ScriptComponent.h"
 #include "../src/script/IScriptHost.h"

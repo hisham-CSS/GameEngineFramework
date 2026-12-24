@@ -1319,6 +1319,8 @@ The first step on any traced item is the failing test.
 - `[x]` **Cat Splat Hub and the hardware exporter** — ff86b71, 0bfa44c
 - `[x]` **Animation state machine, blend trees, glTF PBR** — 1334523, 12e231e
 - `[x]` **The platformer demo and the fighting game authoring suite** — 1ba7dcd, 5a3a55d
+- `[x]` **EV2.16 C# is the lone authored scripting language; Lua is removed** — 968cdf2 ([ADR-026](adr/ADR-026-csharp-lone-scripting-language.md))
+- `[x]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration** — b7462a3
 
 **Open: what stops a build from working**
 

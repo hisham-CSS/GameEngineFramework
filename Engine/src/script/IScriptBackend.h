@@ -1,7 +1,7 @@
 #pragma once
-// The OUTWARD half of the scripting seam: every language runtime (Lua now,
-// C#/Wren/AngelScript later) implements exactly this, and no language type
-// escapes a backend's own .cpp.
+// The OUTWARD half of the scripting seam: every language runtime (CoreCLR C#,
+// Wasmtime, Null) implements exactly this, and no language type escapes a
+// backend's own .cpp.
 //
 // Contract notes for implementers:
 // - loadScript() COMPILES and creates an isolated instance environment. It
@@ -49,7 +49,7 @@ namespace MyCoreEngine {
     public:
         virtual ~IScriptBackend() = default;
 
-        // Registry key and human-facing language name ("Lua", "Null").
+        // Registry key and human-facing language name ("CSharp", "Wasm", "Null").
         virtual const char* name() const = 0;
         virtual const char* language() const = 0;
 

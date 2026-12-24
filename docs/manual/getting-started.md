@@ -85,7 +85,7 @@ everyone resolves the same package versions.
 
 `glfw3`, `glad`, `stb`, `glm`, `assimp`, `entt`, `nlohmann-json`, `meshoptimizer`, `imguizmo`,
 `miniaudio` (audio), `yoga` (flexbox layout for the in-game UI) and `pugixml` (CXML markup),
-`joltphysics`, `physx` (Windows-only), `sol2` + `lua[cpp]` (scripting), `vulkan-headers`,
+`joltphysics`, `physx` (Windows-only), `vulkan-headers`,
 `vulkan-loader`, `vulkan-memory-allocator`, `directx-headers` (Windows-only), `shader-slang`
 (shader compiler), and `imgui` with the `docking-experimental`, `glfw-binding`,
 `opengl3-binding` and `vulkan-binding` features.
@@ -359,7 +359,7 @@ the editor's Game view.
 
 Authored assets live in the source tree at `Editor/src/Exported/`: seed `scene.json`, `menu.json`,
 `project.json` and `vulkan_showcase.json` files at the root, plus static asset subdirectories — today `Env/` (HDRIs), `Fonts/`, `Icon/`, `Layouts/`,
-`Model/`, `Scripts/` (C# and Lua), `Shaders/` and `UI/` (`.cxml` / `.cstyle` documents). They are
+`Model/`, `Scripts/` (C#), `Shaders/` and `UI/` (`.cxml` / `.cstyle` documents). They are
 copied to the runtime `Exported/` directory beside the
 executables by a single custom target, `runtime_assets`, defined in the root `CMakeLists.txt`
 (`CSE_ASSET_ROOTS` is `Editor/src/Exported` plus a linked title's asset root; the quoting and

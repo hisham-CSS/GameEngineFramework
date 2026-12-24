@@ -1,14 +1,14 @@
 #include "CSharpProject.h"
+#include "CSharpIdeTemplates.h"
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 
 namespace MyCoreEngine {
 
     namespace fs = std::filesystem;
+    namespace ide = detail::csharp_ide;
 
     namespace {
         std::string normalizePathKey(const fs::path& p) {
@@ -23,80 +23,33 @@ namespace MyCoreEngine {
             return s;
         }
 
-        std::string xmlEscape(const std::string& s) {
-            std::string out;
-            out.reserve(s.size());
-            for (char c : s) {
-                switch (c) {
-                case '&':  out += "&amp;";  break;
-                case '<':  out += "&lt;";   break;
-                case '>':  out += "&gt;";   break;
-                case '"':  out += "&quot;"; break;
-                case '\'': out += "&apos;"; break;
-                default:   out.push_back(c); break;
-                }
-            }
-            return out;
+        ide::SdkPaths toDetailSdk(const CSharpSdkPaths& sdk) {
+            ide::SdkPaths d;
+            d.sdkDll            = sdk.sdkDll;
+            d.generatorsDll     = sdk.generatorsDll;
+            d.sdkProject        = sdk.sdkProject;
+            d.generatorsProject = sdk.generatorsProject;
+            return d;
         }
 
-        void probeSdkRoot(const fs::path& root, CSharpSdkPaths& out) {
-            std::error_code ec;
-            if (root.empty() || !fs::is_directory(root, ec)) return;
-
-            // 1. Prebuilt staged SDK DLLs beside binaries (e.g. <binDir>/Scripting/...)
-            if (out.sdkDll.empty()) {
-                for (const fs::path& cand : {
-                         root / "Scripting" / "CatSplat.SDK.dll",
-                         root / "CatSplat.SDK.dll",
-                         root / "Scripting" / "CatSplat.SDK" / "bin" / "Release" / "net10.0" / "CatSplat.SDK.dll",
-                         root / "Scripting" / "CatSplat.SDK" / "bin" / "Debug" / "net10.0" / "CatSplat.SDK.dll" }) {
-                    if (fs::is_regular_file(cand, ec)) {
-                        const fs::path c = fs::weakly_canonical(cand, ec);
-                        out.sdkDll = (ec ? cand : c).string();
-                        break;
-                    }
-                }
-            }
-            if (out.generatorsDll.empty()) {
-                for (const fs::path& cand : {
-                         root / "Scripting" / "CatSplat.Generators.dll",
-                         root / "CatSplat.Generators.dll",
-                         root / "Scripting" / "CatSplat.Generators" / "bin" / "Release" / "netstandard2.0" / "CatSplat.Generators.dll",
-                         root / "Scripting" / "CatSplat.Generators" / "bin" / "Debug" / "netstandard2.0" / "CatSplat.Generators.dll" }) {
-                    if (fs::is_regular_file(cand, ec)) {
-                        const fs::path c = fs::weakly_canonical(cand, ec);
-                        out.generatorsDll = (ec ? cand : c).string();
-                        break;
-                    }
-                }
-            }
-
-            // 2. Source-tree .csproj files
-            if (out.sdkProject.empty()) {
-                const fs::path p = root / "Scripting" / "CatSplat.SDK" / "CatSplat.SDK.csproj";
-                if (fs::is_regular_file(p, ec)) {
-                    const fs::path c = fs::weakly_canonical(p, ec);
-                    out.sdkProject = (ec ? p : c).string();
-                }
-            }
-            if (out.generatorsProject.empty()) {
-                const fs::path p = root / "Scripting" / "CatSplat.Generators" / "CatSplat.Generators.csproj";
-                if (fs::is_regular_file(p, ec)) {
-                    const fs::path c = fs::weakly_canonical(p, ec);
-                    out.generatorsProject = (ec ? p : c).string();
-                }
-            }
+        CSharpSdkPaths fromDetailSdk(const ide::SdkPaths& d) {
+            CSharpSdkPaths sdk;
+            sdk.sdkDll            = d.sdkDll;
+            sdk.generatorsDll     = d.generatorsDll;
+            sdk.sdkProject        = d.sdkProject;
+            sdk.generatorsProject = d.generatorsProject;
+            return sdk;
         }
     } // namespace
 
     CSharpSdkPaths CSharpProject::FindSdk(const std::string& engineBinDir,
                                           const std::string& sourceRootHint) {
-        CSharpSdkPaths out;
+        ide::SdkPaths out;
         if (!engineBinDir.empty()) {
-            probeSdkRoot(fs::path(engineBinDir), out);
+            ide::ProbeSdkRoot(fs::path(engineBinDir), out);
         }
         if (!sourceRootHint.empty()) {
-            probeSdkRoot(fs::path(sourceRootHint), out);
+            ide::ProbeSdkRoot(fs::path(sourceRootHint), out);
         }
 
         // Walk upward from engineBinDir (and cwd as fallback) up to 7 levels so
@@ -104,7 +57,7 @@ namespace MyCoreEngine {
         std::error_code ec;
         auto walkUp = [&](fs::path cur) {
             for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
-                probeSdkRoot(cur, out);
+                ide::ProbeSdkRoot(cur, out);
                 if (out.hasBinaryRefs() && out.hasProjectRefs()) break;
                 const fs::path parent = cur.parent_path();
                 if (parent == cur) break;
@@ -117,7 +70,7 @@ namespace MyCoreEngine {
         if (!out.isValid()) {
             walkUp(fs::current_path(ec));
         }
-        return out;
+        return fromDetailSdk(out);
     }
 
     bool CSharpProject::IsRepoDemoWorkspace(const std::string& projectRoot,
@@ -158,30 +111,53 @@ namespace MyCoreEngine {
 
         // Check if this is the repo's own staged demo workspace and SampleScripts exists.
         if (IsRepoDemoWorkspace(layout.projectRoot, engineBinDir, sourceRootHint)) {
-            fs::path sampleDir;
+            fs::path scriptingDir;
+            fs::path repoSrcRoot;
             if (!sourceRootHint.empty()) {
-                sampleDir = fs::path(sourceRootHint) / "Scripting" / "CatSplat.SampleScripts";
+                repoSrcRoot  = fs::path(sourceRootHint);
+                scriptingDir = repoSrcRoot / "Scripting";
             } else {
                 const CSharpSdkPaths sdk = FindSdk(engineBinDir, sourceRootHint);
                 if (!sdk.sdkProject.empty()) {
-                    sampleDir = fs::path(sdk.sdkProject).parent_path().parent_path() / "CatSplat.SampleScripts";
+                    scriptingDir = fs::path(sdk.sdkProject).parent_path().parent_path();
+                    repoSrcRoot  = scriptingDir.parent_path();
                 }
             }
+            const fs::path sampleDir    = scriptingDir / "CatSplat.SampleScripts";
             const fs::path sampleCsproj = sampleDir / "CatSplat.SampleScripts.csproj";
             if (!sampleDir.empty() && fs::is_regular_file(sampleCsproj, ec)) {
-                const fs::path releaseDll = sampleDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
-                const fs::path debugDll   = sampleDir / "bin" / "Debug" / "net10.0" / "CatSplat.SampleScripts.dll";
-                layout.csprojPath        = sampleCsproj.string();
-                layout.assemblyPath      = (fs::exists(releaseDll, ec) || !fs::exists(debugDll, ec))
-                    ? releaseDll.string()
-                    : debugDll.string();
+                const fs::path releaseDll    = sampleDir / "bin" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+                const fs::path releaseX64Dll = sampleDir / "bin" / "x64" / "Release" / "net10.0" / "CatSplat.SampleScripts.dll";
+                const fs::path debugDll      = sampleDir / "bin" / "Debug" / "net10.0" / "CatSplat.SampleScripts.dll";
+                const fs::path slnFile       = scriptingDir / "CatSplat.Scripting.sln";
+                const fs::path repoScripts   = repoSrcRoot / "Editor" / "src" / "Exported" / "Scripts";
+
+                layout.csprojPath = sampleCsproj.string();
+                if (fs::is_regular_file(slnFile, ec)) {
+                    layout.slnPath = slnFile.string();
+                }
+                if (fs::is_directory(repoScripts, ec)) {
+                    layout.scriptsDir = repoScripts.string();
+                }
+                if (fs::exists(releaseDll, ec)) {
+                    layout.assemblyPath = releaseDll.string();
+                } else if (fs::exists(releaseX64Dll, ec)) {
+                    layout.assemblyPath = releaseX64Dll.string();
+                } else if (fs::exists(debugDll, ec)) {
+                    layout.assemblyPath = debugDll.string();
+                } else {
+                    layout.assemblyPath = releaseDll.string();
+                }
                 layout.isIsolatedProject = false;
                 return layout;
             }
         }
 
         // Default: isolated per-project layout (works for every Hub project and shipped bundle).
+        const std::string slnStem = ide::SanitizeSolutionName(root.filename().string());
         layout.csprojPath        = (root / "GameScripts.csproj").string();
+        layout.slnPath           = (root / (slnStem + ".sln")).string();
+        layout.sdkPropsPath      = (root / "CatSplat.SDK.props").string();
         layout.assemblyPath      = (root / "Exported" / "Scripts" / "bin" / "GameScripts.dll").string();
         layout.isIsolatedProject = true;
         return layout;
@@ -190,47 +166,34 @@ namespace MyCoreEngine {
     std::string CSharpProject::GenerateCsprojXml(const std::string& assemblyName,
                                                  const CSharpSdkPaths& sdk,
                                                  const std::string& targetFramework) {
-        const std::string safeName = assemblyName.empty() ? "GameScripts" : assemblyName;
-        const std::string tfm      = targetFramework.empty() ? "net10.0" : targetFramework;
+        return ide::GenerateCsprojXml(assemblyName, toDetailSdk(sdk), targetFramework);
+    }
 
-        std::ostringstream xml;
-        xml << "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
-            << "  <PropertyGroup>\n"
-            << "    <TargetFramework>" << xmlEscape(tfm) << "</TargetFramework>\n"
-            << "    <AssemblyName>" << xmlEscape(safeName) << "</AssemblyName>\n"
-            << "    <RootNamespace>" << xmlEscape(safeName) << "</RootNamespace>\n"
-            << "    <ImplicitUsings>enable</ImplicitUsings>\n"
-            << "    <Nullable>enable</Nullable>\n"
-            << "    <IsAotCompatible>true</IsAotCompatible>\n"
-            << "    <EnableDynamicLoading>true</EnableDynamicLoading>\n"
-            << "    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>\n"
-            << "    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>\n"
-            << "    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n"
-            << "    <OutputPath>Exported/Scripts/bin/</OutputPath>\n"
-            << "    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>\n"
-            << "    <BaseIntermediateOutputPath>obj/GameScripts/</BaseIntermediateOutputPath>\n"
-            << "  </PropertyGroup>\n\n"
-            << "  <ItemGroup>\n"
-            << "    <Compile Include=\"Exported/Scripts/**/*.cs\" />\n"
-            << "  </ItemGroup>\n\n"
-            << "  <ItemGroup>\n";
+    std::string CSharpProject::GenerateSdkPropsXml(const CSharpSdkPaths& sdk) {
+        return ide::GenerateSdkPropsXml(toDetailSdk(sdk));
+    }
 
-        if (sdk.hasBinaryRefs()) {
-            xml << "    <Reference Include=\"CatSplat.SDK\">\n"
-                << "      <HintPath>" << xmlEscape(sdk.sdkDll) << "</HintPath>\n"
-                << "      <Private>true</Private>\n"
-                << "    </Reference>\n"
-                << "    <Analyzer Include=\"" << xmlEscape(sdk.generatorsDll) << "\" />\n";
-        } else if (sdk.hasProjectRefs()) {
-            xml << "    <ProjectReference Include=\"" << xmlEscape(sdk.sdkProject) << "\" />\n"
-                << "    <ProjectReference Include=\"" << xmlEscape(sdk.generatorsProject) << "\"\n"
-                << "                      OutputItemType=\"Analyzer\"\n"
-                << "                      ReferenceOutputAssembly=\"false\" />\n";
+    std::string CSharpProject::GenerateSolutionText(const std::string& projectName,
+                                                    const std::string& csprojRelPath) {
+        return ide::GenerateSolutionText(projectName, csprojRelPath);
+    }
+
+    bool CSharpProject::SyncIdeFiles(const std::string& projectRoot,
+                                     const std::string& engineBinDir,
+                                     const std::string& sourceRootHint,
+                                     CSharpProjectLayout& outLayout,
+                                     std::string& outError,
+                                     bool forceRewriteCsproj) {
+        outLayout = ResolveLayout(projectRoot, engineBinDir, sourceRootHint);
+        if (!outLayout.isIsolatedProject) {
+            return true; // Repo demo workspace uses Scripting/CatSplat.Scripting.sln
         }
 
-        xml << "  </ItemGroup>\n"
-            << "</Project>\n";
-        return xml.str();
+        const CSharpSdkPaths sdk = FindSdk(engineBinDir, sourceRootHint);
+        const fs::path root(outLayout.projectRoot);
+        const std::string slnStem = fs::path(outLayout.slnPath).stem().string();
+        return ide::WriteIdeWorkspaceFiles(
+            root, slnStem, toDetailSdk(sdk), forceRewriteCsproj, outError);
     }
 
     bool CSharpProject::EnsureProjectFile(const std::string& projectRoot,
@@ -238,34 +201,8 @@ namespace MyCoreEngine {
                                           const std::string& sourceRootHint,
                                           CSharpProjectLayout& outLayout,
                                           std::string& outError) {
-        outLayout = ResolveLayout(projectRoot, engineBinDir, sourceRootHint);
-        if (!outLayout.isIsolatedProject) {
-            return true; // Repo demo workspace already has CatSplat.SampleScripts.csproj
-        }
-
-        std::error_code ec;
-        fs::create_directories(fs::path(outLayout.scriptsDir), ec);
-        if (fs::is_regular_file(outLayout.csprojPath, ec)) {
-            return true;
-        }
-
-        const CSharpSdkPaths sdk = FindSdk(engineBinDir, sourceRootHint);
-        if (!sdk.isValid()) {
-            outError = "Could not locate CatSplat.SDK and CatSplat.Generators to generate GameScripts.csproj.";
-            return false;
-        }
-
-        std::ofstream out(outLayout.csprojPath);
-        if (!out.is_open()) {
-            outError = "Failed to write " + outLayout.csprojPath;
-            return false;
-        }
-        out << GenerateCsprojXml("GameScripts", sdk);
-        if (!out.good()) {
-            outError = "I/O error writing " + outLayout.csprojPath;
-            return false;
-        }
-        return true;
+        return SyncIdeFiles(projectRoot, engineBinDir, sourceRootHint,
+                            outLayout, outError, /*forceRewriteCsproj=*/false);
     }
 
     std::string CSharpProject::ResolveDefaultAssemblyPath(const std::string& projectRoot,
@@ -286,42 +223,16 @@ namespace MyCoreEngine {
         std::error_code ec;
         const fs::path scriptsDir = (projectRoot.empty() ? fs::current_path(ec) : fs::path(projectRoot))
             / "Exported" / "Scripts";
-        if (!fs::is_directory(scriptsDir, ec)) return false;
-        for (const auto& entry : fs::recursive_directory_iterator(scriptsDir, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            std::string ext = entry.path().extension().string();
-            std::transform(ext.begin(), ext.end(), ext.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (ext == ".cs") return true;
-        }
-        return false;
+        return ide::ComputeScriptsFingerprint(scriptsDir) != 0;
+    }
+
+    uint64_t CSharpProject::ComputeScriptsFingerprint(const std::string& scriptsDir) {
+        return ide::ComputeScriptsFingerprint(fs::path(scriptsDir));
     }
 
     std::string CSharpProject::StarterBehaviourSource(const std::string& className,
                                                       const std::string& namespaceName) {
-        const std::string cls = className.empty() ? "StarterBehaviour" : className;
-        const std::string ns  = namespaceName.empty() ? "GameScripts" : namespaceName;
-        std::ostringstream code;
-        code << "using System.Numerics;\n"
-             << "using CatSplat.SDK;\n\n"
-             << "namespace " << ns << ";\n\n"
-             << "[ScriptComponent(DisplayName = \"" << cls << "\")]\n"
-             << "public sealed class " << cls << " : EntityBehaviour\n"
-             << "{\n"
-             << "    [SerializeField(DisplayName = \"Speed\", Min = -180f, Max = 180f)]\n"
-             << "    public float Speed = 35.0f;\n\n"
-             << "    public override void OnStart()\n"
-             << "    {\n"
-             << "        Self.Log(\"" << cls << " started!\");\n"
-             << "    }\n\n"
-             << "    public override void OnUpdate(float dt)\n"
-             << "    {\n"
-             << "        var rot = Self.EulerDegrees;\n"
-             << "        rot.Y += Speed * dt;\n"
-             << "        Self.EulerDegrees = rot;\n"
-             << "    }\n"
-             << "}\n";
-        return code.str();
+        return ide::StarterBehaviourSource(className, namespaceName);
     }
 
 } // namespace MyCoreEngine

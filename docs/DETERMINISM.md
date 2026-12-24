@@ -65,7 +65,7 @@ presentation, and its only determinism obligation is §5.
 | Id | Rule | Enforced by | Where |
 |---|---|---|---|
 | K1 | Takes all input as parameters. Reads no global, no singleton, no clock, no environment variable, no file | test | `KernelPurity.SimulationReadsNothingOutsideTheState` interleaves two matches in one process and compares byte-for-byte |
-| K2 | Cannot reach the renderer, audio, UI, physics, EnTT, Lua or the engine at all | configure | `Games/UntitledFighter/Kernel/CMakeLists.txt` fails if `CseKernel` acquires **any** link dependency, interface ones included. `Games/UntitledFighter/Game/CMakeLists.txt` holds `CseGame` to an exact whitelist (`CseKernel;CseData`) |
+| K2 | Cannot reach the renderer, audio, UI, physics, EnTT, scripting or the engine at all | configure | `Games/UntitledFighter/Kernel/CMakeLists.txt` fails if `CseKernel` acquires **any** link dependency, interface ones included. `Games/UntitledFighter/Game/CMakeLists.txt` holds `CseGame` to an exact whitelist (`CseKernel;CseData`) |
 | K3 | No `<cmath>`, `<math.h>`, `<random>`, `<chrono>`, `rand()`, `float` or `double` | CI | `KERNEL_FORBIDDEN`; comments are stripped first, so a header may explain the rule without tripping it. `det-ok` on a line exempts it, visibly |
 | K4 | Never allocates. No `new`, no `malloc`, no container growth | CI | an **include allowlist** over `Games/UntitledFighter/Kernel/`: the module may include `<cstdint>`, `<type_traits>` and `<cstring>` and nothing else, so `<memory>`, `<vector>` and friends cannot get in. Neither `new` nor container growth is greppable; both are unreachable |
 | K5 | Never iterates an associative container. Dense arrays indexed by slot, always | CI | as K4 — `<map>` and `<unordered_map>` are off the allowlist |

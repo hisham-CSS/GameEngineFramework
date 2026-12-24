@@ -1,0 +1,34 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CatSplat.SDK", "CatSplat.SDK\CatSplat.SDK.csproj", "{B4C52E10-7A41-4F7D-8C2E-11A09C44B001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CatSplat.Generators", "CatSplat.Generators\CatSplat.Generators.csproj", "{B4C52E10-7A41-4F7D-8C2E-11A09C44B002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CatSplat.SampleScripts", "CatSplat.SampleScripts\CatSplat.SampleScripts.csproj", "{B4C52E10-7A41-4F7D-8C2E-11A09C44B003}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C52E10-7A41-4F7D-8C2E-11A09C44B003}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

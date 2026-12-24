@@ -3,8 +3,8 @@
 Verified: 2026-08-17 @ 9f518c2
 
 Cat Splat Engine: a C++17 engine (EnTT ECS, an OpenGL 3.3 renderer and a Vulkan
-ray tracing one, in-game UI toolkit, C#/Lua/WASM scripting, three physics
-backends behind one seam) whose first title,
+ray tracing one, in-game UI toolkit, C# scripting plus optional WASM runtime,
+three physics backends behind one seam) whose first title,
 **Untitled Fighting Game** under `Games/UntitledFighter/`, is a deterministic
 rollback fighter that doubles as the case study for a combo-termination paper.
 The engine's job is to make that proof visible and convincing.

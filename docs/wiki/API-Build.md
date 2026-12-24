@@ -256,8 +256,9 @@ Compares the libraries in a bundle with those staged beside the engine.
 | `NativeCppOnly` | The project's own value |
 | `WasmNetWasm` | `Wasm` |
 | `BrowserNativeWasm` | `Wasm` |
-| `Lua` | `Lua` |
 | `CSharpCoreClr` | `CSharp` |
+
+Legacy profile files saved with raw integer `3` (the removed Lua mode) load as `CSharpCoreClr`.
 
 | `PackageFormat` value | Effect |
 |---|---|

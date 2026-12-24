@@ -217,6 +217,7 @@ add_library(Engine SHARED
     src/script/ScriptWorld.h
     src/script/ScriptWorld.cpp
     src/script/ScriptInstall.h
+    src/script/CSharpIdeTemplates.h
     src/script/CSharpProject.h
     src/script/CSharpProject.cpp
     src/script/backends/NullScriptBackend.h
@@ -272,11 +273,9 @@ option(CSE_ENABLE_PHYSX "Build the PhysX physics backend" ON)
 # include dirs. An OBJECT library would hand over object files without the
 # link deps, and linking the SDK into Engine directly is what caused the
 # _HAS_EXCEPTIONS=0 contamination above.
-# Used by BOTH the physics and the scripting seams -- the isolation problem is
-# identical (Jolt exports _HAS_EXCEPTIONS=0, vcpkg's Lua exports
-# LUA_BUILD_AS_DLL), so the fix is written once. Trailing arguments are the
-# SDK targets to link, since a backend may need more than one (the Lua backend
-# needs sol2 AND lua-cpp).
+# Used by isolated SDK backends (Jolt exports _HAS_EXCEPTIONS=0, so the
+# isolation pattern is written once). Trailing arguments are the SDK targets
+# to link privately into the backend's static library.
 function(cse_add_isolated_backend tgt srcfile define)
     add_library(${tgt} STATIC ${srcfile})
     target_link_libraries(${tgt} PRIVATE ${ARGN} glm::glm EnTT::EnTT)
@@ -377,55 +376,8 @@ endif()
 # --- scripting backends (OPTIONAL, same shape as physics) ---------------
 # A build with no language runtime still works: the dependency-free "Null"
 # backend is always registered, so scenes with ScriptComponents load and play
-# with those entities simply doing nothing.
-option(CSE_ENABLE_LUA "Build the Lua scripting backend" ON)
-
-if (CSE_ENABLE_LUA)
-    find_package(sol2 CONFIG QUIET)
-    # The [cpp] feature of vcpkg's lua builds it with C++ linkage, so a Lua
-    # error unwinds as a C++ exception instead of longjmp'ing straight past
-    # our destructors. sol2 relies on that for safe error propagation.
-    find_package(unofficial-lua-cpp CONFIG QUIET)
-    if (sol2_FOUND AND TARGET lua-cpp)
-        cse_add_isolated_backend(EngineScriptLua
-            src/script/backends/LuaScriptBackend.cpp CSE_WITH_LUA sol2 lua-cpp)
-        # BOTH of these are required by the [cpp] Lua build, and the failure
-        # mode of omitting SOL_USING_CXX_LUA is a wall of LNK2019s that looks
-        # like a missing library rather than a linkage mismatch:
-        #   SOL_USING_CXX_LUA  - lua-c++.lib exports C++-MANGLED names
-        #     (?lua_close@@YAXPEAUlua_State@@@Z). sol2 otherwise wraps the Lua
-        #     headers in extern "C" and asks the linker for `lua_close`.
-        #   SOL_EXCEPTIONS_SAFE_PROPAGATION - C++ Lua raises errors as real
-        #     exceptions; without this sol2 assumes longjmp and installs an
-        #     error path that would skip destructors on the way out.
-        target_compile_definitions(EngineScriptLua PRIVATE
-            SOL_USING_CXX_LUA=1
-            SOL_EXCEPTIONS_SAFE_PROPAGATION=1)
-
-        # vcpkg's applocal deployment does NOT pick this one up -- the '+'
-        # characters in "lua-c++.dll" defeat its filename matching, while
-        # every other dependency (assimp, glfw, PhysX) is deployed normally.
-        # Left alone, Engine.dll links cleanly and then fails to LOAD at
-        # runtime with a missing-DLL error that points nowhere near Lua.
-        add_custom_command(TARGET Engine POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:lua-cpp>" "$<TARGET_FILE_DIR:Engine>"
-            COMMENT "Deploying lua-c++.dll (missed by vcpkg applocal)"
-            VERBATIM)
-        install(FILES "$<TARGET_FILE:lua-cpp>" DESTINATION .)
-        # A plain flag for sibling directories (tests/, Editor/, Player/).
-        # It cannot carry $<TARGET_FILE:lua-cpp>: find_package's imported
-        # targets are DIRECTORY-SCOPED, and that genex is expanded in the
-        # CONSUMING scope, where the target does not exist ("No target
-        # lua-cpp" at generate time). Consumers copy the DLL out of Engine's
-        # own output directory instead, which the POST_BUILD above populates.
-        set(CSE_WITH_LUA_RUNTIME ON
-            CACHE INTERNAL "Lua runtime DLL is staged beside Engine")
-        message(STATUS "Scripting: Lua backend ENABLED")
-    else()
-        message(STATUS "Scripting: sol2/lua-cpp not found - backend disabled")
-    endif()
-endif()
+# with those entities simply doing nothing. C# (CoreCLR) is the sole authored
+# scripting language (ADR-026); Wasmtime remains optional for future NetWasm.
 
 option(CSE_ENABLE_CORECLR "Build the CoreCLR (HostFXR) C# scripting backend" ON)
 set(CSE_DOTNET_HOST_DIR "" CACHE PATH "Optional override directory containing nethost.h, hostfxr.h, and libnethost")

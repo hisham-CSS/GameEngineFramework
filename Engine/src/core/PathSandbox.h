@@ -10,7 +10,7 @@ namespace MyCoreEngine {
     //
     // Scene and script files are authored content that may be hostile: the
     // asset/script paths they carry must never be able to point a loader
-    // (Assimp, stbi, the Lua reader) at a file outside the project. This
+    // (Assimp, stbi, the script reader) at a file outside the project. This
     // matters most where the loader has parser CVE history -- Assimp's mesh
     // importers have shipped heap-overflow bugs on malformed input -- so
     // containment is a memory-safety boundary, not merely info disclosure.

@@ -59,10 +59,7 @@ Passed to a backend when it starts.
 |---|---|---|
 | `scriptDirectory` | empty | `ScriptWorld`, to resolve script paths |
 | `defaultAssemblyPath` | empty | CSharp: the assembly that holds the project's scripts |
-| `instructionLimit` | `2'000'000` | Lua: instructions per call. Wasm: fuel per call |
-| `callbackDeadlineMs` | `1000` | Lua only: wall-clock limit per call |
-| `allowUnsafeLibraries` | `false` | Lua only: opens libraries the sandbox leaves out |
-| `memoryLimitBytes` | 256 MB | Lua only: heap limit |
+| `instructionLimit` | `2'000'000` | Wasm: fuel per call |
 
 ## ScriptComponent
 
@@ -83,7 +80,7 @@ Attaches one script to an entity. Pure data; adding it does nothing until the ne
 
 ```c++
 ScriptComponent sc;
-sc.path = "spinner.lua";
+sc.path = "SpinnerBehaviour.cs";
 scene.registry.emplace<ScriptComponent>(entity, sc);
 scripts.Rebuild(scene.registry);
 scripts.Start(scene.registry);
@@ -181,7 +178,7 @@ What a language runtime implements. `ScriptWorld` is its only regular caller.
 
 | Method | Contract |
 |---|---|
-| `name()` | Registry name, such as `"Lua"` |
+| `name()` | Registry name, such as `"CSharp"` |
 | `language()` | Name for people |
 | `initialize(const ScriptSettings& settings, IScriptHost* host)` | False leaves the world without a backend. `host` outlives the backend |
 | `shutdown()` | Frees everything. Safe to call twice |
@@ -257,8 +254,8 @@ Maps names to backend factories.
 | `IsRegistered(const std::string& name)` | True if the name is known |
 | `Available()` | All names, in registration order |
 | `Clear()` | Removes all entries. For tests |
-| `RegisterBuiltinScriptBackends()` | Registers Null, then Lua, CSharp and Wasm if they were compiled in |
-| `DefaultScriptBackendName()` | `"Lua"` if compiled in, otherwise `"Null"` |
+| `RegisterBuiltinScriptBackends()` | Registers Null, then CSharp and Wasm if they were compiled in |
+| `DefaultScriptBackendName()` | `"CSharp"` if compiled in, otherwise `"Null"` |
 
 ```c++
 RegisterBuiltinScriptBackends();
@@ -372,10 +369,14 @@ Finds the C# SDK and works out where a project's C# files live. All members are 
 | `FindSdk(const std::string& engineBinDir = "", const std::string& sourceRootHint = "")` | Looks for SDK assemblies and SDK projects |
 | `IsRepoDemoWorkspace(const std::string& projectRoot, const std::string& engineBinDir = "", const std::string& sourceRootHint = "")` | True for the demo project inside the engine repository |
 | `ResolveLayout(const std::string& projectRoot, const std::string& engineBinDir = "", const std::string& sourceRootHint = "")` | The paths to use. Writes nothing |
-| `GenerateCsprojXml(const std::string& assemblyName, const CSharpSdkPaths& sdk, const std::string& targetFramework = "net10.0")` | Project file text |
-| `EnsureProjectFile(const std::string& projectRoot, const std::string& engineBinDir, const std::string& sourceRootHint, CSharpProjectLayout& outLayout, std::string& outError)` | Writes the project file if it is missing. Keeps an existing one |
+| `GenerateCsprojXml(const std::string& assemblyName, const CSharpSdkPaths& sdk, const std::string& targetFramework = "net10.0")` | Project file text (imports `CatSplat.SDK.props`, excludes `bin/`/`obj/`) |
+| `GenerateSdkPropsXml(const CSharpSdkPaths& sdk)` | Auto-refreshed `CatSplat.SDK.props` text carrying SDK and Roslyn analyzer references |
+| `GenerateSolutionText(const std::string& projectName, const std::string& csprojRelPath = "GameScripts.csproj")` | Visual Studio / Rider / Roslyn LSP `.sln` file text |
+| `SyncIdeFiles(const std::string& projectRoot, const std::string& engineBinDir, const std::string& sourceRootHint, CSharpProjectLayout& outLayout, std::string& outError, bool forceRewriteCsproj = false)` | Refreshes `CatSplat.SDK.props` and `<Project>.sln`, creates `GameScripts.csproj` if missing (or forced), and seeds `.vscode/*` and `.editorconfig` |
+| `EnsureProjectFile(const std::string& projectRoot, const std::string& engineBinDir, const std::string& sourceRootHint, CSharpProjectLayout& outLayout, std::string& outError)` | Calls `SyncIdeFiles(..., false)`: keeps an existing user-edited `.csproj` while refreshing `CatSplat.SDK.props` and `.sln` |
 | `ResolveDefaultAssemblyPath(const std::string& projectRoot, const std::string& engineBinDir = "", const std::string& sourceRootHint = "")` | Value for `ScriptSettings::defaultAssemblyPath` |
 | `HasCSharpSourceFiles(const std::string& projectRoot)` | True if the project has `.cs` scripts |
+| `ComputeScriptsFingerprint(const std::string& scriptsDir)` | Deterministic 64-bit hash over sorted `.cs` relative paths, sizes and mtimes (skips `bin/` and `obj/`; 0 if empty) |
 | `StarterBehaviourSource(const std::string& className, const std::string& namespaceName = "GameScripts")` | Text of a new script |
 
 ### CSharpSdkPaths
@@ -394,6 +395,8 @@ Finds the C# SDK and works out where a project's C# files live. All members are 
 |---|---|---|
 | `projectRoot` | empty | Game project folder |
 | `csprojPath` | empty | Project file to build |
+| `slnPath` | empty | Solution file (`.sln`) for external IDEs and Roslyn LSPs |
+| `sdkPropsPath` | empty | Auto-refreshed `CatSplat.SDK.props` path (isolated projects only) |
 | `scriptsDir` | empty | Folder with `.cs` files |
 | `assemblyPath` | empty | Where the built assembly appears |
 | `isIsolatedProject` | `true` | False for the repository demo workspace |

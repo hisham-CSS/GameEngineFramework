@@ -124,8 +124,8 @@ In OpenGL mode the engine renders the Scene view into an offscreen target before
 
 What the less obvious ones do:
 
-- **Settings** has four tabs: Rendering, Editor, Audio and Engine v2. The last one holds the script backend, C# build buttons, the RHI backend and the ray tracing switch.
-- **Assets** shows two trees: the asset index over `Exported/`, and a Scripting tree. It has icon and list views, a search box, and creates C# files, Lua files and folders. Double-clicking a text or script file opens it in your external editor.
+- **Settings** has four tabs: Rendering, Editor, Audio and Engine v2. The last one holds the script backend, C# build buttons, External Script Editor / Roslyn LSP controls, the RHI backend and the ray tracing switch.
+- **Assets** shows two trees: the asset index over `Exported/`, and a Scripting tree. It has icon and list views, a search box, and creates C# files and folders. Double-clicking a text or script file opens it in your external editor.
 - **Inspector** draws hand-written sections for engine components, then a generic section for every component in `ComponentRegistry` that is not marked `builtinHandled`. See [ECS and scenes](ECS-and-Scene.md).
 - **Console** shows `LogSystem` entries. Trace is hidden by default. Clicking an entry that carries an entity selects that entity.
 - **Profiler** keeps 120 frames. It can also list render graph passes, but the editor passes a null graph, so that table never appears here.
@@ -271,9 +271,11 @@ sequenceDiagram
     end
 ```
 
-- Inside a Hub project, new scripts go to `Exported/Scripts/`. Inside the engine repository they go to `Editor/src/Exported/Scripts/` and are mirrored to the runtime folder.
+- Inside a Hub project, new scripts go to `Exported/Scripts/` and the editor syncs `<ProjectName>.sln`, `CatSplat.SDK.props`, `GameScripts.csproj`, `.vscode/*`, and `.editorconfig`. Inside the engine repository they go to `Editor/src/Exported/Scripts/` (mirrored to the runtime folder) and IDE actions target `Scripting/CatSplat.Scripting.sln`.
+- Opening a `.cs` file launches your configured **External Script Editor** with full workspace/solution context so Roslyn LSP IntelliSense resolves `CatSplat.SDK` and `CatSplat.Generators`.
+- With **Auto-Rebuild C# on Focus** enabled, returning to the editor window after modifying `.cs` files automatically runs `dotnet build` and hot-reloads scripts.
 - Selecting an entity, or dropping a script on it, switches the script backend to match the file type and saves that choice in `project.json`.
-- Only one C# build runs at a time. A request made while one is running is dropped, so press **Build C#** again.
+- Only one C# build or restore runs at a time. A request made while one is running is dropped, so press **Build C#** again.
 
 The runtime side is in [C# scripting](CSharp-Scripting.md).
 

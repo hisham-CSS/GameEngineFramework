@@ -131,7 +131,7 @@ flowchart LR
     SS --> REG["EnTT registry"]
     MODEL["model and texture files"] --> AM["AssetManager"]
     AM --> REG
-    CS["C#, Lua or WASM script"] --> SW["ScriptWorld"]
+    CS["C# or WASM script"] --> SW["ScriptWorld"]
     SW -->|writes transforms<br/>and velocities| REG
     PH["PhysicsWorld"] <-->|bodies and transforms| REG
     REG --> UT["Scene::UpdateTransforms"]

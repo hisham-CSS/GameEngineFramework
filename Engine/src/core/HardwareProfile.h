@@ -33,10 +33,11 @@ namespace MyCoreEngine {
 
     enum class ScriptingRuntimeMode : uint8_t {
         NativeCppOnly = 0,
-        WasmNetWasm,
-        BrowserNativeWasm,
-        Lua,
-        CSharpCoreClr
+        WasmNetWasm = 1,
+        BrowserNativeWasm = 2,
+        // Value 3 was Lua before ADR-026 removed it; CSharpCoreClr keeps its
+        // explicit wire value 4 so existing profile JSON files load unchanged.
+        CSharpCoreClr = 4
     };
 
     enum class PackageFormat : uint8_t {

@@ -35,7 +35,7 @@ Source content lives in `Editor/src/Exported/` and is staged into the runtime `E
 | `.json` (except `project.json`) | `SceneJson` | `SCN` |
 | `.png` `.jpg` `.jpeg` `.hdr` `.tga` `.bmp` | `Texture` | `TEX` |
 | `.glsl` | `Shader` | `SHD` |
-| anything else | `Other` | `FILE`, or by extension: `SHD` (`.slang`), `C#`, `LUA`, `WASM`, `PFB`, `MAT`, `UI`, `JSON` |
+| anything else | `Other` | `FILE`, or by extension: `SHD` (`.slang`), `C#`, `WASM`, `PFB`, `MAT`, `UI`, `JSON` |
 
 A `.fbx` file dropped into `Exported/` shows up as `Other`: you cannot spawn it from the browser and `AssetCooker validate` will not check it, even though `Model::Decode` would probably load it if you passed the path by hand. glTF (`.gltf`, `.glb`) is classified because it is the interchange the art pipeline exports ([ADR-019](../adr/ADR-019-placeholders-through-blender.md) D1); `AssetIndex.ClassifiesGltfAndGlbAsModels` pins it. Extend `classify()` if you need another format surfaced — and mean it, because surfacing a format is a promise the cooker then keeps.
 
@@ -247,7 +247,7 @@ Three robustness rules are baked in, each covering a recurring crash class:
 
 The editor's Assets panel (`Editor/src/panels/AssetBrowserPanel.cpp`) has two roots: **Assets**, a view over the index, and **Scripting**, the script sources.
 
-- Toolbar: **Up**, **+ New** (C# script, Lua script, folder), **Build C#**, **Refresh**, **Explorer**, **Validate**, an icon or list view toggle, icon size, and a search box.
+- Toolbar: **Up**, **+ New** (C# script, folder), **Build C#**, **Refresh**, **Explorer**, **Validate**, an icon or list view toggle, icon size, and a search box.
 - **Refresh** calls `index.forceRescan()`.
 - **Validate** spawns `AssetCooker validate` (see below); disabled while a run is in progress.
 - A folder tree on the left, a resizable splitter, contents on the right.

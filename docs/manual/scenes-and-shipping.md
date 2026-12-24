@@ -380,7 +380,6 @@ exactly what this repository keeps getting caught by.
 | `Player.exe` (the shipping player) | `install(TARGETS PlayerShipping RUNTIME DESTINATION .)` in `Player/CMakeLists.txt` |
 | `Engine.dll` | `install(TARGETS Engine RUNTIME DESTINATION .)` in `Engine/CMakeLists.txt` |
 | Third-party DLLs (assimp, glfw3, zlib, …) | Copied as a directory by `Player/CMakeLists.txt`, not by a dependency-graph walk — see above |
-| `lua-c++.dll` (only when the Lua backend is built: `CSE_ENABLE_LUA=ON` and sol2/lua-cpp were found) | `install(FILES "$<TARGET_FILE:lua-cpp>" DESTINATION .)` in `Engine/CMakeLists.txt` — vcpkg's applocal matching does not pick this one up, because the `+` characters in the filename defeat it, so it is installed explicitly. A matching `POST_BUILD` `copy_if_different` in the same block stages it beside `Engine.dll` in the build tree for the same reason. |
 | `wasmtime.dll` / `libwasmtime.so` (only when `CSE_ENABLE_WASMTIME=ON` and the archive is fetched) | `install(FILES "${_cse_wt_dll}" DESTINATION .)` in `Engine/CMakeLists.txt`, paired with a `POST_BUILD` `copy_if_different` beside `Engine`. |
 | `Exported/` source-tree defaults (Model, Shaders, seed JSON) | `install(DIRECTORY Editor/src/Exported/ DESTINATION Exported)` |
 | Editor-authored `Exported/` (your saved scenes and `project.json`) | `install(CODE ...)`, layered on top |

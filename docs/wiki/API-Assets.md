@@ -230,7 +230,7 @@ If two sidecars carry the same GUID, usually because a file was copied with its 
 | `AssetKind::Material` | `.mat` |
 | `AssetKind::Scene` | `.json`, all of them |
 | `AssetKind::Prefab` | `.prefab` |
-| `AssetKind::Script` | `.lua` `.cs` `.wasm` |
+| `AssetKind::Script` | `.cs` `.wasm` |
 | `AssetKind::Audio` | `.wav` `.ogg` `.mp3` `.flac` |
 | `AssetKind::UI` | `.cxml` `.cstyle` |
 | `AssetKind::Font` | `.ttf` `.otf` |

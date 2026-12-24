@@ -286,14 +286,14 @@ TEST(SceneSerializer, RoundTripScriptComponent) {
     Entity spinner = a.createEntity();
     spinner.addComponent<Name>(Name{ "Spinner" });
     spinner.addComponent<Transform>(Transform{});
-    a.registry.emplace<ScriptComponent>(spinner, ScriptComponent{ "spinner.lua", true });
+    a.registry.emplace<ScriptComponent>(spinner, ScriptComponent{ "SpinnerBehaviour.cs", true });
 
     // A disabled script must stay disabled across a save: reloading a scene
     // and having every muted script start running is a nasty surprise.
     Entity muted = a.createEntity();
     muted.addComponent<Name>(Name{ "Muted" });
     muted.addComponent<Transform>(Transform{});
-    a.registry.emplace<ScriptComponent>(muted, ScriptComponent{ "noisy.lua", false });
+    a.registry.emplace<ScriptComponent>(muted, ScriptComponent{ "NoisyBehaviour.cs", false });
 
     // Half-authored: the component exists but no file is chosen yet. It must
     // survive rather than silently vanishing when the author saves mid-edit.
@@ -324,7 +324,7 @@ TEST(SceneSerializer, RoundTripScriptComponent) {
 
     const auto* s1 = b.registry.try_get<ScriptComponent>(eSpin);
     ASSERT_NE(s1, nullptr) << "ScriptComponent dropped by save/load";
-    EXPECT_EQ(s1->path, "spinner.lua");
+    EXPECT_EQ(s1->path, "SpinnerBehaviour.cs");
     EXPECT_TRUE(s1->enabled);
 
     const auto* s2 = b.registry.try_get<ScriptComponent>(eMute);

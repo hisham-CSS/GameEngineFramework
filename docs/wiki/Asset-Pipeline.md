@@ -91,7 +91,7 @@ Source asset layout:
 | --- | --- |
 | `Editor/src/Exported/Model` | Demo models and textures |
 | `Editor/src/Exported/Shaders` | GLSL and Slang sources, compiled at run time |
-| `Editor/src/Exported/Scripts` | Demo C# and Lua |
+| `Editor/src/Exported/Scripts` | Demo C# scripts |
 | `Editor/src/Exported/UI`, `Editor/src/Exported/Fonts`, `Editor/src/Exported/Env`, `Editor/src/Exported/Icon`, `Editor/src/Exported/Layouts` | UI documents, font, environment maps, icon, editor layout |
 | `Editor/src/Exported/*.json` | Scenes and `project.json` |
 | `Games/UntitledFighter/Assets/Characters` | Fighter data and its model |

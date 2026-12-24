@@ -41,7 +41,6 @@ namespace MyCoreEngine {
         case ScriptingRuntimeMode::NativeCppOnly:     return "NativeCppOnly";
         case ScriptingRuntimeMode::WasmNetWasm:       return "WasmNetWasm";
         case ScriptingRuntimeMode::BrowserNativeWasm: return "BrowserNativeWasm";
-        case ScriptingRuntimeMode::Lua:               return "Lua";
         case ScriptingRuntimeMode::CSharpCoreClr:     return "CSharpCoreClr";
         }
         return "CSharpCoreClr";
@@ -177,7 +176,11 @@ namespace MyCoreEngine {
             p.rayTracing          = static_cast<RayTracingTier>(std::clamp(j.value("rayTracing", 0), 0, 2));
             p.textureFormat       = static_cast<CookedTextureFormat>(std::clamp(j.value("textureFormat", 1), 0, 4));
             p.maxTextureDimension = std::max(0, j.value("maxTextureDimension", 0));
-            p.scriptingMode       = static_cast<ScriptingRuntimeMode>(std::clamp(j.value("scriptingMode", 4), 0, 4));
+            const int rawScriptMode = std::clamp(j.value("scriptingMode", 4), 0, 4);
+            // Legacy value 3 was Lua (removed in ADR-026); upgrade to CSharpCoreClr.
+            p.scriptingMode = (rawScriptMode == 3)
+                ? ScriptingRuntimeMode::CSharpCoreClr
+                : static_cast<ScriptingRuntimeMode>(rawScriptMode);
             p.packageFormat       = static_cast<PackageFormat>(std::clamp(j.value("packageFormat", 0), 0, 4));
             p.defaultQuality      = static_cast<Scene::QualityLevel>(std::clamp(j.value("defaultQuality", 2), 0, 3));
             p.packAssetsIntoPak   = j.value("packAssetsIntoPak", true);
@@ -384,7 +387,6 @@ namespace MyCoreEngine {
             case ScriptingRuntimeMode::CSharpCoreClr:     return "CSharp";
             case ScriptingRuntimeMode::WasmNetWasm:       return "Wasm";
             case ScriptingRuntimeMode::BrowserNativeWasm: return "Wasm";
-            case ScriptingRuntimeMode::Lua:               return "Lua";
             case ScriptingRuntimeMode::NativeCppOnly:     return fallback;
             }
             return fallback;

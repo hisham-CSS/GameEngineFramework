@@ -33,13 +33,6 @@
       "name": "directx-headers",
       "platform": "windows"
     },
-    "shader-slang",
-    "sol2",
-    {
-      "name": "lua",
-      "features": [
-        "cpp"
-      ]
-    }
+    "shader-slang"
   ]
 }

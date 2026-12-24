@@ -121,7 +121,7 @@ Mark a **public instance field** with `[SerializeField]` and it appears in the I
 | `System.Numerics.Vector3` | - |
 | `CatSplat.SDK.Color` | - |
 
-Private, static, read-only and inherited fields are ignored, and so are other types. The generator reports nothing when it skips a field, so if one is missing from the Inspector, check this list first.
+Private, static, read-only and inherited fields are ignored, and so are other types. The Roslyn generator reports compile-time and live IDE warnings (`CSE001`–`CSE003`) whenever a `[SerializeField]` attribute is ignored.
 
 ## Reaching the engine
 
@@ -172,19 +172,40 @@ public static class ScriptRegistry
 }
 ```
 
-`[ScriptComponent]` is optional; it only supplies the display name. Because the short name is registered too, two classes with the same name in different namespaces collide, and the last one registered wins. A class needs a constructor without parameters.
+`[ScriptComponent]` is optional; it only supplies the display name. Because the short name is registered too, two classes with the same name in different namespaces collide (`CSE006` warning), and the last one registered wins. A class must be `public` (`CSE004` warning) and needs a public constructor without parameters (`CSE005` error).
+
+### Roslyn IDE diagnostics
+
+`CatSplat.Generators` emits live squiggles in every Roslyn-backed IDE and LSP (Visual Studio, Rider, VS Code C# Dev Kit, `roslyn.nvim`, `csharp-ls`) as well as during `dotnet build`:
+
+| ID | Severity | Meaning |
+|---|---|---|
+| `CSE001` | Warning | `[SerializeField]` on a non-public field |
+| `CSE002` | Warning | `[SerializeField]` on a `static` or `readonly` field |
+| `CSE003` | Warning | `[SerializeField]` on an unsupported field type |
+| `CSE004` | Warning | Non-public `EntityBehaviour` subclass (not registered) |
+| `CSE005` | Error | Public `EntityBehaviour` missing a public parameterless constructor |
+| `CSE006` | Warning | Duplicate `EntityBehaviour` short class name across namespaces |
 
 ## How the project is built
 
-Each project has its own `GameScripts.csproj`, created by `CSharpProject::EnsureProjectFile` the first time it is needed. An existing file is never overwritten, so you can add NuGet references to it.
+Each isolated game project gets a Unity-style C# workspace synced by `CSharpProject::SyncIdeFiles` (used by both the Editor and Cat Splat Hub via `Engine/src/script/CSharpIdeTemplates.h`):
+
+- **`<ProjectName>.sln`** — Visual Studio / Rider / VS Code C# Dev Kit / Roslyn LSP solution pointing at `GameScripts.csproj`.
+- **`GameScripts.csproj`** — clean SDK-style `net10.0` project (created once and never overwritten unless you press **Regenerate C# Project Files**, so your `<PackageReference>` additions survive). Imports `CatSplat.SDK.props`, excludes `Exported/Scripts/bin/**` and `obj/**`, and enables `<EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>`.
+- **`CatSplat.SDK.props`** — regenerated on every sync with XML-escaped paths to `CatSplat.SDK` and `CatSplat.Generators`, so moving or upgrading the engine auto-heals IntelliSense without clobbering `GameScripts.csproj`.
+- **`.vscode/settings.json`, `.vscode/extensions.json`, `.editorconfig`** — seeded non-destructively when absent so VS Code / Cursor automatically loads the solution and recommends C# Dev Kit (`ms-dotnettools.csdevkit`).
+- **`CatSplat.SDK.xml`** — generated alongside `CatSplat.SDK.dll` (`<GenerateDocumentationFile>true</GenerateDocumentationFile>`) so hover popups and signature help document every `EntityBehaviour`, `Entity`, `World`, `Input`, and `Physics` member and its runtime gotchas.
+
+Inside **Settings > Engine v2**, you can choose your **External Script Editor** (`Auto`, `VS Code`, `Cursor`, `Visual Studio`, `Rider`, `Neovim`, `System Default`, or `Custom Command`), open the whole solution with **Open C# Project in IDE**, re-sync and restore packages with **Regenerate C# Project Files**, and keep **Auto-Rebuild C# on Focus** enabled so saving a `.cs` file in your IDE and switching back to the Editor automatically rebuilds and hot-reloads scripts.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     R["Project root"] --> Q{"Engine repo demo workspace?"}
-    Q -->|"no"| I["GameScripts.csproj<br/>in project root"]
+    Q -->|"no"| I["GameScripts.csproj +<br/>CatSplat.SDK.props + .sln"]
     I --> IO["Exported/Scripts/bin/GameScripts.dll"]
-    Q -->|"yes"| S["CatSplat.SampleScripts.csproj"]
+    Q -->|"yes"| S["Scripting/CatSplat.Scripting.sln<br/>CatSplat.SampleScripts.csproj"]
     S --> SO["CatSplat.SampleScripts.dll"]
     F["CSharpProject::FindSdk"] --> B{"SDK DLLs found?"}
     B -->|"yes"| BR["Reference the DLLs"]
@@ -193,9 +214,9 @@ flowchart TD
     PR --> I
 ```
 
-Working inside the engine repository is a special case. The demo project's scripts compile through `Scripting/CatSplat.SampleScripts/CatSplat.SampleScripts.csproj`, which links every `.cs` file under `Editor/src/Exported/Scripts`. A script that does not compile there breaks the sample assembly, and the C# tests with it.
+Working inside the engine repository is a special case. The demo project's scripts compile through `Scripting/CatSplat.SampleScripts/CatSplat.SampleScripts.csproj`, linked inside `Scripting/CatSplat.Scripting.sln` alongside `CatSplat.SDK` and `CatSplat.Generators`. Opening a demo script from the Editor resolves to `Editor/src/Exported/Scripts/` (never the staged build copy). A script that does not compile there breaks the sample assembly, and the C# tests with it.
 
-The editor runs `dotnet build <project> -c Release` on a background thread. When it succeeds, scripts reload only if C# is the active backend. It does this when you press a rebuild button, when you create a script, and at startup if the project uses C# and has scripts but no assembly. Build output appears in the editor's console.
+The editor runs `dotnet build <project> -c Release` on a background thread. When it succeeds, scripts reload only if C# is the active backend. It does this when you press a rebuild button, when you create a script, when returning focus to the Editor after editing `.cs` files (when **Auto-Rebuild C# on Focus** is on), and at startup if the project uses C# and has scripts but no assembly. Build output appears in the editor's console.
 
 ## How the runtime starts
 
@@ -221,7 +242,7 @@ sequenceDiagram
 
 **Where .NET is looked for.** `DOTNET_ROOT` first, then the default install folder of the platform: `Program Files/dotnet` on Windows, `/usr/share/dotnet` or `/usr/local/share/dotnet` on Linux. For any other location, such as a per-user install, set `DOTNET_ROOT`.
 
-The backend object is created even when .NET cannot start. In that case each script fails to load, and its error names the missing piece, for example a `hostfxr` that was not found. The host falls back to Lua only when the C# backend was not compiled in.
+The backend object is created even when .NET cannot start. In that case each script fails to load, and its error names the missing piece, for example a `hostfxr` that was not found. The host falls back to `Null` only when the C# backend was not compiled in.
 
 ## Hot reload
 
@@ -264,7 +285,7 @@ The exported player runs C# through the same CoreCLR backend as the editor. The 
 
 ## Limits and gotchas
 
-- **Nothing stops an endless loop.** `instructionLimit` and `callbackDeadlineMs` apply to Lua only. A C# script that never returns hangs the editor.
+- **Nothing stops an endless loop.** `instructionLimit` applies to WebAssembly (Wasmtime fuel) only. A C# script that never returns hangs the editor.
 - **No sandbox.** A C# script can read files and open sockets like any program.
 - **Type and field lists travel through fixed buffers.** All type names together must fit in 32 KB of JSON, and one instance's fields in 16 KB. Past that the list comes back empty.
 - **Not in the SDK although the C table has them:** set or get parent, remove component, and bool component fields.
@@ -279,7 +300,7 @@ The limits shared by all languages (spawned entities, force, parenting) are list
 |---|---|
 | Something scripts can call | See the layer diagram in [Scripting-Overview](Scripting-Overview.md#changing-this-system) |
 | Supported `[SerializeField]` types | The generator, `RuntimeBridge.cs`, `IScriptBackend.h`, `CoreClrScriptBackend.cpp`, `ScriptWorld.cpp`, `ScriptComponent.h`, the scene serializer and the Inspector |
-| The generated project file | `CSharpProject::GenerateCsprojXml`, and the separate copy in `Launcher/src/HubModel.cpp` that the Hub uses for new projects |
+| The generated project and IDE files | `Engine/src/script/CSharpIdeTemplates.h` (shared by `CSharpProject.cpp` and `Launcher/src/HubModel.cpp`) |
 | Runtime startup | `Engine/src/script/backends/CoreClrScriptBackend.cpp` |
 
 Keep these invariants:
@@ -288,7 +309,7 @@ Keep these invariants:
 - A `[UnmanagedCallersOnly]` method must not let an exception out. That ends the process.
 - User code runs only in the collectible context. Static references from `RuntimeBridge` to user types keep an old context alive.
 
-Tests: `tests/test_csharp_coreclr.cpp`, `tests/test_per_project_csharp.cpp`, `tests/test_script_host_v2.cpp` and the C# cases in `tests/test_animation_fsm.cpp`. Build `Scripting/CatSplat.SampleScripts` in Release first, or `test_csharp_coreclr.cpp` skips.
+Tests: `tests/test_csharp_coreclr.cpp`, `tests/test_per_project_csharp.cpp`, `tests/test_csharp_ide_lsp.cpp`, `tests/test_script_host_v2.cpp` and the C# cases in `tests/test_animation_fsm.cpp`. Build `Scripting/CatSplat.Scripting.sln` in Release first, or `test_csharp_coreclr.cpp` skips.
 
 ## Related pages
 

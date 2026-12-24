@@ -35,7 +35,7 @@ namespace MyCoreEngine {
             return AssetKind::Scene;
         if (ext == ".prefab")
             return AssetKind::Prefab;
-        if (ext == ".lua" || ext == ".cs" || ext == ".wasm")
+        if (ext == ".cs" || ext == ".wasm")
             return AssetKind::Script;
         if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac")
             return AssetKind::Audio;

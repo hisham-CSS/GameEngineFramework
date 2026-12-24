@@ -14,7 +14,7 @@ transparency, bloom, tonemapping and post effects, with toon shading and quality
 Vulkan 1.3 one ray traces the same scene and needs a GPU with ray queries.
 
 On top sits the game layer: an EnTT ECS, versioned scene files, prefabs, an animation state
-machine, physics (Jolt, PhysX or built-in), scripting (C#, Lua or WebAssembly) and audio, each
+machine, physics (Jolt, PhysX or built-in), scripting (C# via CoreCLR, plus optional WebAssembly) and audio, each
 third-party library behind a swappable seam. The editor has play-in-editor, undo and redo,
 C# hot reload and an exporter.
 
@@ -29,7 +29,7 @@ combo-termination proof, and that target now drives the architecture. It has
 already changed the engine's shape: a gameplay kernel
 (`Games/UntitledFighter/Kernel/`) that is a fixed-size POD of integers advanced by
 a pure function and snapshotted by `memcpy`, which **links nothing** — not Jolt,
-not EnTT, not Lua — enforced at configure time rather than by convention, because
+not EnTT, not scripting — enforced at configure time rather than by convention, because
 bit-identical cross-platform arithmetic is a property of what the kernel *cannot
 reach*; a rollback session seam (`Net/`) over a vendored GekkoNet; and character
 behaviour as data, in a schema the published combo prover reads **unmodified**, so
@@ -84,7 +84,7 @@ Resolved via the vcpkg manifest (`vcpkg.json`):
 - **GLFW** — window and input · **GLAD** — GL 3.3 core loader · **GLM** — math · **STB** — image loading
 - **Assimp** — model import · **meshoptimizer** — mesh optimization/LODs · **EnTT** — ECS
 - **nlohmann-json** — scene serialization · **ImGui** (docking) + **ImGuizmo** — editor UI / gizmos
-- **Jolt** and **PhysX** — physics backends (PhysX is Windows-only) · **Lua** + **sol2** — scripting
+- **Jolt** and **PhysX** — physics backends (PhysX is Windows-only)
 - **Vulkan headers and loader**, **Slang** — the ray tracing renderer and its shader compiler
 - **miniaudio** — audio backend · **yoga** — flexbox layout for the in-game UI · **pugixml** — `.cxml` parsing
 

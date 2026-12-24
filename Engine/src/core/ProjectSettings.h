@@ -76,7 +76,7 @@ namespace MyCoreEngine {
         // Engine v2 runtime preferences (ADR-024): backward-compatible keys
         // persisted alongside startupScene / masterVolume so both Editor and
         // Player boot with the chosen scripting and RHI backend.
-        std::string scriptBackend;             // empty = default ("Lua"), or "CSharp", "Wasm", "Null"
+        std::string scriptBackend;             // empty = default ("CSharp"), or "Wasm", "Null"
         std::string renderBackend = "OpenGL";  // "OpenGL", "Vulkan", "WebGPU", "Null"
         bool        enableRayTracing = true;
 
