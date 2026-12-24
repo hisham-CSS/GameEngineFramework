@@ -1319,6 +1319,7 @@ The first step on any traced item is the failing test.
 - `[x]` **Cat Splat Hub and the hardware exporter** — ff86b71, 0bfa44c
 - `[x]` **Animation state machine, blend trees, glTF PBR** — 1334523, 12e231e
 - `[x]` **The platformer demo and the fighting game authoring suite** — 1ba7dcd, 5a3a55d
+- `[x]` **EV2.16 C# is the lone authored scripting language; Lua is removed** — 968cdf2 ([ADR-026](adr/ADR-026-csharp-lone-scripting-language.md))
 
 **Open: what stops a build from working**
 
@@ -1374,16 +1375,6 @@ The first step on any traced item is the failing test.
 
 **Open: scripting and IDE workflow**
 
-- `[~]` **EV2.16 C# is the lone authored scripting language; Lua is removed.** *(M)*
-  Antigravity, 2026-12-24 — [ADR-026](adr/ADR-026-csharp-lone-scripting-language.md).
-  Drop `LuaScriptBackend`, `sol2`/`lua[cpp]` from `vcpkg.json`, `.lua` samples
-  and UI menus; make `DefaultScriptBackendName()` prefer `"CSharp"` over `"Null"`;
-  keep dormant `Wasm` behind `IScriptBackend`; migrate all generic `ScriptWorld`
-  tests onto an in-process mock backend. **Done when:**
-  `ScriptRegistry.LuaBackendIsRemovedAndDefaultPrefersCSharp`, the migrated
-  `ScriptWorld.*` suite in `tests/test_scripting.cpp`, legacy
-  `HardwareProfile` `scriptingMode == 3` upgrade test, all four presets build,
-  and all gates green.
 - `[ ]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration.** *(M)*
   Generate and sync `<Project>.sln`, clean `GameScripts.csproj` + regenerated
   `CatSplat.SDK.props` (fixing the `BaseIntermediateOutputPath` MSBuild
