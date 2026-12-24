@@ -2,7 +2,7 @@
 
 Verified: 2026-12-21 @ 5a3a55d
 
-Cat Splat Engine is a C++17 engine built as a shared library (`Engine.dll`) with several thin executables linked against it. It draws with OpenGL 3.3 by default, and can draw with Vulkan ray tracing instead. This page explains what those executables are, how the engine splits responsibilities between `Application` and `Renderer`, exactly what happens in one frame, how the render passes are chained, where EnTT fits, and how the DLL boundary is drawn.
+Cat Splat Engine is a C++17 engine built as a shared library (`Engine.dll`) with several thin executables linked against it. `ProjectSettings::renderBackend` defaults to OpenGL 3.3 in code, while the checked-in `Editor/src/Exported/project.json` selects the Vulkan ray tracing renderer (`--opengl` and `--vulkan` override at launch). This page explains what those executables are, how the engine splits responsibilities between `Application` and `Renderer`, exactly what happens in one frame, how the render passes are chained, where EnTT fits, and how the DLL boundary is drawn.
 
 Read this before you write your own `Application` subclass or add a render pass. The wiki has the wider picture: [Architecture overview](../wiki/Architecture-Overview.md) for the library layers, [Frame lifecycle](../wiki/Frame-Lifecycle.md) for both render loops, and [API: core](../wiki/API-Core.md) for signatures.
 

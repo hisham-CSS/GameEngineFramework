@@ -1380,9 +1380,9 @@ The first step on any traced item is the failing test.
 
 ## Engine maintenance — done inside the milestones, not as a phase
 
-E1–E8 are recorded in [ADR-010 §3.3](adr/ADR-010-one-roadmap-one-rule.md). The
-live one is **E4**: promote a thing into `CseGame` the third time it is copied.
-M1.6's five witness cursors are the outstanding instance.
+E1–E7 are recorded in [ADR-010 §4](adr/ADR-010-one-roadmap-one-rule.md). The
+standing rule is **E4**: promote a thing into `CseGame` the third time it is
+copied (M1.6's five witness cursors were closed by M1.3g `bcd47fb`).
 
 **Repo cleanup** (branch `roadmap/cleanup`; asked for by the author on 2026-12-22,
 ahead of the order above)
@@ -1453,10 +1453,10 @@ during recovery is correctly forgotten.
 
 ### R8 — After M3.4c: the first swing, and it looks like a fighting game
 
-This point needs a character that authors `engine.anim3d.model` — the mannequin
-(M3.3b) and its clips (M3.3c), unblocked by ADR-019 D10 on 2026-09-06. Until then the 3D
-pass is off by default and every row below is about the code path, not a
-picture; the moment a model is authored, run it.
+This point exercises a character that authors `engine.anim3d.model` — the
+mannequin (M3.3b) and its 36 clips (M3.3c) are committed under
+`Games/UntitledFighter/Assets/Characters/fighter_a/model/`, and `engine.anim3d`
+is wired end to end (M3.4b–e).
 
 | | |
 |---|---|

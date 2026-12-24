@@ -136,7 +136,7 @@ The other two are state that outlives the registry the swap replaced:
 * **The camera director.** `Scene::ResetToDefaults` calls `registry.clear()`, so every handle the director holds is dead — but it still has the last pose it put on screen. Without the reset the new scene sees a changed target with a valid previous output and blends the opening shot in from the *previous* level's final camera pose.
 * **The shadow cascades.** A swap replaces the whole caster set, which the dirty-caster flow cannot express: the departed casters have no `Transform` left to mark dirty, and the arrivals' dirty flags were already consumed by the loader's own `UpdateTransforms`. Without `forceCSMUpdate`, the new scene renders against the old scene's depth maps until the camera drifts far enough to invalidate a cascade on its own.
 
-Both live in `Application::Run`, the engine's single swap point, so every host gets them. Anything else a host caches per scene is its own to reset — the Player, for example, re-applies the quality tier through a `SceneLoader` observer, because the CSM half of a tier lives on the `Renderer` and is not serialized.
+Both live in `Application::RunLoop`, the engine's single swap point, so every host gets them. Anything else a host caches per scene is its own to reset — the Player, for example, re-applies the quality tier through a `SceneLoader` observer, because the CSM half of a tier lives on the `Renderer` and is not serialized.
 
 ### Subscribing to a swap
 
@@ -350,10 +350,13 @@ gone and there is deliberately no replacement `package` target.
 `CPackConfig.cmake` in the build tree and no such target — which needs no
 signpost.
 
-**The mechanism is untouched.** The install rules in `Player/CMakeLists.txt` are
-still the only thing in this tree that assembles a bundle, and the editor calls
-them. A headless release job is therefore one line, because it is literally the
-command `BuildPipeline.cpp` runs:
+**The CMake install mechanism is untouched.** For the CMake Build route, the
+install rules in `Player/CMakeLists.txt` remain the only thing that assembles
+the bundle, and the editor calls them (the copy-based **Export Build** and Hub
+export routes bypass `cmake --install`; see
+[Build and export](../wiki/Build-and-Export.md#three-ways-to-make-a-bundle)). A
+headless release job is therefore one line, because it is literally the command
+`BuildPipeline.cpp` runs:
 
 ```
 cmake --install <build-tree> --config Release --prefix <output-dir>
@@ -378,6 +381,7 @@ exactly what this repository keeps getting caught by.
 | `Engine.dll` | `install(TARGETS Engine RUNTIME DESTINATION .)` in `Engine/CMakeLists.txt` |
 | Third-party DLLs (assimp, glfw3, zlib, …) | Copied as a directory by `Player/CMakeLists.txt`, not by a dependency-graph walk — see above |
 | `lua-c++.dll` (only when the Lua backend is built: `CSE_ENABLE_LUA=ON` and sol2/lua-cpp were found) | `install(FILES "$<TARGET_FILE:lua-cpp>" DESTINATION .)` in `Engine/CMakeLists.txt` — vcpkg's applocal matching does not pick this one up, because the `+` characters in the filename defeat it, so it is installed explicitly. A matching `POST_BUILD` `copy_if_different` in the same block stages it beside `Engine.dll` in the build tree for the same reason. |
+| `wasmtime.dll` / `libwasmtime.so` (only when `CSE_ENABLE_WASMTIME=ON` and the archive is fetched) | `install(FILES "${_cse_wt_dll}" DESTINATION .)` in `Engine/CMakeLists.txt`, paired with a `POST_BUILD` `copy_if_different` beside `Engine`. |
 | `Exported/` source-tree defaults (Model, Shaders, seed JSON) | `install(DIRECTORY Editor/src/Exported/ DESTINATION Exported)` |
 | Editor-authored `Exported/` (your saved scenes and `project.json`) | `install(CODE ...)`, layered on top |
 

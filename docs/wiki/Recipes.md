@@ -57,7 +57,7 @@ flowchart LR
 
 Step 5 matters because the renderer decides which pass is last by counting them beforehand. If your count and your `execute` disagree, the finished frame stays in an off-screen buffer and the screen is black. Use one expression for both.
 
-A pass added here affects OpenGL only. The Vulkan renderer needs the same effect in `Editor/src/Exported/Shaders/rt_scene_v2.slang`. See [Vulkan ray tracing](Vulkan-Ray-Tracing.md).
+A pass added here affects OpenGL only. The Vulkan renderer implements ray shading and fog in `Editor/src/Exported/Shaders/rt_scene_v2.slang` and post-processing effects (bloom, tonemap, outline, colour grade, vignette) in `Editor/src/Exported/Shaders/rt_temporal_denoise.slang`. See [Vulkan ray tracing](Vulkan-Ray-Tracing.md).
 
 ## Add a physics backend
 

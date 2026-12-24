@@ -259,8 +259,9 @@ creates and destroys presentation entities per frame, and `registry.create()`
 recycles indices from a free list whose history differs between a peer that
 rolled back and one that did not. Ties break on the **entity index** where the
 set of entities is stable, and on the **sim slot** where it is not — never on the
-raw handle, whose version bits reset on load.
-[DETERMINISM.md](DETERMINISM.md) I3 tracks the one site still doing it.
+raw handle, whose version bits reset on load
+([DETERMINISM.md](DETERMINISM.md) I3; `UIWorld.cpp`, the last site sorting on
+the raw handle, was fixed and pinned in M1.0).
 
 **What it trades away.** A hard cap on simultaneous simulation entities.
 
@@ -280,12 +281,13 @@ the same bytes. Prediction repeats the last confirmed input; on arrival, a
 mismatch makes that tick the rollback target.
 
 **The largest omission the investigation found, and the fix.** `InputMap`
-contains a **phase latch**: `consumePressed` serves a press exactly once per
-phase, the phase begins once per rendered frame, unconsumed latches are dropped,
-and the *first* caller to ask sees `true` while every later one sees `false`.
-That is hidden, order-dependent, consuming mutable state living **outside the
+contains a **phase latch**: `consumePressed` serves a press for one input phase
+(each fixed tick and each variable update begins its own phase; every caller
+inside the claiming phase sees `true`, and later phases retire the latch;
+unconsumed latches are dropped on frames where no fixed tick is owed).
+That is hidden, phase-dependent mutable state living **outside the
 snapshot, in the subsystem rollback depends on most.** Re-simulating a tick would
-either double-consume a press or see nothing.
+either re-read a retired latch or see nothing.
 
 The latch is not sloppiness and "stop using it" is not the fix: `wasPressed` is
 genuinely scoped to a *rendered frame*, while the fixed tick may run zero or

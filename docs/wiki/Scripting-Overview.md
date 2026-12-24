@@ -254,7 +254,7 @@ scripts.Start(scene.registry);
 - **`applyForce` assumes 60 Hz.** It applies `force / 60` as an impulse, whatever the real fixed rate is and whichever callback you call it from.
 - **`setParent` does not mark the transform dirty.** The world position updates only once something else changes the entity's transform.
 - **Read "pressed" from either tick, "released" only from `OnUpdate`.** Pressed is latched until a tick sees it. Released lasts one rendered frame, which may contain no fixed tick.
-- **Scripts have no audio API** and can read or write only float and bool component fields by name, not strings or vectors.
+- **Scripts have no audio API** and can read or write only float component fields by name (the C host vtable declares bool getters/setters, but no language SDK exposes them yet; strings and vectors are not exposed).
 - **`DrainMessages` does not drain.** It returns the message list; call `ClearMessages` to empty it.
 - `supportsHotReload` and `supportsInstructionLimit` are informational. No engine code branches on them.
 - `Scripting/CatSplat.WasmExport` is a template. No CMake target, CI job or export step builds it, and choosing a WebAssembly scripting mode in an export profile does not compile C# to `.wasm`.

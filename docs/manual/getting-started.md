@@ -54,10 +54,11 @@ Unit tests are built by default; `option(ENABLE_TESTS "Build unit tests" ON)` tu
 4. **vcpkg**, used in **manifest mode**. There is a `vcpkg.json` at the repo root, so you do
    not install packages by hand — pointing CMake at the vcpkg toolchain file is enough and
    vcpkg restores the manifest during configure.
-5. **`CSE_VCPKG_ROOT` — set this once on *every* machine you build on.** The committed CMake
-   presets read your vcpkg location from this variable (it is deliberately not the standard
-   `VCPKG_ROOT` — see [Configuring and building](#configuring-and-building) for why). Set it,
-   then restart Visual Studio / your shell so it is inherited:
+5. **`CSE_VCPKG_ROOT` (Windows) / `VCPKG_ROOT` (Linux).** The committed Windows CMake
+   presets read your vcpkg location from `CSE_VCPKG_ROOT` (deliberately not `VCPKG_ROOT`
+   — see [Configuring and building](#configuring-and-building) for why; Linux uses plain
+   `VCPKG_ROOT` via `scripts/linux-build.sh`). On Windows, set it once and restart Visual
+   Studio / your shell so it is inherited:
    ```bat
    setx CSE_VCPKG_ROOT C:\path\to\vcpkg
    ```
@@ -265,9 +266,9 @@ in `out/build/linux-<BuildType>/build/bin/<BuildType>/`.
   DRI_PRIME=1 ./Editor                                                    # Mesa / AMD
   ```
 
-Freshly built binaries may still need `LD_LIBRARY_PATH`: an `$ORIGIN` rpath and a
-Linux install layout are not built yet, and neither is scheduled — see
-[ROADMAP.md](../ROADMAP.md)'s "Not scheduled, on purpose".
+Freshly built binaries may still need `LD_LIBRARY_PATH`: `cmake --install` on Linux
+currently stops when `Player/CMakeLists.txt` finds no `*.dll` files — tracked as EV2.4
+in [ROADMAP.md](../ROADMAP.md).
 
 ## Where the binaries land
 
@@ -324,8 +325,8 @@ PlayerDebug.exe --slot 1 --port 47012 --peer 127.0.0.1:47011   # no scene; the p
 Player.exe                            # shipping build — no console
 ```
 
-Scene selection in `Player/src/PlayerMain.cpp` is: **command line beats project settings beats
-default.** The scene is the first argument that does not begin with `--`; a `--key` consumes the
+Scene selection in `Player/src/PlayerMain.cpp` is: **command line beats a linked title's
+front end beats `project.json` beats the default.** The scene is the first argument that does not begin with `--`; a `--key` consumes the
 value after it, and every such pair stays on `Application::commandLine()` for a linked title's
 mode to read (the fighter's Versus lobby takes `--slot`, `--port` and `--peer` —
 [fighting-core.md](fighting-core.md#the-modes-three-intents-one-presentation)). With no scene
@@ -379,29 +380,13 @@ runtime_assets)`, so any of them being built stages the assets — but there is 
 writer**.
 
 The staging script (`cmake/stage_runtime_assets.cmake`) treats two classes of content
-differently:
+differently — see [the staging rule](scenes-and-shipping.md#the-staging-rule) for the
+canonical explanation and the full mirroring behaviour:
 
 | Content | Source | Behaviour |
 |---|---|---|
-| Every subdirectory (today `Env/`, `Fonts/`, `Icon/`, `Layouts/`, `Model/`, `Scripts/`, `Shaders/`, `UI/`) | owned by the source tree | **overwritten every build**, so shader, model, script, font and UI edits show up |
+| Every subdirectory (today `Env/`, `Fonts/`, `Icon/`, `Layouts/`, `Model/`, `Scripts/`, `Shaders/`, `UI/`, plus a linked title's directories) | owned by the source tree | **mirrored every build**, so shader, model, script, font and UI edits show up and deleted source files disappear |
 | `*.json` at the `Exported/` root | authored by the editor at runtime | **seeded only if missing** |
-
-```cmake
-file(GLOB children RELATIVE "${SRC}" "${SRC}/*")
-foreach(child ${children})
-    if(IS_DIRECTORY "${SRC}/${child}")
-        file(COPY "${SRC}/${child}" DESTINATION "${DST}")
-    endif()
-endforeach()
-
-file(GLOB seedFiles "${SRC}/*.json")
-foreach(f ${seedFiles})
-    get_filename_component(name "${f}" NAME)
-    if(NOT EXISTS "${DST}/${name}")
-        file(COPY "${f}" DESTINATION "${DST}")
-    endif()
-endforeach()
-```
 
 ### The rule, and why it exists
 
@@ -475,12 +460,15 @@ budget constants and the baseline comment block in `tests/test_perf_render.cpp`.
 
 ## Producing a shippable build
 
-**The editor produces the player**: *File > Build Settings > Build*, in the same
-configuration you authored in. That is the only entry point, and it is the one
-that refuses a build whose scene list is empty, whose startup scene fails
+**The editor produces the player**: *File > Build Settings* is the entry point
+([ADR-008](../adr/ADR-008-editor-produces-the-player.md)). **Build** (under
+*Advanced: Rebuild C++ Player from Source (CMake)*) compiles, installs and checks a
+bundle — refusing a build whose scene list is empty, whose startup scene fails
 validation or sits outside the asset root, whose output directory is inside the
-build tree, or whose configuration is not the one this tree was generated for
-([ADR-008](../adr/ADR-008-editor-produces-the-player.md)).
+build tree, or whose configuration is not the one this tree was generated for.
+**Export Build** in the same window (and the Hub's export) copies a prebuilt player
+without running CMake; see [Build and export](../wiki/Build-and-Export.md#three-ways-to-make-a-bundle)
+for how the three routes differ.
 
 There is no `cpack` and no `package` target. Both existed once and both asked
 none of those questions: run `cpack` on a tree the editor had never saved in and
@@ -488,7 +476,8 @@ it warned, shipped the source-tree defaults instead of your scenes, and exited 0
 The install rules stayed; the door that skipped the questions closed. The whole
 story is on the [scenes and shipping page](scenes-and-shipping.md#producing-a-bundle-the-editor-and-nothing-else).
 
-A headless release job is one line, because it is what the Build action runs:
+A headless Windows release job is one line, because it is what the CMake Build action runs
+(Linux install is EV2.4 in [ROADMAP.md](../ROADMAP.md)):
 
 ```bash
 cmake --install out/build/x64-release --config Release --prefix dist/
@@ -524,7 +513,9 @@ with your editor-authored scenes layered over the source-tree defaults.
 4. Author something and save the scene with **File → Save Scene** (`Ctrl+S`; the editor writes
    to `Exported/scene.json` by default).
 5. Set it as the startup scene: **File → Set Current Scene as Player Startup**.
-6. Run `PlayerDebug.exe` from the same directory. It should load your scene and render through
+6. Run `PlayerDebug.exe Exported/scene.json` from the same directory (passing the scene
+   path overrides the linked fighting-game front end; bare `PlayerDebug.exe` boots
+   `Exported/UntitledFighter/menu.json`). It should load your scene and render through
    its camera; the console will print `PLAYER: rendering from scene camera.`
 7. Rebuild. Re-run the player. Your scene is still there — that is the seed-only-if-missing
    rule doing its job.

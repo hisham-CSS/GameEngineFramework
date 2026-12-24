@@ -403,7 +403,7 @@ Mass/damping/velocity are hidden on non-dynamic bodies — they mean nothing the
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `clip` | `""` | sound file path relative to the working dir (WAV/MP3/FLAC/OGG). |
+| `clip` | `""` | sound file path relative to the working dir (WAV/MP3/FLAC — `miniaudio_impl.cpp` does not enable Vorbis/OGG). |
 | `volume` | `1.0f` | Slider 0–1. |
 | `pitch` | `1.0f` | Slider 0.25–4×; also scales playback speed. |
 | `loop` | `false` | |
@@ -473,8 +473,11 @@ The **Edit** menu holds Undo/Redo (with the entry labels) and Clear History; the
 **Window** menu toggles each panel's visibility.
 
 **Open Scene…** and **Save Scene As…** edit a scratch buffer, not the save
-target. The target only moves when something succeeds — a load that completed,
-or the Save in Save As. Typing a path and pressing Cancel changes nothing.
+target while the popup is open, so typing a path and pressing Cancel changes
+nothing. For **Open Scene…**, the target only moves when the load succeeds; for
+**Save Scene As…**, pressing Save moves `currentScenePath_` to the typed path
+before writing (`Editor/src/EditorApplication.cpp`), so a failed write still
+retargets the open path (see [Editor](../wiki/Editor.md#limits-and-gotchas)).
 
 **New Scene** re-seeds a default Main Camera + Ground and clears the selection,
 undo history, Game-view director, in-flight model ops, and the physics, script

@@ -23,7 +23,7 @@ Words this project uses in a particular way.
 | **Slang** | The shader language used by the Vulkan path. |
 | **Staging** | Copying assets and DLLs next to the executables during a build. |
 | **Title** | A game built on the engine, under `Games/`. |
-| **vtable (script)** | The struct of C function pointers through which C# and WASM scripts call the engine. |
+| **vtable (script)** | The struct of C function pointers through which C# scripts call the engine. |
 
 ## Fighting game
 
