@@ -2,7 +2,7 @@
 
 Verified: 2026-12-21 @ 5a3a55d
 
-`CatSplat.SDK` is the assembly every C# script references. Script authors need only the first part of this page, in namespace `CatSplat.SDK`. The rest covers the bridge to the engine and the source generator, for people who maintain them. The guide is [CSharp-Scripting](CSharp-Scripting.md).
+`CatSplat.SDK` is the assembly every C# script references. It builds with `<GenerateDocumentationFile>true</GenerateDocumentationFile>`, emitting `CatSplat.SDK.xml` beside `CatSplat.SDK.dll` for full IDE hover and signature help. Script authors need only the first part of this page, in namespace `CatSplat.SDK`. The rest covers the bridge to the engine and the source generator, for people who maintain them. The guide is [CSharp-Scripting](CSharp-Scripting.md).
 
 Call the SDK only from script callbacks, on the engine's thread. Nothing in it is safe to use from another thread.
 
@@ -233,7 +233,7 @@ These are `[UnmanagedCallersOnly]`: C++ holds pointers to them and C# code canno
 
 ## Source generator
 
-A Roslyn incremental generator that runs during `dotnet build`. It writes one file, `CatSplatGeneratedRegistry.g.cs`.
+A Roslyn incremental generator that runs during `dotnet build` and inside Roslyn-based IDEs/LSPs. It writes `CatSplatGeneratedRegistry.g.cs` and reports diagnostics `CSE001`–`CSE006` for invalid `[SerializeField]` declarations, non-public behaviours, missing parameterless constructors, and duplicate short class names.
 
 **Header:** `Scripting/CatSplat.Generators/ScriptRegistryGenerator.cs`
 

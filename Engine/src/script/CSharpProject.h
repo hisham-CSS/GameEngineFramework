@@ -1,6 +1,7 @@
 #pragma once
 #include "../core/Core.h"
 
+#include <cstdint>
 #include <string>
 
 namespace MyCoreEngine {
@@ -19,17 +20,20 @@ namespace MyCoreEngine {
         bool isValid()        const { return hasBinaryRefs() || hasProjectRefs(); }
     };
 
-    // Resolved C# build layout for a project directory.
+    // Resolved C# build and IDE layout for a project directory.
     struct ENGINE_API CSharpProjectLayout {
         std::string projectRoot;
         std::string csprojPath;
+        std::string slnPath;
+        std::string sdkPropsPath;
         std::string scriptsDir;
         std::string assemblyPath;
         bool        isIsolatedProject = true;
     };
 
-    // Single source of truth for per-project C# .csproj generation, SDK
-    // discovery, and compiled assembly resolution across Editor, Player, and Hub.
+    // Single source of truth for per-project C# .csproj / .sln / CatSplat.SDK.props
+    // generation, SDK discovery, source change fingerprinting, and compiled
+    // assembly resolution across Editor, Player, and Hub.
     class ENGINE_API CSharpProject {
     public:
         // Locates CatSplat.SDK and CatSplat.Generators starting from the running
@@ -55,8 +59,26 @@ namespace MyCoreEngine {
                                              const CSharpSdkPaths& sdk,
                                              const std::string& targetFramework = "net10.0");
 
+        // Generates the XML contents for auto-refreshed CatSplat.SDK.props.
+        static std::string GenerateSdkPropsXml(const CSharpSdkPaths& sdk);
+
+        // Generates a Visual Studio / Rider / Roslyn LSP compatible .sln file.
+        static std::string GenerateSolutionText(const std::string& projectName,
+                                                const std::string& csprojRelPath = "GameScripts.csproj");
+
+        // Syncs all C# IDE/LSP workspace files for `projectRoot`:
+        // refreshes CatSplat.SDK.props and `<ProjectName>.sln`, creates
+        // GameScripts.csproj if absent (or when `forceRewriteCsproj` is true),
+        // and non-destructively seeds `.vscode/*` and `.editorconfig`.
+        static bool SyncIdeFiles(const std::string& projectRoot,
+                                 const std::string& engineBinDir,
+                                 const std::string& sourceRootHint,
+                                 CSharpProjectLayout& outLayout,
+                                 std::string& outError,
+                                 bool forceRewriteCsproj = false);
+
         // Ensures an isolated project has a valid `<projectRoot>/GameScripts.csproj`
-        // (creating it if missing, or keeping an existing user-edited file).
+        // and synced IDE workspace files (preserving an existing user-edited .csproj).
         static bool EnsureProjectFile(const std::string& projectRoot,
                                       const std::string& engineBinDir,
                                       const std::string& sourceRootHint,
@@ -72,6 +94,11 @@ namespace MyCoreEngine {
 
         // Returns true if `<projectRoot>/Exported/Scripts` contains any `.cs` files.
         static bool HasCSharpSourceFiles(const std::string& projectRoot);
+
+        // Computes a deterministic 64-bit fingerprint over sorted `.cs` relative
+        // paths, file sizes, and modification times under `scriptsDir` (skipping
+        // `bin/` and `obj/`). Returns 0 when no `.cs` files exist.
+        static uint64_t ComputeScriptsFingerprint(const std::string& scriptsDir);
 
         // Generates a clean starter C# EntityBehaviour class using valid CatSplat.SDK API.
         static std::string StarterBehaviourSource(const std::string& className,

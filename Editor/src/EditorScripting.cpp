@@ -1,4 +1,4 @@
-// Attaching scripts, and creating and building the C# project behind them.
+// Attaching scripts, C# IDE/LSP workspace synchronization, and building C# projects.
 #include "EditorApplication.h"
 
 #include "Engine.h"
@@ -10,17 +10,22 @@
 #include <string>
 #include <utility>
 
+namespace {
+    std::string editorSourceRootHint() {
+#ifdef CSE_BUILD_SOURCE_DIR
+        return CSE_BUILD_SOURCE_DIR;
+#else
+        return {};
+#endif
+    }
+} // namespace
+
 MyCoreEngine::ScriptSettings EditorApplication::makeEditorScriptSettings_() const
 {
     MyCoreEngine::ScriptSettings ss;
     ss.scriptDirectory = "Exported/Scripts";
-#ifdef CSE_BUILD_SOURCE_DIR
-    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
-#else
-    const std::string sourceHint;
-#endif
     ss.defaultAssemblyPath = MyCoreEngine::CSharpProject::ResolveDefaultAssemblyPath(
-        "", MyCoreEngine::Application::CurrentExecutableDirectory(), sourceHint);
+        "", MyCoreEngine::Application::CurrentExecutableDirectory(), editorSourceRootHint());
     return ss;
 }
 
@@ -73,25 +78,84 @@ void EditorApplication::attachScriptToEntity_(MyCoreEngine::Scene& scene,
     if (playing_) scripts_.Start(scene.registry);
 }
 
-void EditorApplication::startCSharpBuild_()
+void EditorApplication::syncCSharpIdeWorkspace_(bool forceRewriteCsproj, bool runRestore)
+{
+    const std::string sourceHint = editorSourceRootHint();
+    const std::string exeDir = MyCoreEngine::Application::CurrentExecutableDirectory();
+
+    MyCoreEngine::CSharpProjectLayout layout;
+    std::string projErr;
+    const bool ok = MyCoreEngine::CSharpProject::SyncIdeFiles(
+        "", exeDir, sourceHint, layout, projErr, forceRewriteCsproj);
+
+    const std::filesystem::path wsRoot = (!layout.isIsolatedProject && !sourceHint.empty())
+        ? std::filesystem::path(sourceHint)
+        : std::filesystem::path(layout.projectRoot);
+    editor::SetIdeWorkspaceContext(wsRoot, layout.slnPath);
+    lastCSharpFingerprint_ = MyCoreEngine::CSharpProject::ComputeScriptsFingerprint(layout.scriptsDir);
+
+    if (!ok) {
+        if (forceRewriteCsproj || runRestore) {
+            engineV2Status_ = "C# IDE file sync failed: " + projErr;
+            CSE_LOG_ERROR("Editor", engineV2Status_);
+        }
+        return;
+    }
+
+    if (forceRewriteCsproj) {
+        engineV2Status_ = "Regenerated C# IDE files (" +
+            std::filesystem::path(layout.slnPath).filename().string() +
+            ", CatSplat.SDK.props, .vscode/).";
+        CSE_LOG_INFO("Editor", engineV2Status_);
+    }
+
+    if (runRestore && !csBuildRunning_.load()) {
+        startCSharpBuild_(/*restoreOnly=*/true);
+    }
+}
+
+void EditorApplication::openCSharpProjectInIde_()
+{
+    const std::string sourceHint = editorSourceRootHint();
+    const std::string exeDir = MyCoreEngine::Application::CurrentExecutableDirectory();
+
+    MyCoreEngine::CSharpProjectLayout layout;
+    std::string projErr;
+    MyCoreEngine::CSharpProject::SyncIdeFiles("", exeDir, sourceHint, layout, projErr, false);
+
+    const std::filesystem::path wsRoot = (!layout.isIsolatedProject && !sourceHint.empty())
+        ? std::filesystem::path(sourceHint)
+        : std::filesystem::path(layout.projectRoot);
+    editor::SetIdeWorkspaceContext(wsRoot, layout.slnPath);
+
+    if (editor::OpenCSharpWorkspaceInExternalEditor(wsRoot, layout.slnPath)) {
+        engineV2Status_ = "Opened C# workspace in external IDE.";
+    } else {
+        engineV2Status_ = "Could not launch external IDE — check External Script Editor in Settings.";
+    }
+}
+
+void EditorApplication::startCSharpBuild_(bool restoreOnly)
 {
     if (csBuildRunning_.load()) return;
     if (csBuildThread_.joinable()) csBuildThread_.join();
 
-#ifdef CSE_BUILD_SOURCE_DIR
-    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
-#else
-    const std::string sourceHint;
-#endif
+    const std::string sourceHint = editorSourceRootHint();
+    const std::string exeDir = MyCoreEngine::Application::CurrentExecutableDirectory();
     MyCoreEngine::CSharpProjectLayout layout;
     std::string projErr;
     if (!MyCoreEngine::CSharpProject::EnsureProjectFile(
-            "", MyCoreEngine::Application::CurrentExecutableDirectory(),
-            sourceHint, layout, projErr)) {
+            "", exeDir, sourceHint, layout, projErr)) {
         engineV2Status_ = "C# project setup failed: " + projErr;
         CSE_LOG_ERROR("Editor", engineV2Status_);
         return;
     }
+
+    const std::filesystem::path wsRoot = (!layout.isIsolatedProject && !sourceHint.empty())
+        ? std::filesystem::path(sourceHint)
+        : std::filesystem::path(layout.projectRoot);
+    editor::SetIdeWorkspaceContext(wsRoot, layout.slnPath);
+    lastCSharpFingerprint_ = MyCoreEngine::CSharpProject::ComputeScriptsFingerprint(layout.scriptsDir);
 
     const std::filesystem::path csproj(layout.csprojPath);
     if (!std::filesystem::exists(csproj)) {
@@ -100,6 +164,7 @@ void EditorApplication::startCSharpBuild_()
         return;
     }
 
+    csBuildRestoreOnly_.store(restoreOnly);
     csBuildRunning_.store(true);
     csBuildDone_.store(false);
     csBuildExitCode_.store(0);
@@ -107,13 +172,15 @@ void EditorApplication::startCSharpBuild_()
         std::lock_guard<std::mutex> lk(csBuildMutex_);
         csBuildOutput_.clear();
     }
-    engineV2Status_ = "Building C# scripts...";
-    CSE_LOG_INFO("Editor", "Running dotnet build on " + csproj.string());
+    engineV2Status_ = restoreOnly ? "Restoring C# project packages..." : "Building C# scripts...";
+    CSE_LOG_INFO("Editor", (restoreOnly ? "Running dotnet restore on " : "Running dotnet build on ") + csproj.string());
 
     const std::string csprojStr = csproj.string();
-    csBuildThread_ = std::thread([this, csprojStr]() {
-        editor::Subprocess proc = editor::Subprocess::SpawnProgram(
-            { "dotnet", "build", csprojStr, "-c", "Release" });
+    csBuildThread_ = std::thread([this, csprojStr, restoreOnly]() {
+        const std::vector<std::string> args = restoreOnly
+            ? std::vector<std::string>{ "dotnet", "restore", csprojStr, "--nologo", "-v", "minimal" }
+            : std::vector<std::string>{ "dotnet", "build", csprojStr, "-c", "Release" };
+        editor::Subprocess proc = editor::Subprocess::SpawnProgram(args);
         std::string captured;
         int rc = -1;
         if (!proc.ok()) {
@@ -137,11 +204,23 @@ void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
     if (!csBuildDone_.exchange(false)) return;
     if (csBuildThread_.joinable()) csBuildThread_.join();
 
+    const bool restoreOnly = csBuildRestoreOnly_.load();
     const int rc = csBuildExitCode_.load();
     std::string out;
     {
         std::lock_guard<std::mutex> lk(csBuildMutex_);
         out = csBuildOutput_;
+    }
+
+    if (restoreOnly) {
+        if (rc == 0) {
+            engineV2Status_ = "C# project files synced and restored cleanly (ready for IDE/LSP).";
+            CSE_LOG_INFO("Editor", engineV2Status_);
+        } else {
+            engineV2Status_ = "C# restore failed (exit " + std::to_string(rc) + ") — see Console.";
+            CSE_LOG_ERROR("Editor", engineV2Status_ + "\n" + out);
+        }
+        return;
     }
 
     if (rc == 0) {
@@ -160,6 +239,30 @@ void EditorApplication::pollCSharpBuild_(MyCoreEngine::Scene& scene)
     }
 }
 
+void EditorApplication::pollCSharpFocusAutoRebuild_()
+{
+    GLFWwindow* win = GetNativeWindow();
+    if (!win) return;
+    const bool focused = (glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0);
+    const bool regainedFocus = (focused && !editorWindowFocusedLastFrame_);
+    editorWindowFocusedLastFrame_ = focused;
+
+    if (!regainedFocus) return;
+    if (!autoRebuildCSharpOnFocus_ || playing_ || csBuildRunning_.load()) return;
+    if (activeScriptBackend_ != "CSharp") return;
+
+    const MyCoreEngine::CSharpProjectLayout layout = MyCoreEngine::CSharpProject::ResolveLayout(
+        "", MyCoreEngine::Application::CurrentExecutableDirectory(), editorSourceRootHint());
+    const uint64_t fp = MyCoreEngine::CSharpProject::ComputeScriptsFingerprint(layout.scriptsDir);
+    if (fp != 0 && lastCSharpFingerprint_ != 0 && fp != lastCSharpFingerprint_) {
+        lastCSharpFingerprint_ = fp;
+        assetBrowser_.RefreshScriptTree();
+        assetIndex_.forceRescan();
+        CSE_LOG_INFO("Editor", "Detected C# script changes on focus return — rebuilding...");
+        startCSharpBuild_(false);
+    }
+}
+
 void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool openAfterCreate)
 {
     // Strict C# identifier validation (prevents invalid code & path traversal)
@@ -174,11 +277,7 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
         }
     }
 
-#ifdef CSE_BUILD_SOURCE_DIR
-    const std::string sourceHint = CSE_BUILD_SOURCE_DIR;
-#else
-    const std::string sourceHint;
-#endif
+    const std::string sourceHint = editorSourceRootHint();
     const MyCoreEngine::CSharpProjectLayout layout = MyCoreEngine::CSharpProject::ResolveLayout(
         "", MyCoreEngine::Application::CurrentExecutableDirectory(), sourceHint);
 
@@ -206,12 +305,13 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
         lastCreatedCSharpFile_ = std::filesystem::absolute(runCsFile, ec);
         assetBrowser_.RefreshScriptTree();
         assetIndex_.forceRescan();
+        syncCSharpIdeWorkspace_(false, false);
         if (openAfterCreate) {
             editor::OpenInExternalEditor(lastCreatedCSharpFile_);
         }
         engineV2Status_ = "Created Exported/Scripts/" + runCsFile.filename().string() + " — compiling C# scripts...";
         CSE_LOG_INFO("Editor", engineV2Status_);
-        startCSharpBuild_();
+        startCSharpBuild_(false);
         return;
     }
 
@@ -260,10 +360,11 @@ void EditorApplication::createCSharpBehaviour_(const std::string& rawName, bool 
     lastCreatedCSharpFile_ = srcCsFile;
     assetBrowser_.RefreshScriptTree();
     assetIndex_.forceRescan();
+    syncCSharpIdeWorkspace_(false, false);
     if (openAfterCreate) {
         editor::OpenInExternalEditor(srcCsFile);
     }
     engineV2Status_ = "Created Exported/Scripts/" + srcCsFile.filename().string() + " — compiling C# scripts...";
     CSE_LOG_INFO("Editor", engineV2Status_);
-    startCSharpBuild_();
+    startCSharpBuild_(false);
 }

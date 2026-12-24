@@ -113,7 +113,7 @@ flowchart TD
     D --> E["Write project.json"]
     E --> F["Write or copy scene.json"]
     F --> G{"scripts are CSharp?"}
-    G -->|"yes"| H["StarterBehaviour.cs<br/>and GameScripts.csproj"]
+    G -->|"yes"| H["StarterBehaviour.cs +<br/>C# IDE workspace files"]
     G -->|"no"| I["Register the project"]
     H --> I
     I --> J["Optionally open the editor"]
@@ -123,7 +123,11 @@ The result on disk:
 
 ```
 MyGame/
-  GameScripts.csproj        only for C#, and only if the SDK was found
+  MyGame.sln                only for C#, and only if the SDK was found
+  GameScripts.csproj        imports CatSplat.SDK.props; user packages survive re-sync
+  CatSplat.SDK.props        auto-refreshed SDK and Roslyn analyzer paths
+  .editorconfig             seeded when missing
+  .vscode/                  settings.json and extensions.json (seeded when missing)
   Exported/
     project.json
     scene.json
@@ -133,7 +137,7 @@ MyGame/
 Things to know:
 
 - **Shaders are copied, not shared.** A project keeps the shaders of the install it was created from. After you rebuild the engine with changed shaders, an old project still has the old ones.
-- `GameScripts.csproj` holds absolute paths to `CatSplat.SDK` and `CatSplat.Generators`. Moving the engine tree breaks the build of the scripts until the paths are fixed.
+- `CatSplat.SDK.props` holds the engine install's SDK and Roslyn generator paths (generated through `Engine/src/script/CSharpIdeTemplates.h`, shared with `CSharpProject`). Moving or upgrading the engine tree auto-heals the paths the next time you open the project in the Editor or press **Regenerate C# Project Files**, without overwriting `GameScripts.csproj`.
 - The fighting template is only a scene. It does not contain the deterministic fighter from `Games/UntitledFighter/`.
 
 ## Launching

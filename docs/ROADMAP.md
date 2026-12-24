@@ -1375,20 +1375,20 @@ The first step on any traced item is the failing test.
 
 **Open: scripting and IDE workflow**
 
-- `[ ]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration.** *(M)*
+- `[~]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration.** *(M)*
+  Antigravity, 2026-12-24.
   Generate and sync `<Project>.sln`, clean `GameScripts.csproj` + regenerated
   `CatSplat.SDK.props` (fixing the `BaseIntermediateOutputPath` MSBuild
-  design-time bug and stale absolute SDK paths, unified across Editor and Hub),
-  `.vscode/{settings,extensions}.json`, `.editorconfig`, and a repo-level
-  scripting solution under `Scripting/`; enable `<GenerateDocumentationFile>` +
-  complete `/// <summary>` XML docs across `CatSplat.SDK`; emit Roslyn
-  analyzer diagnostics (`CSE001`–`CSE006`) from `CatSplat.Generators`; add
-  workspace-aware External Script Editor launching (fixing the demo-workspace
-  staged-copy bug) and auto-rebuild on focus return. **Done when:**
-  a dedicated C# IDE/LSP test suite pins solution/props/VSCode generation,
-  stale-path refresh, Roslyn diagnostics, XML docs output, workspace command
-  building, demo source resolution, and `.cs` mtime change detection; all four
-  presets build; all gates green.
+  design-time bug and stale absolute SDK paths, unified across Editor and Hub
+  via `Engine/src/script/CSharpIdeTemplates.h`), `.vscode/{settings,extensions}.json`,
+  `.editorconfig`, and `Scripting/CatSplat.Scripting.sln`; enable
+  `<GenerateDocumentationFile>` + complete `/// <summary>` XML docs across
+  `CatSplat.SDK`; emit Roslyn analyzer diagnostics (`CSE001`–`CSE006`) from
+  `CatSplat.Generators`; add workspace-aware External Script Editor launching
+  (fixing the demo-workspace staged-copy bug) and auto-rebuild on focus return.
+  **Done when:** `tests/test_csharp_ide_lsp.cpp` (9 tests) and
+  `HubModelTest.CreateProjectGeneratesIdeWorkspaceAndEscapesXmlPaths` pass,
+  revert proofs fail, all four presets build, and all gates green.
 
 **Open: claims in ADR-024 that no code backs yet**
 

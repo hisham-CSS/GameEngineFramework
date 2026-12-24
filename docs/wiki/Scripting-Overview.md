@@ -277,6 +277,7 @@ flowchart LR
 | `tests/test_script_host_v2.cpp` | The C ABI table and the entity, property and animation calls |
 | `tests/test_csharp_coreclr.cpp` | The C# backend; skips when the backend or sample assembly is missing |
 | `tests/test_per_project_csharp.cpp` | Project generation, compiling, and live reload |
+| `tests/test_csharp_ide_lsp.cpp` | `.sln`, `CatSplat.SDK.props`, XML docs, `CSE001`–`CSE006` diagnostics, IDE launcher, demo path fix, script fingerprinting |
 | `tests/test_wasm_scripting.cpp` | The Wasm backend |
 
 Do not call scripts from the fighting game's simulation. The rule and its reasons are in [DETERMINISM](../DETERMINISM.md).

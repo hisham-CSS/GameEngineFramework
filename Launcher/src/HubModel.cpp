@@ -1,4 +1,5 @@
 #include "HubModel.h"
+#include "CSharpIdeTemplates.h"
 
 #include <nlohmann/json.hpp>
 
@@ -822,103 +823,31 @@ namespace hub {
             out << sceneJson.dump(2) << "\n";
         }
 
-        // Seed a valid starter C# script and GameScripts.csproj for C# projects
+        // Seed a valid starter C# script and synced IDE/LSP workspace files
+        // (.csproj, CatSplat.SDK.props, <ProjectName>.sln, .vscode/*, .editorconfig).
         if (chosenScripts == "CSharp") {
-            std::ofstream out(exportedDir / "Scripts" / "StarterBehaviour.cs");
-            if (out.is_open()) {
-                out << "using System.Numerics;\n"
-                    << "using CatSplat.SDK;\n\n"
-                    << "namespace GameScripts;\n\n"
-                    << "[ScriptComponent(DisplayName = \"StarterBehaviour\")]\n"
-                    << "public sealed class StarterBehaviour : EntityBehaviour\n"
-                    << "{\n"
-                    << "    [SerializeField(DisplayName = \"Rotate Speed\", Min = -180f, Max = 180f)]\n"
-                    << "    public float RotateSpeed = 35.0f;\n\n"
-                    << "    public override void OnStart()\n"
-                    << "    {\n"
-                    << "        Self.Log(\"StarterBehaviour initialized!\");\n"
-                    << "    }\n\n"
-                    << "    public override void OnUpdate(float dt)\n"
-                    << "    {\n"
-                    << "        var rot = Self.EulerDegrees;\n"
-                    << "        rot.Y += RotateSpeed * dt;\n"
-                    << "        Self.EulerDegrees = rot;\n"
-                    << "    }\n"
-                    << "}\n";
-            }
+            namespace cside = MyCoreEngine::detail::csharp_ide;
+            std::string starterErr;
+            cside::WriteFileText(
+                exportedDir / "Scripts" / "StarterBehaviour.cs",
+                cside::StarterBehaviourSource("StarterBehaviour", "GameScripts"),
+                starterErr);
 
-            // Locate CatSplat.SDK + CatSplat.Generators relative to the chosen install
-            fs::path sdkDll, genDll, sdkProj, genProj;
+            cside::SdkPaths sdk;
             if (inst && !inst->binDir.empty()) {
                 fs::path cur = fs::weakly_canonical(fs::path(inst->binDir), ec);
                 for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
-                    if (sdkDll.empty()) {
-                        for (const fs::path& c : {
-                                 cur / "Scripting" / "CatSplat.SDK.dll",
-                                 cur / "Scripting" / "CatSplat.SDK" / "bin" / "Release" / "net10.0" / "CatSplat.SDK.dll",
-                                 cur / "Scripting" / "CatSplat.SDK" / "bin" / "Debug" / "net10.0" / "CatSplat.SDK.dll" }) {
-                            if (fs::is_regular_file(c, ec)) { sdkDll = c; break; }
-                        }
-                    }
-                    if (genDll.empty()) {
-                        for (const fs::path& c : {
-                                 cur / "Scripting" / "CatSplat.Generators.dll",
-                                 cur / "Scripting" / "CatSplat.Generators" / "bin" / "Release" / "netstandard2.0" / "CatSplat.Generators.dll",
-                                 cur / "Scripting" / "CatSplat.Generators" / "bin" / "Debug" / "netstandard2.0" / "CatSplat.Generators.dll" }) {
-                            if (fs::is_regular_file(c, ec)) { genDll = c; break; }
-                        }
-                    }
-                    if (sdkProj.empty()) {
-                        const fs::path c = cur / "Scripting" / "CatSplat.SDK" / "CatSplat.SDK.csproj";
-                        if (fs::is_regular_file(c, ec)) sdkProj = c;
-                    }
-                    if (genProj.empty()) {
-                        const fs::path c = cur / "Scripting" / "CatSplat.Generators" / "CatSplat.Generators.csproj";
-                        if (fs::is_regular_file(c, ec)) genProj = c;
-                    }
+                    cside::ProbeSdkRoot(cur, sdk);
+                    if (sdk.hasBinaryRefs() && sdk.hasProjectRefs()) break;
                     const fs::path parent = cur.parent_path();
                     if (parent == cur) break;
                     cur = parent;
                 }
             }
-            if ((!sdkDll.empty() && !genDll.empty()) || (!sdkProj.empty() && !genProj.empty())) {
-                std::ofstream csproj(projDir / "GameScripts.csproj");
-                if (csproj.is_open()) {
-                    csproj << "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
-                           << "  <PropertyGroup>\n"
-                           << "    <TargetFramework>net10.0</TargetFramework>\n"
-                           << "    <AssemblyName>GameScripts</AssemblyName>\n"
-                           << "    <RootNamespace>GameScripts</RootNamespace>\n"
-                           << "    <ImplicitUsings>enable</ImplicitUsings>\n"
-                           << "    <Nullable>enable</Nullable>\n"
-                           << "    <IsAotCompatible>true</IsAotCompatible>\n"
-                           << "    <EnableDynamicLoading>true</EnableDynamicLoading>\n"
-                           << "    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>\n"
-                           << "    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>\n"
-                           << "    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n"
-                           << "    <OutputPath>Exported/Scripts/bin/</OutputPath>\n"
-                           << "    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>\n"
-                           << "    <BaseIntermediateOutputPath>obj/GameScripts/</BaseIntermediateOutputPath>\n"
-                           << "  </PropertyGroup>\n\n"
-                           << "  <ItemGroup>\n"
-                           << "    <Compile Include=\"Exported/Scripts/**/*.cs\" />\n"
-                           << "  </ItemGroup>\n\n"
-                           << "  <ItemGroup>\n";
-                    if (!sdkDll.empty() && !genDll.empty()) {
-                        csproj << "    <Reference Include=\"CatSplat.SDK\">\n"
-                               << "      <HintPath>" << sdkDll.string() << "</HintPath>\n"
-                               << "      <Private>true</Private>\n"
-                               << "    </Reference>\n"
-                               << "    <Analyzer Include=\"" << genDll.string() << "\" />\n";
-                    } else {
-                        csproj << "    <ProjectReference Include=\"" << sdkProj.string() << "\" />\n"
-                               << "    <ProjectReference Include=\"" << genProj.string() << "\"\n"
-                               << "                      OutputItemType=\"Analyzer\"\n"
-                               << "                      ReferenceOutputAssembly=\"false\" />\n";
-                    }
-                    csproj << "  </ItemGroup>\n"
-                           << "</Project>\n";
-                }
+            if (sdk.isValid()) {
+                std::string ideErr;
+                cside::WriteIdeWorkspaceFiles(
+                    projDir, projectName, sdk, /*forceRewriteCsproj=*/false, ideErr);
             }
         }
 

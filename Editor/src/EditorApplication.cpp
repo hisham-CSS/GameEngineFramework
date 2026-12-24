@@ -449,7 +449,7 @@ void EditorApplication::Run() {
                         }
                         ImGui::EndDisabled();
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                            ImGui::SetTooltip("Runs `dotnet build Scripting/CatSplat.SampleScripts -c Release` in the background and reloads scripts.");
+                            ImGui::SetTooltip("Runs `dotnet build` on the active C# project in the background and hot-reloads scripts.");
                         }
 
                         ImGui::Spacing();
@@ -460,7 +460,7 @@ void EditorApplication::Run() {
                             createCSharpBehaviour_(newCSharpNameBuf_, true);
                         }
                         if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Generates a [ScriptComponent] EntityBehaviour .cs file + .csscript descriptor and opens it in your code editor.");
+                            ImGui::SetTooltip("Generates a [ScriptComponent] EntityBehaviour .cs file, opens it in your external IDE, and starts a C# build.");
                         }
                         if (!lastCreatedCSharpFile_.empty()) {
                             if (ImGui::SmallButton("Open Last .cs")) {
@@ -470,6 +470,61 @@ void EditorApplication::Run() {
                             if (ImGui::SmallButton("Show in Explorer")) {
                                 editor::RevealInFileExplorer(lastCreatedCSharpFile_);
                             }
+                        }
+
+                        ImGui::Separator();
+                        ImGui::TextUnformatted("External Script Editor (Roslyn LSP / IntelliSense)");
+                        static constexpr editor::ExternalIdePreset kIdePresets[] = {
+                            editor::ExternalIdePreset::Auto,
+                            editor::ExternalIdePreset::VSCode,
+                            editor::ExternalIdePreset::Cursor,
+                            editor::ExternalIdePreset::VisualStudio,
+                            editor::ExternalIdePreset::Rider,
+                            editor::ExternalIdePreset::Neovim,
+                            editor::ExternalIdePreset::SystemDefault,
+                            editor::ExternalIdePreset::Custom,
+                        };
+                        const auto curPreset = static_cast<editor::ExternalIdePreset>(externalIdePresetIdx_);
+                        if (ImGui::BeginCombo("External IDE##cs_ide", editor::ExternalIdePresetName(curPreset))) {
+                            for (int i = 0; i < static_cast<int>(sizeof(kIdePresets) / sizeof(kIdePresets[0])); ++i) {
+                                const bool sel = (externalIdePresetIdx_ == i);
+                                if (ImGui::Selectable(editor::ExternalIdePresetName(kIdePresets[i]), sel)) {
+                                    externalIdePresetIdx_ = i;
+                                    editor::ExternalIdeConfig cfg;
+                                    cfg.preset = kIdePresets[i];
+                                    cfg.customCommand = customIdeCommandBuf_;
+                                    editor::SetExternalIdeConfig(cfg);
+                                }
+                                if (sel) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+                        if (curPreset == editor::ExternalIdePreset::Custom) {
+                            if (ImGui::InputText("Command##cs_custom_ide", customIdeCommandBuf_, sizeof(customIdeCommandBuf_))) {
+                                editor::ExternalIdeConfig cfg;
+                                cfg.preset = editor::ExternalIdePreset::Custom;
+                                cfg.customCommand = customIdeCommandBuf_;
+                                editor::SetExternalIdeConfig(cfg);
+                            }
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("Placeholders: {workspace}, {solution}, {file}, {line}");
+                            }
+                        }
+                        ImGui::Checkbox("Auto-Rebuild C# on Focus", &autoRebuildCSharpOnFocus_);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Automatically runs dotnet build and hot-reloads scripts when returning to the Editor after editing .cs files.");
+                        }
+                        if (ImGui::SmallButton("Open C# Project in IDE")) {
+                            openCSharpProjectInIde_();
+                        }
+                        ImGui::SameLine();
+                        ImGui::BeginDisabled(csBusy);
+                        if (ImGui::SmallButton("Regenerate C# Project Files")) {
+                            syncCSharpIdeWorkspace_(/*forceRewriteCsproj=*/true, /*runRestore=*/true);
+                        }
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                            ImGui::SetTooltip("Rewrites CatSplat.SDK.props, GameScripts.csproj, <Project>.sln, .vscode/*, and runs dotnet restore for Roslyn LSP IntelliSense.");
                         }
                     }
 
@@ -581,6 +636,7 @@ void EditorApplication::Run() {
             // AssetCooker collection above sits outside `if (panels_.assets)`.
             pollBuild_();
             pollCSharpBuild_(scene);
+            pollCSharpFocusAutoRebuild_();
 
             assetIndex_.tick(dt, &jobs()); // throttled; the walk runs on a worker
             // gated off during play: an edit-mode drop landing mid-play
@@ -1104,6 +1160,11 @@ void EditorApplication::Run() {
         }
         scripts_.SetScene(&scene, assets_.get());
         scripts_.Rebuild(scene.registry);
+
+        // Sync C# IDE/LSP workspace files (.sln, CatSplat.SDK.props, .vscode/*)
+        // and register the workspace context with OsShell so opening any script
+        // launches external IDEs with full Roslyn IntelliSense.
+        syncCSharpIdeWorkspace_(false, false);
 
         // If this project uses C# and already has .cs files but hasn't built its
         // GameScripts.dll yet (e.g. freshly created via Cat Splat Hub), kick off

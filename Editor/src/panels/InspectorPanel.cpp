@@ -663,31 +663,18 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 }
                 if (!sc->path.empty()) {
                     auto resolveScript = [&]() {
-                        std::error_code ec;
-                        const std::filesystem::path csFileName =
-                            (std::filesystem::path(sc->path).extension() == ".cs")
-                                ? std::filesystem::path(sc->path).filename()
-                                : std::filesystem::path(sc->path.substr(sc->path.find_last_of('.') + 1) + ".cs");
-                        const std::filesystem::path projectCs =
-                            std::filesystem::path("Exported/Scripts") / csFileName;
-                        if (std::filesystem::exists(projectCs, ec)) return projectCs;
 #ifdef CSE_BUILD_SOURCE_DIR
-                        const std::filesystem::path gameCs =
-                            std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Editor" / "src" / "Exported" / "Scripts" / csFileName;
-                        if (std::filesystem::exists(gameCs, ec)) return gameCs;
-                        const std::filesystem::path sampleCs =
-                            std::filesystem::path(CSE_BUILD_SOURCE_DIR) / "Scripting" / "CatSplat.SampleScripts" / csFileName;
-                        if (std::filesystem::exists(sampleCs, ec)) return sampleCs;
-#endif
-                        std::filesystem::path scriptFull = std::filesystem::path("Exported/Scripts") / sc->path;
-                        if (!std::filesystem::exists(scriptFull, ec)) {
-                            scriptFull = std::filesystem::path(sc->path);
-                        }
-#ifdef CSE_BUILD_SOURCE_DIR
-                        return editor::ResolveScriptSourcePath(scriptFull, CSE_BUILD_SOURCE_DIR);
+                        const std::filesystem::path resolved =
+                            editor::ResolveScriptSourcePath(sc->path, CSE_BUILD_SOURCE_DIR);
 #else
-                        return editor::ResolveScriptSourcePath(scriptFull);
+                        const std::filesystem::path resolved =
+                            editor::ResolveScriptSourcePath(sc->path);
 #endif
+                        std::error_code ec;
+                        if (std::filesystem::exists(resolved, ec)) return resolved;
+                        const std::filesystem::path fallback = std::filesystem::path("Exported/Scripts") / sc->path;
+                        if (std::filesystem::exists(fallback, ec)) return fallback;
+                        return resolved;
                     };
                     if (ImGui::SmallButton("Open in Code Editor")) {
                         editor::OpenInExternalEditor(resolveScript());

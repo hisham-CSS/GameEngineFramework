@@ -9,9 +9,11 @@ using System.Text;
 
 namespace CatSplat.SDK;
 
-// Native host bridge invoked by EngineScriptCoreClr (via HostFXR) or
-// NativeAOT-LLVM / NetWasm. Holds per-entity EntityBehaviour instances keyed
-// by integer ScriptId so zero managed references cross the native boundary.
+/// <summary>
+/// Native host bridge invoked by <c>EngineScriptCoreClr</c> (via HostFXR) and by
+/// source-generated <c>CatSplat.Generated.ScriptRegistry</c> module initializers.
+/// Holds per-entity <see cref="EntityBehaviour"/> instances keyed by integer <c>ScriptId</c>.
+/// </summary>
 public static unsafe class RuntimeBridge
 {
     private sealed class FieldAccessor
@@ -90,11 +92,13 @@ public static unsafe class RuntimeBridge
     private static readonly ConcurrentDictionary<ulong, InstanceRecord> _instances = new();
     private static ulong _nextId = 1;
 
+    /// <summary>Registers a parameterless factory for a script behaviour name.</summary>
     public static void RegisterFactory(string name, Func<EntityBehaviour> factory)
     {
         _factories[name] = factory;
     }
 
+    /// <summary>Registers Inspector display metadata for a script behaviour class.</summary>
     public static void RegisterBehaviourInfo(string fullName, string shortName, string displayName)
     {
         _behaviourMeta[fullName] = new BehaviourMeta
@@ -105,6 +109,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="float"/> field.</summary>
     public static void RegisterFloatField(string typeName, string fieldName, string displayName,
                                           float min, float max,
                                           Func<EntityBehaviour, float> getter,
@@ -123,6 +128,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="bool"/> field.</summary>
     public static void RegisterBoolField(string typeName, string fieldName, string displayName,
                                          Func<EntityBehaviour, bool> getter,
                                          Action<EntityBehaviour, bool> setter)
@@ -138,6 +144,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="int"/> field.</summary>
     public static void RegisterIntField(string typeName, string fieldName, string displayName,
                                         float min, float max,
                                         Func<EntityBehaviour, int> getter,
@@ -156,6 +163,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="Vector3"/> field.</summary>
     public static void RegisterVec3Field(string typeName, string fieldName, string displayName,
                                          Func<EntityBehaviour, Vector3> getter,
                                          Action<EntityBehaviour, Vector3> setter)
@@ -171,6 +179,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="Color"/> field.</summary>
     public static void RegisterColorField(string typeName, string fieldName, string displayName,
                                           Func<EntityBehaviour, Color> getter,
                                           Action<EntityBehaviour, Color> setter)
@@ -186,6 +195,7 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Registers compiled getter/setter delegates for a serialized <see cref="string"/> field.</summary>
     public static void RegisterStringField(string typeName, string fieldName, string displayName,
                                            Func<EntityBehaviour, string> getter,
                                            Action<EntityBehaviour, string> setter)
@@ -201,8 +211,10 @@ public static unsafe class RuntimeBridge
         };
     }
 
+    /// <summary>Total number of registered behaviour factory keys (each class registers both short and full names).</summary>
     public static int RegisteredFactoryCount => _factories.Count;
 
+    /// <summary>Binds the native host vtable after validating <see cref="CseScriptHostVTable.ExpectedAbiVersion"/>.</summary>
     public static int Initialize(CseScriptHostVTable* vtable)
     {
         if (vtable == null || vtable->AbiVersion != CseScriptHostVTable.ExpectedAbiVersion)
@@ -216,12 +228,14 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point invoked by C++ to bind the host vtable.</summary>
     [UnmanagedCallersOnly]
     public static int NativeInitialize(nint vtablePtr)
     {
         return Initialize((CseScriptHostVTable*)vtablePtr);
     }
 
+    /// <summary>Unmanaged entry point that loads a compiled script assembly into a collectible load context.</summary>
     [UnmanagedCallersOnly]
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
         "Trimming",
@@ -274,9 +288,11 @@ public static unsafe class RuntimeBridge
         }
     }
 
+    /// <summary>Unmanaged entry point returning <see cref="RegisteredFactoryCount"/>.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetFactoryCount() => _factories.Count;
 
+    /// <summary>Unmanaged entry point serializing registered behaviour metadata to UTF-8 JSON.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetRegisteredTypesJson(byte* outUtf8, int capacity)
     {
@@ -302,6 +318,7 @@ public static unsafe class RuntimeBridge
         return n;
     }
 
+    /// <summary>Unmanaged entry point that constructs a script instance for an entity.</summary>
     [UnmanagedCallersOnly]
     public static ulong NativeCreateInstance(byte* typeNameUtf8, ulong entityId)
     {
@@ -318,6 +335,7 @@ public static unsafe class RuntimeBridge
         return id;
     }
 
+    /// <summary>Unmanaged entry point dispatching <see cref="EntityBehaviour.OnStart"/>.</summary>
     [UnmanagedCallersOnly]
     public static int NativeCallStart(ulong scriptId, ulong entityId)
     {
@@ -335,6 +353,7 @@ public static unsafe class RuntimeBridge
         }
     }
 
+    /// <summary>Unmanaged entry point dispatching <see cref="EntityBehaviour.OnUpdate"/>.</summary>
     [UnmanagedCallersOnly]
     public static int NativeCallUpdate(ulong scriptId, ulong entityId, float dt)
     {
@@ -352,6 +371,7 @@ public static unsafe class RuntimeBridge
         }
     }
 
+    /// <summary>Unmanaged entry point dispatching <see cref="EntityBehaviour.OnFixedUpdate"/>.</summary>
     [UnmanagedCallersOnly]
     public static int NativeCallFixedUpdate(ulong scriptId, ulong entityId, float fixedDt)
     {
@@ -369,6 +389,7 @@ public static unsafe class RuntimeBridge
         }
     }
 
+    /// <summary>Unmanaged entry point dispatching <see cref="EntityBehaviour.OnCollision"/>.</summary>
     [UnmanagedCallersOnly]
     public static int NativeCallCollision(ulong scriptId, ulong selfId, ulong otherId,
                                           byte isBegin, byte isTrigger,
@@ -397,6 +418,7 @@ public static unsafe class RuntimeBridge
         }
     }
 
+    /// <summary>Unmanaged entry point serializing an instance's <c>[SerializeField]</c> descriptors to UTF-8 JSON.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetInstanceFieldsJson(ulong scriptId, byte* outUtf8, int capacity)
     {
@@ -433,6 +455,7 @@ public static unsafe class RuntimeBridge
         return n;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="float"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetFloatField(ulong scriptId, byte* fieldNameUtf8, float* outVal)
     {
@@ -448,6 +471,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="float"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetFloatField(ulong scriptId, byte* fieldNameUtf8, float val)
     {
@@ -463,6 +487,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="bool"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetBoolField(ulong scriptId, byte* fieldNameUtf8, byte* outVal)
     {
@@ -478,6 +503,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="bool"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetBoolField(ulong scriptId, byte* fieldNameUtf8, byte val)
     {
@@ -493,6 +519,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="int"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetIntField(ulong scriptId, byte* fieldNameUtf8, int* outVal)
     {
@@ -508,6 +535,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="int"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetIntField(ulong scriptId, byte* fieldNameUtf8, int val)
     {
@@ -523,6 +551,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="Vector3"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetVec3Field(ulong scriptId, byte* fieldNameUtf8, float* outX, float* outY, float* outZ)
     {
@@ -539,6 +568,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="Vector3"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetVec3Field(ulong scriptId, byte* fieldNameUtf8, float x, float y, float z)
     {
@@ -554,6 +584,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="Color"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetColorField(ulong scriptId, byte* fieldNameUtf8, float* outR, float* outG, float* outB, float* outA)
     {
@@ -570,6 +601,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="Color"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetColorField(ulong scriptId, byte* fieldNameUtf8, float r, float g, float b, float a)
     {
@@ -585,6 +617,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point reading a serialized <see cref="string"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeGetStringField(ulong scriptId, byte* fieldNameUtf8, byte* outUtf8, int capacity)
     {
@@ -604,6 +637,7 @@ public static unsafe class RuntimeBridge
         return n;
     }
 
+    /// <summary>Unmanaged entry point writing a serialized <see cref="string"/> field.</summary>
     [UnmanagedCallersOnly]
     public static int NativeSetStringField(ulong scriptId, byte* fieldNameUtf8, byte* valUtf8)
     {
@@ -620,6 +654,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point dispatching <see cref="EntityBehaviour.OnDestroy"/> and releasing one instance.</summary>
     [UnmanagedCallersOnly]
     public static int NativeDestroyInstance(ulong scriptId)
     {
@@ -628,6 +663,7 @@ public static unsafe class RuntimeBridge
         return 1;
     }
 
+    /// <summary>Unmanaged entry point destroying and releasing all live instances.</summary>
     [UnmanagedCallersOnly]
     public static void NativeDestroyAll()
     {

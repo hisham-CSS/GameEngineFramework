@@ -151,8 +151,11 @@ private:
     MyCoreEngine::ScriptSettings makeEditorScriptSettings_() const;
     bool ensureScriptBackendForPath_(MyCoreEngine::Scene& scene, const std::string& scriptPath);
     void attachScriptToEntity_(MyCoreEngine::Scene& scene, entt::entity target, const std::string& scriptPath);
-    void startCSharpBuild_();
+    void syncCSharpIdeWorkspace_(bool forceRewriteCsproj, bool runRestore);
+    void startCSharpBuild_(bool restoreOnly = false);
     void pollCSharpBuild_(MyCoreEngine::Scene& scene);
+    void pollCSharpFocusAutoRebuild_();
+    void openCSharpProjectInIde_();
     void createCSharpBehaviour_(const std::string& className, bool openAfterCreate = true);
     // Shadow rebuilds must hit BOTH renderers — the Game view keeps its own
     // CSM state and would otherwise hold stale baked shadows.
@@ -586,10 +589,11 @@ private:
     bool        enableRayTracing_ = true;
     std::string engineV2Status_;
 
-    // Background `dotnet build` runner for C# game scripts (Settings -> Engine v2)
+    // Background `dotnet build` / `dotnet restore` runner for C# game scripts (Settings -> Engine v2)
     std::thread       csBuildThread_;
     std::atomic<bool> csBuildRunning_{ false };
     std::atomic<bool> csBuildDone_{ false };
+    std::atomic<bool> csBuildRestoreOnly_{ false };
     std::atomic<int>  csBuildExitCode_{ 0 };
     std::mutex        csBuildMutex_;
     std::string       csBuildOutput_;
@@ -597,4 +601,11 @@ private:
     std::filesystem::path lastCreatedCSharpFile_;
     entt::entity      lastSyncedScriptEntity_ = entt::null;
     std::string       lastSyncedScriptPath_;
+
+    // External IDE / Roslyn LSP workflow (EV2.17)
+    int               externalIdePresetIdx_ = 0; // maps to editor::ExternalIdePreset
+    char              customIdeCommandBuf_[256] = "";
+    bool              autoRebuildCSharpOnFocus_ = true;
+    bool              editorWindowFocusedLastFrame_ = true;
+    uint64_t          lastCSharpFingerprint_ = 0;
 };

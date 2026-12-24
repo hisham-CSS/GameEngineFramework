@@ -12,6 +12,7 @@ add_library(LauncherModel STATIC
     src/HubModel.cpp
 )
 target_include_directories(LauncherModel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(LauncherModel PRIVATE "${CMAKE_SOURCE_DIR}/Engine/src/script")
 target_link_libraries(LauncherModel PUBLIC nlohmann_json::nlohmann_json)
 
 add_executable(Launcher
