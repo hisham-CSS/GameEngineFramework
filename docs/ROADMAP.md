@@ -1320,6 +1320,7 @@ The first step on any traced item is the failing test.
 - `[x]` **Animation state machine, blend trees, glTF PBR** — 1334523, 12e231e
 - `[x]` **The platformer demo and the fighting game authoring suite** — 1ba7dcd, 5a3a55d
 - `[x]` **EV2.16 C# is the lone authored scripting language; Lua is removed** — 968cdf2 ([ADR-026](adr/ADR-026-csharp-lone-scripting-language.md))
+- `[x]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration** — b7462a3
 
 **Open: what stops a build from working**
 
@@ -1372,23 +1373,6 @@ The first step on any traced item is the failing test.
 - `[ ]` **EV2.15 A Studio save survives a reload and a build.** *(M)* The loader prefers
   `engine.quantized_sources`, which a save does not update, and the save goes to
   the staged copy, which the next staging can overwrite.
-
-**Open: scripting and IDE workflow**
-
-- `[~]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration.** *(M)*
-  Antigravity, 2026-12-24.
-  Generate and sync `<Project>.sln`, clean `GameScripts.csproj` + regenerated
-  `CatSplat.SDK.props` (fixing the `BaseIntermediateOutputPath` MSBuild
-  design-time bug and stale absolute SDK paths, unified across Editor and Hub
-  via `Engine/src/script/CSharpIdeTemplates.h`), `.vscode/{settings,extensions}.json`,
-  `.editorconfig`, and `Scripting/CatSplat.Scripting.sln`; enable
-  `<GenerateDocumentationFile>` + complete `/// <summary>` XML docs across
-  `CatSplat.SDK`; emit Roslyn analyzer diagnostics (`CSE001`–`CSE006`) from
-  `CatSplat.Generators`; add workspace-aware External Script Editor launching
-  (fixing the demo-workspace staged-copy bug) and auto-rebuild on focus return.
-  **Done when:** `tests/test_csharp_ide_lsp.cpp` (9 tests) and
-  `HubModelTest.CreateProjectGeneratesIdeWorkspaceAndEscapesXmlPaths` pass,
-  revert proofs fail, all four presets build, and all gates green.
 
 **Open: claims in ADR-024 that no code backs yet**
 
