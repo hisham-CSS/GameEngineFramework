@@ -42,7 +42,7 @@ worse, because the run really is reproducible and only the sentence shown to a
 human is not.
 
 Everything else — `Engine/`, `Editor/`, `Player/`, the modes, the renderer — is
-presentation, and its only determinism obligation is §7.
+presentation, and its only determinism obligation is §5.
 
 ## 2. The rules
 
@@ -117,10 +117,10 @@ presentation, and its only determinism obligation is §7.
 | B2 | The gate proves the **absence** of those flags, not the presence of `/fp:precise`. MSVC defaults to precise and emits no flag, so there is nothing to assert positively | — | stated by the gate's own output, so a green result is not read as more than it is |
 | B3 | No instruction-set flag that enables FMA contraction (`/arch:`, `-march=`, `-mavx`) | CI | prefix-matched in `FORBIDDEN`. None of them *says* reassociate; each says "you may use FMA", which is the same rounding change `-ffp-contract=fast` buys. `GLM_FORCE_*` is still review-only: GLM is unreachable from the simulation (K2) |
 | B4 | No LTO / IPO on simulation targets — it can legally reassociate across translation units | review | none is configured anywhere in the tree |
-| B5 | The simulation links nothing, so there is no such thing as a simulation-wide compile-option target | configure | K2. ARCHITECTURE §4.7 asked for a `cse_fp_strict` INTERFACE target linked by simulation targets; that target does not exist and **cannot**, because linking it would trip the kernel's own guard. The link guard is the stronger rule and it is the one that shipped |
+| B5 | The simulation links nothing, so there is no such thing as a simulation-wide compile-option target | configure | K2. The original architecture plan (`docs/archive/ARCHITECTURE-2026-08-12.md` §4.7; see [ARCHITECTURE.md](ARCHITECTURE.md) D3) asked for a `cse_fp_strict` INTERFACE target linked by simulation targets; that target does not exist and **cannot**, because linking it would trip the kernel's own guard. The link guard is the stronger rule and it is the one that shipped |
 | B6 | Physics never runs on worker threads | review | `PhysicsSettings::workerThreads` defaults to `0` (`Engine/src/physics/PhysicsTypes.h`) and both backends honour it; nothing asserts it at startup. Physics is presentation-only ([ADR-002](adr/ADR-002-open-decisions.md) CHOICE D) so this cannot desync a match — it can desync a *replay's cosmetics* |
 | B7 | Cross-toolchain agreement is checked, not assumed | test | `CrossPlatformDeterminism.TheScriptedMatchHashesToTheRecordedValue` — a golden hash recorded under MSVC and re-checked by gcc 13 on the Linux CI leg. A hash checked by one compiler proves only that the compiler agrees with itself |
-| B8 | Jolt's version id is not trusted to describe Jolt's arithmetic | — | ARCHITECTURE §4.7 asked for `JPH_VERSION_ID` to be `static_assert`ed and logged; it is neither. Read at Jolt 5.1.0, the id encodes `JPH_DOUBLE_PRECISION`, `JPH_CROSS_PLATFORM_DETERMINISTIC` and nine other build switches — but **not** the instruction set (`JPH_USE_AVX2` and friends) and not the compiler's FP model, so it can confirm the switch and never the arithmetic. B5 is why that is survivable: physics cannot reach a tick |
+| B8 | Jolt's version id is not trusted to describe Jolt's arithmetic | — | The original architecture plan (`docs/archive/ARCHITECTURE-2026-08-12.md` §4.7; see [ARCHITECTURE.md](ARCHITECTURE.md) D3) asked for `JPH_VERSION_ID` to be `static_assert`ed and logged; it is neither. Read at Jolt 5.1.0, the id encodes `JPH_DOUBLE_PRECISION`, `JPH_CROSS_PLATFORM_DETERMINISTIC` and nine other build switches — but **not** the instruction set (`JPH_USE_AVX2` and friends) and not the compiler's FP model, so it can confirm the switch and never the arithmetic. B5 is why that is survivable: physics cannot reach a tick |
 
 ### Authored data (A)
 
@@ -130,7 +130,7 @@ presentation, and its only determinism obligation is §7.
 | A2 | An unknown key in a character file is a load error, not a default | test | the load assertions A01–A22 in `Games/UntitledFighter/Data/src/CharacterData.cpp`; `tests/test_character_data.cpp` |
 | A3 | A schema field is **appended**, never inserted or reordered | review | [ADR-006](adr/ADR-006-stance-and-guard.md)'s wire rule; the golden hash (B7) catches the consequence, not the cause |
 | A4 | The handshake hashes the **loaded POD arrays**, never the source text — canonicalising text is where float-repr and key-order bugs live | test | `HashMatchData` (`Games/UntitledFighter/Game/include/cse/game/Replay.h`) is what `cse::net::HandshakeOffer` carries; `Handshake.HashesTheLoadedPodArraysNotTheText` re-spells the shipped file and gets the same hash, adds one frame and does not |
-| A5 | A content mismatch is a lobby error naming the reason, never a gameplay bug | test | `Handshake::Compare` names the first disagreeing field with both values before any session exists: `Handshake.AContentMismatchIsALobbyErrorNamingTheHash`, `.TheFirstDisagreementIsTheReason`; `test_online_two_peers` sees it over UDP |
+| A5 | A content mismatch is a lobby error naming the reason, never a gameplay bug | test | `Handshake::Compare` names the first disagreeing field with both values before any session exists: `Handshake.AContentMismatchIsALobbyErrorNamingTheHash`, `.TheFirstDisagreementIsTheReason`, and by both peers even when one missed every earlier offer: `.ARefusalAnswersAPeerThatMissedEveryOffer`; `test_online_two_peers` sees it over UDP |
 
 ## 3. Review-only rules that could be mechanical
 
@@ -163,7 +163,6 @@ and because the first three were found by grep rather than by a test.
   through an `unordered_map` with a strict-`>` tie-break, which makes its contact
   events STL-dependent — quietly undermining the conformance suite it exists to
   serve.
-- `Engine/src/ui/UIWorld.cpp` — I3's open site.
 - `IScriptHost::timeSeconds()` and `wasActionPressed()` are meaningless under
   re-simulation. Neither may become reachable from the simulation; today that is
   structural, because `CseKernel` links nothing.

@@ -43,3 +43,7 @@ Builds/
 # .NET C# SDK / scripting build outputs
 Scripting/**/bin/
 Scripting/**/obj/
+
+# Dear ImGui per-user window layout scratch file (written at cwd when running Editor)
+imgui.ini
+

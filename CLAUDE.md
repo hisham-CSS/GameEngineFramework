@@ -84,7 +84,7 @@ written into ROADMAP, not folded in.
 - Put `float`, `<cmath>`, `<random>`, `<chrono>`, a wall clock, an
   `unordered_*` iteration, an allocation or an `entt::entity` in the simulation
   (`Games/UntitledFighter/Kernel/`, `Games/UntitledFighter/Game/`).
-- Make `Engine/`, `Editor/`, `Player/` or `Cooker/` depend on a title. A title
+- Make `Engine/`, `Editor/`, `Player/`, `Launcher/` or `Cooker/` depend on a title. A title
   depends on the engine; never the reverse.
 - Change `GameState` outside a planned expansion — it is a wire contract with a
   cross-toolchain golden hash; batch changes, re-golden once, review once.
@@ -97,8 +97,9 @@ written into ROADMAP, not folded in.
   `docs/ROADMAP.md`. Restate a rule instead of linking `docs/DETERMINISM.md`.
 - Commit an asset whose licence is not written down beside it.
 - Publish a claim (README, website, paper text) that outruns a test in CI.
-- Add a renderer feature that the showcase does not need (skinning is the one
-  admitted).
+- Put renderer work ahead of the fighter showcase without an ADR — [ADR-024](docs/adr/ADR-024-engine-v2-architecture.md)
+  admitted the Vulkan ray tracing renderer for the framework, while the fighter showcase
+  itself needed skinning and nothing else.
 - Hard-code a mechanic, speed, window or reaction as a kernel constant that a
   character file cannot set. Every mechanic is a per-move or per-character
   field, off by default, with ADR-011's five parts (schema field appended ·

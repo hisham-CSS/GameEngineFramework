@@ -286,10 +286,6 @@ What prefabs do not do:
 - **`PrefabInstance` is registered on the first `PrefabSystem` call.** Call `PrefabSystem::RegisterPrefabComponent()` at startup if your scenes contain instances. Otherwise loading a scene drops the link.
 - Removing a component from a nested instance is not recorded as an override.
 
-## EventBus
-
-`EventBus` is a typed publish and subscribe singleton for window resize, mouse move, scroll and key events. Nothing in the engine, the editor or the player publishes to it or listens to it. Only its test does. Use `InputMap` for input and `SceneLoader` observers for scene changes.
-
 ## Limits and gotchas
 
 - A load clears the registry, so every entity handle you kept is invalid.

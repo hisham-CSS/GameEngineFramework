@@ -189,7 +189,7 @@ flowchart TD
     C -->|yes| N["Nothing is drawn"]
 ```
 
-The code is in `Player/src/PlayerMain.cpp` (the `nativeVulkanMode_` branch) and `DrawGameViewport` in `Editor/src/EditorApplication.cpp`. The ray tracer does support orthographic cameras, which the [Fighter Studio](Fighter-Studio.md) preview and the Scene view can use.
+The code is in `Player/src/PlayerMain.cpp` (the `nativeVulkanMode_` branch) and `DrawGameViewport` in `Editor/src/EditorGameView.cpp`. The ray tracer does support orthographic cameras, which the [Fighter Studio](Fighter-Studio.md) preview and the Scene view can use.
 
 ## Limits and gotchas
 

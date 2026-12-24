@@ -40,7 +40,8 @@ It is a compute renderer. There is no rasterised G-buffer and no ray tracing pip
 | `Editor/src/Exported/Shaders/rt_scene_v2.slang` | Rays, shading, fog |
 | `Editor/src/Exported/Shaders/rt_temporal_denoise.slang` | Denoising, bloom, tonemap, image effects |
 | `Engine/src/rhi/nvrhi/NvrhiVulkanBackend.cpp` | Device, memory, acceleration structures, swapchain |
-| `Editor/src/EditorApplication.cpp` | Viewports, OpenGL interop, options popup |
+| `Editor/src/EditorVulkanViewport.cpp` | Device choice, viewport rendering, OpenGL interop, device loss |
+| `Editor/src/EditorApplication.cpp` | The Scene view and its options popup |
 | `Player/src/PlayerMain.cpp` | Native Vulkan player loop |
 
 ## Requirements

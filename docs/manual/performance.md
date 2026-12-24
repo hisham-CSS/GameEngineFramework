@@ -18,7 +18,7 @@ measure as no-ops here, and knowing that saves you days.
 ## Measuring in the editor: the Rendering Stats panel
 
 Open the **Information** window and expand the **Rendering Stats** header
-(`EditorApplication::DrawInformationPanel`, `Editor/src/EditorApplication.cpp`).
+(`EditorApplication::DrawInformationPanel`, `Editor/src/EditorSettingsPanels.cpp`).
 
 Every counter comes from `Scene::GetRenderStats()`, which returns the
 `RenderStats` struct declared in `Engine/src/core/Scene.h`:

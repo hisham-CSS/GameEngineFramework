@@ -67,7 +67,9 @@ public:
 
     // Send my offer if still due, read what arrived (offers compared, the rest
     // queued for the session), report. Call once per frame until Agreed or
-    // Refused, then keep calling it beside the session for the grace period.
+    // Refused; if Agreed, keep calling it beside the session for the grace
+    // period. A refusal needs no more calls: it has already sent my offer once
+    // more, so a peer that missed the earlier ones can name the reason too.
     const HandshakeResult& Pump();
     const HandshakeResult& Result() const { return result_; }
 
@@ -90,6 +92,7 @@ public:
 
 private:
     void poll_();
+    void sendOffer_();
 
     ITransport&                 transport_;
     std::string                 peer_;

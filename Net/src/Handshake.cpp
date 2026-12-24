@@ -101,7 +101,13 @@ void Handshake::poll_() {
     for (TransportPacket& p : transport_.Receive()) {
         HandshakeOffer theirs{};
         if (p.from == peer_ && Decode(p.bytes.data(), static_cast<std::uint32_t>(p.bytes.size()), &theirs)) {
-            if (result_.state == HandshakeState::Waiting) result_ = Compare(mine_, theirs);
+            if (result_.state == HandshakeState::Waiting) {
+                result_ = Compare(mine_, theirs);
+                // Answer a refusal once, now. Every offer sent so far may have
+                // gone out before the peer was listening, and a refused caller
+                // stops pumping; but the peer has just sent, so it listens now.
+                if (result_.state == HandshakeState::Refused) sendOffer_();
+            }
             continue;   // an offer is ours to consume, first or the peer's grace resends alike
         }
         pending_.push_back(std::move(p));   // the session's, or a stranger's the session will drop
@@ -109,16 +115,21 @@ void Handshake::poll_() {
     }
 }
 
+void Handshake::sendOffer_() {
+    std::uint8_t wire[kWireBytes];
+    Encode(mine_, wire);
+    transport_.Send(peer_, wire, kWireBytes);
+    ++sent_;
+}
+
 const HandshakeResult& Handshake::Pump() {
-    // Send while waiting, and for the grace period after agreement; a refusal
-    // sends nothing more -- the peer reaches the same verdict from our offer.
+    // Send while waiting, and for the grace period after agreement. A refusal
+    // is answered once in poll_ and then sends nothing more: the peer reaches
+    // the same verdict from our offer.
     const bool due = result_.state == HandshakeState::Waiting ||
                      (result_.state == HandshakeState::Agreed && graceResends_ > 0);
     if (due) {
-        std::uint8_t wire[kWireBytes];
-        Encode(mine_, wire);
-        transport_.Send(peer_, wire, kWireBytes);
-        ++sent_;
+        sendOffer_();
         if (result_.state == HandshakeState::Agreed) --graceResends_;
     }
     poll_();

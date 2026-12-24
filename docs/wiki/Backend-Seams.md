@@ -37,13 +37,13 @@ There are four parts:
 Two of those defaults need care:
 
 - `DefaultRHIBackendName()` returns `WebGPU` when Vulkan is not compiled in, because it checks that name before `OpenGL` and `WebGPU` is always registered. The hosts choose their renderer from flags and settings instead. See [RHI and render graph](RHI-and-RenderGraph.md).
-- The default script backend is Lua, but a scene can mix languages. See [Scripting overview](Scripting-Overview.md).
+- The default script backend is Lua, and a scene cannot mix languages: `ScriptWorld` runs one active backend at a time. See [Scripting overview](Scripting-Overview.md).
 
 ## Why each SDK gets its own static library
 
 An imported CMake target passes its compile definitions to everything that links it. Jolt exports `_HAS_EXCEPTIONS=0`. When Jolt was linked straight into `Engine`, the whole engine was compiled without exception support and every `try` in it stopped working.
 
-So `cse_add_isolated_backend` in `Engine/CMakeLists.txt` builds each backend as its own `STATIC` library:
+So each optional SDK is built as its own `STATIC` library — Jolt, PhysX and Lua through `cse_add_isolated_backend` in `Engine/CMakeLists.txt`, and NVRHI, Slang, CoreCLR and Wasmtime through matching `STATIC` targets:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%

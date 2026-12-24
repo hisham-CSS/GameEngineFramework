@@ -211,19 +211,19 @@ both are inside `#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS`. So on Linux
 `C:`. Both are correctly *contained*, and both resolve harmlessly under the
 project root.
 
-The code is right on both platforms. The **tests** are not: they assert
-`EXPECT_FALSE` on Windows-shaped strings that a POSIX `std::filesystem` is
-correct to accept. They pass today only because the Linux CI job compiles and
-never runs `ctest`. Before that job is promoted to run tests, guard or
-platform-split these sites:
+The code is right on both platforms, and those Windows-shaped assertions are
+guarded behind `#ifdef _WIN32` (since `367ba5d`) so the Linux CI job builds and
+runs `ctest` cleanly:
 
-- `tests/test_scene_serializer.cpp` — three groups: `:1069-1074`, `:947-951`, `:990-996`
-- `tests/test_ui_markup.cpp:240-244`
-- `tests/test_ibl.cpp:166-170` (also needs a GL context, so `-L gl` gates it too)
+- `tests/test_scene_serializer.cpp`
+- `tests/test_ui_markup.cpp`
+- `tests/test_ibl.cpp` (also needs a GL context, so `-L gl` gates it too)
 
 Do not "fix" this by making `PathIsContained` reject backslashes on Linux. A
 backslash is a legal character in a POSIX filename, and refusing it would reject
-files a user can legitimately create.
+files a user can legitimately create. When adding new path-containment tests,
+keep Windows-only syntax inside `#ifdef _WIN32` and test POSIX `/` and `..`
+unconditionally.
 
 ### The staged asset trap
 
@@ -300,7 +300,7 @@ was inert for as long as they did.
 ### State that outlives a scene swap
 
 A swap replaces the registry, so anything holding handles or a last-rendered
-value has to be reset in `Application::Run`'s `swappedThisFrame` block: the
+value has to be reset in `Application::RunLoop`'s `swappedThisFrame` block: the
 fixed-step accumulator, pause and time scale, the camera director, and the CSM
 cascades. The dirty-caster flow cannot express wholesale replacement -- the
 departed casters have no `Transform` left to mark dirty -- so shadows need
@@ -356,8 +356,8 @@ later.
 - [ ] Four configurations build clean.
 - [ ] The whole suite passes, and the number of tests has not gone down.
 - [ ] The fix was proved by reverting it, and no `REVERTED` marker survives.
-- [ ] The manual page that now says something false has been fixed.
-- [ ] "Not there yet" reflects what you closed and what you opened.
+- [ ] The manual and wiki pages that now say something false have been fixed.
+- [ ] [ROADMAP.md](ROADMAP.md) reflects what you closed and what you opened.
 - [ ] Header comments match the contract you changed.
 
 Write the commit message for the person who runs `git blame` in two years and

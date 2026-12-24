@@ -46,9 +46,9 @@ flowchart LR
 
 | Area | Tests |
 |---|---|
-| Core loop and services | `test_fixed_timestep`, `test_frame_gate`, `test_job_system`, `test_input_map`, `test_log`, `test_event_bus`, `test_camera_director` |
+| Core loop and services | `test_fixed_timestep`, `test_frame_gate`, `test_job_system`, `test_input_map`, `test_log`, `test_camera_director` |
 | Scene and ECS | `test_scene_serializer`, `test_scene_loader`, `test_hierarchy`, `test_reflection`, `test_prefab`, `test_scene_runtime`, `test_lights`, `test_ortho_camera` |
-| OpenGL rendering | `test_render_passes`, `test_post_chain`, `test_fxaa`, `test_ibl`, `test_mesh_material`, `test_scene_details`, `test_skinned_draw`, `test_splits` |
+| OpenGL rendering | `test_render_passes`, `test_post_chain`, `test_fxaa`, `test_ibl`, `test_mesh_material`, `test_scene_details`, `test_skinned_draw`, `test_splits`, `test_perf_render` (`perf;gl`) |
 | RHI and Vulkan | `test_rhi`, `test_render_graph`, `test_slang_compiler`, `test_rhi_vulkan`, `test_vulkan_rayquery`, `test_vulkan_rt_scene`, `test_vulkan_swapchain` |
 | Animation | `test_clip_sampler`, `test_animation_fsm`, `test_placeholder_rig`, `test_shipped_clips` |
 | Assets | `test_asset_index`, `test_asset_manager_async`, `test_asset_validator`, `test_import_settings`, `test_model_decode`, `test_cooked_assets`, `test_stage_asset`, `cooker_*` |

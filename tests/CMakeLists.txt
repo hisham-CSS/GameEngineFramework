@@ -442,7 +442,6 @@ add_executable(test_bundle_validate test_bundle_validate.cpp)
 target_link_libraries(test_bundle_validate PRIVATE Engine GTest::gtest_main)
 add_test(NAME test_bundle_validate COMMAND $<TARGET_FILE:test_bundle_validate>)
 
-engine_test(test_event_bus)        # EventBus publish/subscribe
 engine_test(test_input_map)        # actions/axes/deadzone via scripted-input fake
 engine_test(test_render_passes)    # GL-headless CSM/forward/tonemap wiring
 engine_test(test_scene_details)    # cascade Z-split culling
