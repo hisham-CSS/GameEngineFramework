@@ -125,7 +125,7 @@ In OpenGL mode the engine renders the Scene view into an offscreen target before
 What the less obvious ones do:
 
 - **Settings** has four tabs: Rendering, Editor, Audio and Engine v2. The last one holds the script backend, C# build buttons, the RHI backend and the ray tracing switch.
-- **Assets** shows two trees: the asset index over `Exported/`, and a Scripting tree. It has icon and list views, a search box, and creates C# files, Lua files and folders. Double-clicking a text or script file opens it in your external editor.
+- **Assets** shows two trees: the asset index over `Exported/`, and a Scripting tree. It has icon and list views, a search box, and creates C# files and folders. Double-clicking a text or script file opens it in your external editor.
 - **Inspector** draws hand-written sections for engine components, then a generic section for every component in `ComponentRegistry` that is not marked `builtinHandled`. See [ECS and scenes](ECS-and-Scene.md).
 - **Console** shows `LogSystem` entries. Trace is hidden by default. Clicking an entry that carries an entity selects that entity.
 - **Profiler** keeps 120 frames. It can also list render graph passes, but the editor passes a null graph, so that table never appears here.

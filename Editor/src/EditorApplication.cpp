@@ -404,7 +404,7 @@ void EditorApplication::Run() {
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("Engine v2")) {
-                    // ---- Scripting Runtime Selector (Lua / CSharp / Wasm / Null) ----
+                    // ---- Scripting Runtime Selector (CSharp / Wasm / Null) ----
                     if (ImGui::CollapsingHeader("Scripting Runtime", ImGuiTreeNodeFlags_DefaultOpen)) {
                         const auto availScripts = MyCoreEngine::ScriptBackendRegistry::Available();
                         const std::string curScript = scripts_.BackendName();
@@ -762,7 +762,7 @@ void EditorApplication::Run() {
         }
 
         // If a script was just dropped onto a Hierarchy row or Inspector (or
-        // edited to a .cs / .lua / .wasm file), automatically switch to the
+        // edited to a .cs / .wasm file), automatically switch to the
         // matching scripting runtime and compile/reflect it immediately.
         if (!playing_ && selected_ != entt::null && scene.registry.valid(selected_)) {
             if (const auto* sc = scene.registry.try_get<MyCoreEngine::ScriptComponent>(selected_)) {
@@ -1097,23 +1097,11 @@ void EditorApplication::Run() {
     // whatever map is current instead.
     {
         const MyCoreEngine::ScriptSettings ss = makeEditorScriptSettings_();
-        if (activeScriptBackend_.empty()) {
-            bool sceneHasLua = false;
-            for (auto [e, sc] : scene.registry.view<MyCoreEngine::ScriptComponent>().each()) {
-                std::string ext = std::filesystem::path(sc.path).extension().string();
-                for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (ext == ".lua") { sceneHasLua = true; break; }
-            }
-            std::error_code ec;
-            if (!sceneHasLua &&
-                MyCoreEngine::ScriptBackendRegistry::IsRegistered("CSharp") &&
-                !ss.defaultAssemblyPath.empty() &&
-                std::filesystem::exists(ss.defaultAssemblyPath, ec)) {
-                activeScriptBackend_ = "CSharp";
-            }
-        }
         MyCoreEngine::InstallScripting(*this, scene, scripts_, &physics_, nullptr,
                                        activeScriptBackend_, ss);
+        if (activeScriptBackend_.empty()) {
+            activeScriptBackend_ = scripts_.BackendName();
+        }
         scripts_.SetScene(&scene, assets_.get());
         scripts_.Rebuild(scene.registry);
 

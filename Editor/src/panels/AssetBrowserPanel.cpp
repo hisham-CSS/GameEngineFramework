@@ -52,9 +52,6 @@ namespace {
         if (ext == ".csproj" || ext == ".sln") {
             return { "NET", ".NET Project", IM_COL32(68, 52, 115, 255), IM_COL32(195, 165, 255, 255) };
         }
-        if (ext == ".lua") {
-            return { "LUA", "Lua Script", IM_COL32(34, 62, 122, 255), IM_COL32(135, 190, 255, 255) };
-        }
         if (ext == ".wasm" || ext == ".wat") {
             return { "WASM", "WebAssembly", IM_COL32(92, 54, 132, 255), IM_COL32(215, 165, 255, 255) };
         }
@@ -86,20 +83,20 @@ namespace {
     }
 
     bool isTextOrScriptExt(const std::string& ext) {
-        return ext == ".cs" || ext == ".csscript" || ext == ".lua" || ext == ".slang" ||
+        return ext == ".cs" || ext == ".csscript" || ext == ".slang" ||
                ext == ".vert" || ext == ".frag" || ext == ".glsl" || ext == ".hlsl" ||
                ext == ".json" || ext == ".cxml" || ext == ".cstyle" || ext == ".txt" ||
-               ext == ".md" || ext == ".csproj" || ext == ".wat" || ext == ".prefab" ||
-               ext == ".mat";
+               ext == ".md" || ext == ".csproj" || ext == ".sln" || ext == ".wat" ||
+               ext == ".prefab" || ext == ".mat";
     }
 
     bool isAttachableScriptExt(const std::string& ext) {
-        return ext == ".cs" || ext == ".csscript" || ext == ".lua" || ext == ".wasm" || ext == ".wat";
+        return ext == ".cs" || ext == ".csscript" || ext == ".wasm" || ext == ".wat";
     }
 
     // Normalizes a browsed script path into the value stored on ScriptComponent::path:
     //  - .cs files -> clean filename ("NewBehaviour.cs"), resolved via CoreCLR defaultAssemblyPath
-    //  - Exported/Scripts/foo.lua -> "foo.lua" (relative to scriptDirectory)
+    //  - Exported/Scripts/foo.wasm -> "foo.wasm" (relative to scriptDirectory)
     std::string scriptComponentPathFor(const std::string& relPath, const std::string& fileName, const std::string& ext) {
         if (ext == ".cs") return fileName;
         const std::string prefix = "Exported/Scripts/";
@@ -638,7 +635,6 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
         if (ImGui::SmallButton("+ New")) ImGui::OpenPopup("##new_asset_menu");
         if (ImGui::BeginPopup("##new_asset_menu")) {
             if (ImGui::MenuItem("C# Behaviour (.cs)...")) openNewCsPopup_ = true;
-            if (ImGui::MenuItem("Lua Script (.lua)..."))  openNewLuaPopup_ = true;
             if (ImGui::MenuItem("New Folder..."))         openNewFolderPopup_ = true;
             ImGui::EndPopup();
         }
@@ -702,31 +698,6 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
             if (ImGui::Button("Create & Open")) {
                 actions.createCSharpScript = newCsNameBuf_;
                 scriptTreeDirty_ = true;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-
-        if (openNewLuaPopup_) {
-            ImGui::OpenPopup("Create Lua Script");
-            openNewLuaPopup_ = false;
-        }
-        if (ImGui::BeginPopupModal("Create Lua Script", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::InputText("File Name (no .lua)", newLuaNameBuf_, sizeof(newLuaNameBuf_));
-            if (ImGui::Button("Create & Open")) {
-                const std::filesystem::path outDir = (activeRoot_ == RootMode::Assets)
-                    ? activeFullPath : std::filesystem::path("Exported/Scripts");
-                std::error_code ec;
-                std::filesystem::create_directories(outDir, ec);
-                const std::filesystem::path luaFile = outDir / (std::string(newLuaNameBuf_) + ".lua");
-                if (!std::filesystem::exists(luaFile, ec)) {
-                    std::ofstream f(luaFile);
-                    f << "function OnStart()\n    log(\"Started!\")\nend\n\nfunction OnUpdate(dt)\nend\n";
-                }
-                index.forceRescan();
-                editor::OpenInExternalEditor(luaFile);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();

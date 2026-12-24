@@ -2,9 +2,9 @@
 
 Verified: 2026-12-21 @ 5a3a55d
 
-A script gives one entity its own behaviour. An entity carries a `ScriptComponent` with a file path, a `ScriptWorld` turns those components into running instances, and a backend (Lua, C#, WebAssembly or a do-nothing one) executes them. Scripts are for presentation, tools and ordinary games on the engine; the fighting game's simulation never runs them.
+A script gives one entity its own behaviour. An entity carries a `ScriptComponent` with a file path, a `ScriptWorld` turns those components into running instances, and a backend (C#, WebAssembly or a do-nothing `Null` one) executes them. Scripts are for presentation, tools and ordinary games on the engine; the fighting game's simulation never runs them.
 
-To write C# scripts, start with [CSharp-Scripting](CSharp-Scripting.md). To write Lua, use the [gameplay scripting manual page](../manual/gameplay-scripting.md). This page explains the machinery both sit on.
+C# is the lone authored scripting language ([ADR-026](../adr/ADR-026-csharp-lone-scripting-language.md)). To write C# scripts, start with [CSharp-Scripting](CSharp-Scripting.md). This page explains the engine-side machinery the backends sit on.
 
 ## The whole system
 
@@ -23,7 +23,6 @@ flowchart TB
     REG["ScriptBackendRegistry"]
     subgraph Backends["One active backend per world"]
         NUL["Null"]
-        LUA["Lua 5.4 + sol2"]
         CLR["CSharp (CoreCLR)"]
         WAS["Wasm (Wasmtime)"]
     end
@@ -54,7 +53,7 @@ The seam follows the same shape as physics, audio and rendering. See [Backend-Se
 | `Engine/src/script/ScriptBackendRegistry.h` | Name to factory lookup |
 | `Engine/src/script/ScriptInstall.h` | Wires a `ScriptWorld` into an `Application` |
 | `Engine/src/script/CSharpProject.h` | Finds the C# SDK and lays out a project's `.csproj` |
-| `Engine/src/script/backends/` | The four backends |
+| `Engine/src/script/backends/` | The three backends (`Null`, `CSharp`, `Wasm`) |
 | `Scripting/` | The C# SDK, source generator, samples and WebAssembly template |
 | `Editor/src/Exported/Scripts/` | Script files of the demo project |
 
@@ -120,43 +119,41 @@ A `ScriptWorld` has **one** active backend. It does not pick one per file. The e
 flowchart TD
     A["Attach a script<br/>in the Editor"] --> X{"Extension?"}
     X -->|".cs or .csscript"| C["CSharp"]
-    X -->|".lua"| L["Lua"]
     X -->|".wasm or .wat"| W["Wasm"]
     X -->|"anything else"| K["keep current backend"]
     C --> S["Save scriptBackend in<br/>project settings"]
-    L --> S
     W --> S
     S --> P["Player reads project.json"]
     P --> Q{"scriptBackend set?"}
     Q -->|"yes"| R["Use it"]
-    Q -->|"no"| D["DefaultScriptBackendName()<br/>Lua, or Null without Lua"]
+    Q -->|"no"| D["DefaultScriptBackendName()<br/>CSharp, or Null without CoreCLR"]
     R --> F{"Compiled into this build?"}
     F -->|"no"| D
 ```
 
-The consequence: a scene that mixes `.lua` and `.cs` scripts runs only one kind. The others load through the wrong backend and fail with an error on their instance.
+The consequence: a scene that mixes `.cs` and `.wasm` scripts runs only one kind. The others load through the wrong backend and fail with an error on their instance.
 
 ## What each backend supports
 
-| | Null | Lua | CSharp | Wasm |
-|---|---|---|---|---|
-| Runs code | No, counts calls | Yes | Yes | Yes |
-| Built when | Always | `CSE_ENABLE_LUA` and sol2 found | `CSE_ENABLE_CORECLR` and `hostfxr.h` found | `CSE_ENABLE_WASMTIME` on Windows or Linux x64 |
-| Needs at run time | Nothing | Nothing | A .NET 10 runtime and the SDK files | The Wasmtime library |
-| Host access | None | Direct calls to `IScriptHost` | C ABI table, version 3 | 8 imported functions |
-| Transform | - | Full | Full | Set position and rotation, read X and yaw |
-| Physics | - | Impulse, set velocity, raycast | Also force and reading velocity | None |
-| Input | - | Down, pressed, axis | Also released | None |
-| Create, destroy, prefabs, components | - | None | Yes | Add a component and set a float only |
-| Animation | - | None | Yes | None |
-| `OnCollision` | Counted | Yes | Yes | Never called |
-| Inspector fields | - | None | Yes | None |
-| Runaway code stopped by | - | Instruction count and wall-clock deadline | **Nothing** | Fuel per call |
-| Memory cap | - | `memoryLimitBytes` | None | None |
+| | Null | CSharp | Wasm |
+|---|---|---|---|
+| Runs code | No, counts calls | Yes | Yes |
+| Built when | Always | `CSE_ENABLE_CORECLR` and `hostfxr.h` found | `CSE_ENABLE_WASMTIME` on Windows or Linux x64 |
+| Needs at run time | Nothing | A .NET 10 runtime and the SDK files | The Wasmtime library |
+| Host access | None | C ABI table, version 3 | 8 imported functions |
+| Transform | - | Full | Set position and rotation, read X and yaw |
+| Physics | - | Impulse, force, velocity, raycast | None |
+| Input | - | Down, pressed, released, axis | None |
+| Create, destroy, prefabs, components | - | Yes | Add a component and set a float only |
+| Animation | - | Yes | None |
+| `OnCollision` | Counted | Yes | Never called |
+| Inspector fields | - | Yes | None |
+| Runaway code stopped by | - | **Nothing** | Fuel per call (`instructionLimit`) |
+| Memory cap | - | None | None |
 
 A dependency that is missing at configure time disables its backend with a CMake status message; the build still succeeds. `ScriptBackendRegistry::Available()` tells you what this build has.
 
-Lua scripts run in a sandbox: no `io`, `os`, `package`, `debug`, or loading of further code. C# scripts are ordinary .NET code with full access to the machine.
+C# scripts are ordinary .NET code with full access to the machine; the dormant WebAssembly backend executes inside Wasmtime with fuel metering.
 
 ## Talking back to the engine
 
@@ -182,11 +179,9 @@ classDiagram
         userData
         C function pointers
     }
-    class LuaScriptBackend
     class CoreClrScriptBackend
     class WasmScriptBackend
     IScriptHost <|.. EngineHost
-    LuaScriptBackend --> IScriptHost
     WasmScriptBackend --> IScriptHost
     CoreClrScriptBackend --> CseScriptHostVTable
     CseScriptHostVTable --> IScriptHost : userData
@@ -222,8 +217,8 @@ The full frame is described in [Frame-Lifecycle](Frame-Lifecycle.md).
 
 There is no file watcher. A reload is always `ScriptWorld::Rebuild`, started by a button, a finished C# build, or a scene load.
 
-- **Lua and Wasm:** `Rebuild` reads the file again. Use "Hot-Reload Scripts" in the Settings panel or "Reload" in the Inspector. It works during Play.
 - **C#:** the source must be compiled first. "Rebuild C# Scripts" runs `dotnet build` on a background thread, then rebuilds the world with the new assembly. [CSharp-Scripting](CSharp-Scripting.md#hot-reload) has the sequence.
+- **Wasm:** `Rebuild` reads the `.wasm` / `.wat` file again. Use "Hot-Reload Scripts" in the Settings panel or "Reload" in the Inspector. It works during Play.
 
 In both cases instances are new. Values saved in `ScriptComponent` come back; everything else a script kept in memory is lost, and `OnStart` runs again.
 
@@ -238,7 +233,8 @@ physics.Build(scene.registry);
 
 ScriptSettings settings;
 settings.scriptDirectory = "Exported/Scripts";
-InstallScripting(app, scene, scripts, &physics, &app.input(), "Lua", settings);
+settings.defaultAssemblyPath = CSharpProject::ResolveDefaultAssemblyPath(projectRoot);
+InstallScripting(app, scene, scripts, &physics, &app.input(), "CSharp", settings);
 scripts.SetScene(&scene, &assets);
 scripts.Build(scene.registry);
 scripts.Start(scene.registry);
@@ -270,7 +266,6 @@ flowchart LR
     I --> C["ScriptCAbi.h and .cpp"]
     C --> N["NativeHost.cs<br/>same field order"]
     N --> S["Ecs.cs"]
-    I --> L["LuaScriptBackend.cpp"]
     I --> W["WasmScriptBackend.cpp"]
 ```
 
@@ -278,7 +273,7 @@ flowchart LR
 
 | Test file | Covers |
 |---|---|
-| `tests/test_scripting.cpp` | Registry, `ScriptWorld` lifecycle, Lua API and sandbox |
+| `tests/test_scripting.cpp` | Registry, `ScriptWorld` lifecycle, `IScriptHost` and sandbox invariants via an in-process mock backend |
 | `tests/test_script_host_v2.cpp` | The C ABI table and the entity, property and animation calls |
 | `tests/test_csharp_coreclr.cpp` | The C# backend; skips when the backend or sample assembly is missing |
 | `tests/test_per_project_csharp.cpp` | Project generation, compiling, and live reload |

@@ -21,9 +21,8 @@ namespace MyCoreEngine {
 
     namespace {
         inline ScriptEntity toScript(entt::entity e) {
-            // Normalize the null handle to the script-side sentinel. Without
-            // this, entt::null arrives in Lua as a large integer that looks
-            // like a real entity, and `if hit.entity then` is true for a miss.
+            // Normalize the null handle to the script-side sentinel so a
+            // missing entity never arrives as a plausible non-zero handle.
             if (e == entt::null) return kInvalidScriptEntity;
             return static_cast<ScriptEntity>(entt::to_integral(e));
         }
@@ -450,10 +449,9 @@ namespace MyCoreEngine {
         namespace fs = std::filesystem;
         std::error_code ec;
         fs::path full;
-        // The script path comes straight out of an untrusted scene file and,
-        // via the Lua loader, an escaping path could once have executed a file
-        // outside the project. PathIsContained (see PathSandbox.h) rejects
-        // absolute/root/".." paths before any filesystem read. Containment
+        // The script path comes straight out of an untrusted scene file, so an
+        // escaping path could otherwise read files outside the project.
+        // PathIsContained (see PathSandbox.h) rejects absolute/root/".." paths before any filesystem read. Containment
         // failure returns false like any unreadable path; Build reports it to
         // the console as "could not read script '<path>'".
         if (!PathIsContained(settings_.scriptDirectory, path, full)) return false;

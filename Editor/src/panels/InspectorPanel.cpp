@@ -636,8 +636,8 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 }
                 trackItem("Change script file");
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Drop any .cs / .lua script here, or pick a C# Behaviour below.\n"
-                                      "Examples: NewBehaviour.cs, SpinnerBehaviour, spinner.lua");
+                    ImGui::SetTooltip("Drop any .cs script here, or pick a C# Behaviour below.\n"
+                                      "Examples: PlatformerHeroController.cs, SpinnerBehaviour");
                 }
 
                 // Reflected C# [ScriptComponent] picker right inside the Script component
@@ -1794,7 +1794,7 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
             ImGui::EndPopup();
         }
 
-        // Unity-style Inspector drop target: drag any .cs / .csscript / .lua
+        // Unity-style Inspector drop target: drag any .cs / .csscript
         // from the Assets/Project View onto the Inspector to attach it as a component!
         const ImVec2 dropAvail = ImGui::GetContentRegionAvail();
         ImGui::Dummy(ImVec2(std::max(1.f, dropAvail.x), std::max(48.f, dropAvail.y)));

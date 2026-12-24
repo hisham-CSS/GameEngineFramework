@@ -162,7 +162,7 @@ TEST(HubModelTest, CreateProjectsFromAllTemplatesStageAssetsAndSyncSettings) {
         "OpenGL", "CSharp", installId, err)) << err;
     ASSERT_TRUE(model.CreateProjectFromTemplate(
         workspaceRoot, "CleanSandbox", hub::ProjectTemplate::Blank,
-        "Vulkan", "Lua", installId, err)) << err;
+        "Vulkan", "Null", installId, err)) << err;
 
     ASSERT_EQ(model.projects().size(), 3u);
 

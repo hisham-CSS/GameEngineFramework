@@ -81,8 +81,8 @@ namespace MyCoreEngine {
 
         // ---- v2 ECS, hierarchy, prefabs & reflected component access --------
         // Default-implemented so older mock hosts stay source-compatible while
-        // EngineHost provides the full Unity-like capability surface to Lua,
-        // CoreCLR C#, and NetWasm/Wasmtime backends through one C ABI.
+        // EngineHost provides the full Unity-like capability surface to
+        // CoreCLR C# and NetWasm/Wasmtime backends through one C ABI.
         virtual ScriptEntity createEntity(const char* /*name*/) { return kInvalidScriptEntity; }
         virtual bool         destroyEntity(ScriptEntity /*e*/) { return false; }
         virtual ScriptEntity instantiatePrefab(const char* /*prefabPath*/,

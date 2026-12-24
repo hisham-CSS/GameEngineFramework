@@ -17,7 +17,7 @@ struct AssetBrowserActions {
     std::string setStartup;          // non-empty: make this the player startup scene
     std::string spawnModel;          // non-empty: spawn this model in front of the camera
     std::string assignModel;         // non-empty: assign this model to the selected entity
-    std::string attachScript;        // non-empty: attach this .cs/.csscript/.lua script to selected entity
+    std::string attachScript;        // non-empty: attach this .cs/.csscript/.wasm script to selected entity
     std::string createCSharpScript;  // non-empty: class name to generate in Exported/Scripts/
     bool assetClicked = false;       // an asset row was selected (on mouse-up, non-drag) this frame
     bool validateRequested = false;  // toolbar "Validate" pressed
@@ -99,10 +99,8 @@ private:
     float       iconSize_   = 82.0f;
     char        searchBuf_[128] = "";
     char        newCsNameBuf_[64] = "NewBehaviour";
-    char        newLuaNameBuf_[64] = "new_script";
     char        newFolderBuf_[64] = "NewFolder";
     bool        openNewCsPopup_ = false;
-    bool        openNewLuaPopup_ = false;
     bool        openNewFolderPopup_ = false;
 
     std::string selectedDir_;

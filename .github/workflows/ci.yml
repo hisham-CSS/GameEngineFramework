@@ -51,7 +51,7 @@
 # it replaces ran its body zero times and SUCCEEDED when vswhere printed
 # nothing -- see the header of that file for the run it cost us.
 #
-# vcpkg builds Assimp, Jolt, PhysX, Lua and friends from source: slow once, fast
+# vcpkg builds Assimp, Jolt, PhysX, Slang and friends from source: slow once, fast
 # forever after. The binary cache is what makes this viable -- check cache hit
 # rates before blaming the compiler.
 

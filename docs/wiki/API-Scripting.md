@@ -59,10 +59,7 @@ Passed to a backend when it starts.
 |---|---|---|
 | `scriptDirectory` | empty | `ScriptWorld`, to resolve script paths |
 | `defaultAssemblyPath` | empty | CSharp: the assembly that holds the project's scripts |
-| `instructionLimit` | `2'000'000` | Lua: instructions per call. Wasm: fuel per call |
-| `callbackDeadlineMs` | `1000` | Lua only: wall-clock limit per call |
-| `allowUnsafeLibraries` | `false` | Lua only: opens libraries the sandbox leaves out |
-| `memoryLimitBytes` | 256 MB | Lua only: heap limit |
+| `instructionLimit` | `2'000'000` | Wasm: fuel per call |
 
 ## ScriptComponent
 
@@ -83,7 +80,7 @@ Attaches one script to an entity. Pure data; adding it does nothing until the ne
 
 ```c++
 ScriptComponent sc;
-sc.path = "spinner.lua";
+sc.path = "SpinnerBehaviour.cs";
 scene.registry.emplace<ScriptComponent>(entity, sc);
 scripts.Rebuild(scene.registry);
 scripts.Start(scene.registry);
@@ -181,7 +178,7 @@ What a language runtime implements. `ScriptWorld` is its only regular caller.
 
 | Method | Contract |
 |---|---|
-| `name()` | Registry name, such as `"Lua"` |
+| `name()` | Registry name, such as `"CSharp"` |
 | `language()` | Name for people |
 | `initialize(const ScriptSettings& settings, IScriptHost* host)` | False leaves the world without a backend. `host` outlives the backend |
 | `shutdown()` | Frees everything. Safe to call twice |
@@ -257,8 +254,8 @@ Maps names to backend factories.
 | `IsRegistered(const std::string& name)` | True if the name is known |
 | `Available()` | All names, in registration order |
 | `Clear()` | Removes all entries. For tests |
-| `RegisterBuiltinScriptBackends()` | Registers Null, then Lua, CSharp and Wasm if they were compiled in |
-| `DefaultScriptBackendName()` | `"Lua"` if compiled in, otherwise `"Null"` |
+| `RegisterBuiltinScriptBackends()` | Registers Null, then CSharp and Wasm if they were compiled in |
+| `DefaultScriptBackendName()` | `"CSharp"` if compiled in, otherwise `"Null"` |
 
 ```c++
 RegisterBuiltinScriptBackends();

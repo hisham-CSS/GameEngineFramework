@@ -172,8 +172,9 @@ Written by `PrefabSystem::Instantiate`. See [ECS and scenes](../wiki/ECS-and-Sce
 | `enabled` | `bool` | `true` | a disabled script still loads (so errors surface) but never runs — no update, no fixed update, and no collisions |
 | `floatProps`, `boolProps`, `intProps`, `vec3Props`, `colorProps`, `stringProps` | maps by field name | empty | values authored in the Inspector, applied before `OnStart` |
 
-Each entity gets its own instance with isolated globals, even when several
-entities share one file. See [Lua scripting](gameplay-scripting.md#lua-presentation-and-tooling-only-never-the-simulation).
+Each entity gets its own instance, even when several entities share one script
+class. See [C# scripting](../wiki/CSharp-Scripting.md) and
+[Scripting overview](../wiki/Scripting-Overview.md).
 
 The checkbox is live during Play. Ticking it mid-session runs `OnStart` before
 the first hook that instance receives, so `OnStart` keeps its promise ("once,

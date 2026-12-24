@@ -77,12 +77,9 @@ else()
 endif()
 add_dependencies(test_runtime_deps Engine)
 
-# lua-c++.dll needed its own conditional block here, because naming it in a fixed
-# copy list broke every test in a -DCSE_ENABLE_LUA=OFF build where the file does
-# not exist. The glob subsumes that: Engine/CMakeLists.txt already deploys
-# lua-c++.dll into the engine's output directory (vcpkg's applocal misses it, for
-# the same import-table reason as PhysXCommon_64.dll), so it is copied when it is
-# there and simply absent when it is not. No condition required.
+# Third-party runtime DLLs staged beside Engine (e.g. PhysX, Slang, Wasmtime)
+# are globbed dynamically in stage_runtime_dlls.cmake, so optional backends
+# are copied when present and simply absent when disabled.
 
 macro(engine_test name)
   add_executable(${name} ${name}.cpp)
@@ -461,7 +458,7 @@ engine_test(test_skinned_draw)     # M3.2e skinned GPU path: skin VBO, uBones pa
 engine_test(test_asset_manager_async) # P4-3 async RequestModel: states/dedupe/cap (pure CPU)
 engine_test(test_lights)           # punctual light selection + culling (pure CPU)
 engine_test(test_physics)          # backend-conformance suite + PhysicsWorld/ECS (pure CPU)
-engine_test(test_scripting)        # script seam + Lua isolation/error policy (pure CPU)
+engine_test(test_scripting)        # script seam + ScriptWorld isolation/error policy (pure CPU)
 engine_test(test_audio)            # audio backend seam + registry (headless, no device needed)
 engine_test(test_mesh_material)  # mesh->material-slot mapping (GL)
 engine_test(test_ibl)              # IBL bake: needs a real GL context

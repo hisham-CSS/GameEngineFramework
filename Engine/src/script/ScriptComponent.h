@@ -12,12 +12,11 @@
 
 namespace MyCoreEngine {
 
-    // Attaches one script file to an entity. Each entity gets its OWN
-    // instance of the file, with isolated globals — two crates running
-    // crate.lua do not share state.
+    // Attaches one script to an entity. Each entity gets its OWN instance —
+    // two crates running CrateBehaviour.cs do not share instance state.
     struct ScriptComponent {
-        // Path relative to the project's script directory, e.g. "spinner.lua",
-        // or a C# script / behaviour name like "NewBehaviour.cs".
+        // Path relative to the project's script directory, or a C# script /
+        // behaviour name like "NewBehaviour.cs" or "SpinnerBehaviour".
         std::string path;
 
         // Authoring toggle. A disabled script is still loaded (so errors show

@@ -28,7 +28,7 @@ There are four parts:
 | Seam | Interface | Registered names | Fallback | Default |
 |---|---|---|---|---|
 | Physics | `IPhysicsBackend` | `Simple`, `Jolt`, `PhysX` | `Simple` | `Jolt`, else `PhysX`, else `Simple` |
-| Scripting | `IScriptBackend` | `Null`, `Lua`, `CSharp`, `Wasm` | `Null` | `Lua`, else `Null` |
+| Scripting | `IScriptBackend` | `Null`, `CSharp`, `Wasm` | `Null` | `CSharp`, else `Null` |
 | Audio | `IAudioBackend` | `Null`, `Miniaudio` | `Null` | `Miniaudio` |
 | Graphics API | `IRHIBackend` | `Null`, `OpenGL`, `WebGPU`, `Vulkan` | `Null` | `Vulkan` when compiled in, else `WebGPU` |
 | Shader compiler | `ShaderCompiler` | none, one implementation | reports "unavailable" | Slang when found |
@@ -37,13 +37,13 @@ There are four parts:
 Two of those defaults need care:
 
 - `DefaultRHIBackendName()` returns `WebGPU` when Vulkan is not compiled in, because it checks that name before `OpenGL` and `WebGPU` is always registered. The hosts choose their renderer from flags and settings instead. See [RHI and render graph](RHI-and-RenderGraph.md).
-- The default script backend is Lua, and a scene cannot mix languages: `ScriptWorld` runs one active backend at a time. See [Scripting overview](Scripting-Overview.md).
+- The default script backend is `CSharp` (when compiled in, else `Null`), and a scene cannot mix backends: `ScriptWorld` runs one active backend at a time. See [Scripting overview](Scripting-Overview.md).
 
 ## Why each SDK gets its own static library
 
 An imported CMake target passes its compile definitions to everything that links it. Jolt exports `_HAS_EXCEPTIONS=0`. When Jolt was linked straight into `Engine`, the whole engine was compiled without exception support and every `try` in it stopped working.
 
-So each optional SDK is built as its own `STATIC` library — Jolt, PhysX and Lua through `cse_add_isolated_backend` in `Engine/CMakeLists.txt`, and NVRHI, Slang, CoreCLR and Wasmtime through matching `STATIC` targets:
+So each optional SDK is built as its own `STATIC` library — Jolt and PhysX through `cse_add_isolated_backend` in `Engine/CMakeLists.txt`, and NVRHI, Slang, CoreCLR and Wasmtime through matching `STATIC` targets:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
@@ -62,7 +62,6 @@ flowchart LR
 |---|---|---|
 | `CSE_ENABLE_JOLT` | `EnginePhysicsJolt` | vcpkg `joltphysics` |
 | `CSE_ENABLE_PHYSX` | `EnginePhysicsPhysX` | vcpkg `physx`, Windows only |
-| `CSE_ENABLE_LUA` | `EngineScriptLua` | vcpkg `lua[cpp]` and `sol2` |
 | `CSE_ENABLE_CORECLR` | `EngineScriptCoreClr` | .NET host headers, found in the installed SDK |
 | `CSE_ENABLE_WASMTIME` | `EngineScriptWasm` | Wasmtime C API, downloaded at configure time |
 | `CSE_ENABLE_NVRHI` | `EngineRHINvrhi` | the `ThirdParty/nvrhi` submodule and a Vulkan loader |

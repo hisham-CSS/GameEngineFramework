@@ -1,10 +1,6 @@
 #include "ScriptBackendRegistry.h"
 #include "backends/NullScriptBackend.h"
 
-#ifdef CSE_WITH_LUA
-#include "backends/LuaScriptBackend.h"
-#endif
-
 #ifdef CSE_WITH_CORECLR
 #include "backends/CoreClrScriptBackend.h"
 #endif
@@ -72,11 +68,12 @@ namespace MyCoreEngine {
     }
 
     const char* DefaultScriptBackendName() {
-        // Prefer a real language when one is compiled in; "Null" is the
-        // always-available fallback so a build without any runtime still runs
-        // (scenes load, scripted entities simply do nothing).
-#ifdef CSE_WITH_LUA
-        return "Lua";
+        // ADR-026: C# (CoreCLR) is the sole authored scripting language and the
+        // default backend whenever compiled in; "Null" is the always-available
+        // fallback so a build without .NET host headers still runs (scenes load,
+        // scripted entities simply do nothing).
+#ifdef CSE_WITH_CORECLR
+        return "CSharp";
 #else
         return "Null";
 #endif
@@ -86,11 +83,6 @@ namespace MyCoreEngine {
         ScriptBackendRegistry::Register("Null", [] {
             return std::unique_ptr<IScriptBackend>(new NullScriptBackend());
         });
-#ifdef CSE_WITH_LUA
-        ScriptBackendRegistry::Register("Lua", [] {
-            return std::unique_ptr<IScriptBackend>(new LuaScriptBackend());
-        });
-#endif
 #ifdef CSE_WITH_CORECLR
         ScriptBackendRegistry::Register("CSharp", [] {
             return std::unique_ptr<IScriptBackend>(new CoreClrScriptBackend());

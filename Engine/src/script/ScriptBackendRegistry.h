@@ -36,7 +36,7 @@ namespace MyCoreEngine {
     };
 
     // Registers every backend compiled into this build: "Null" always, plus
-    // "Lua" when CSE_WITH_LUA is defined. Idempotent.
+    // "CSharp" (CSE_WITH_CORECLR) and "Wasm" (CSE_WITH_WASMTIME). Idempotent.
     ENGINE_API void RegisterBuiltinScriptBackends();
 
     // The backend used when a project does not name one.

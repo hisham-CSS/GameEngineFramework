@@ -221,7 +221,7 @@ sequenceDiagram
 
 **Where .NET is looked for.** `DOTNET_ROOT` first, then the default install folder of the platform: `Program Files/dotnet` on Windows, `/usr/share/dotnet` or `/usr/local/share/dotnet` on Linux. For any other location, such as a per-user install, set `DOTNET_ROOT`.
 
-The backend object is created even when .NET cannot start. In that case each script fails to load, and its error names the missing piece, for example a `hostfxr` that was not found. The host falls back to Lua only when the C# backend was not compiled in.
+The backend object is created even when .NET cannot start. In that case each script fails to load, and its error names the missing piece, for example a `hostfxr` that was not found. The host falls back to `Null` only when the C# backend was not compiled in.
 
 ## Hot reload
 
@@ -264,7 +264,7 @@ The exported player runs C# through the same CoreCLR backend as the editor. The 
 
 ## Limits and gotchas
 
-- **Nothing stops an endless loop.** `instructionLimit` and `callbackDeadlineMs` apply to Lua only. A C# script that never returns hangs the editor.
+- **Nothing stops an endless loop.** `instructionLimit` applies to WebAssembly (Wasmtime fuel) only. A C# script that never returns hangs the editor.
 - **No sandbox.** A C# script can read files and open sockets like any program.
 - **Type and field lists travel through fixed buffers.** All type names together must fit in 32 KB of JSON, and one instance's fields in 16 KB. Past that the list comes back empty.
 - **Not in the SDK although the C table has them:** set or get parent, remove component, and bool component fields.

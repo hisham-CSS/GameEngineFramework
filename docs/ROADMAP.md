@@ -1372,6 +1372,33 @@ The first step on any traced item is the failing test.
   `engine.quantized_sources`, which a save does not update, and the save goes to
   the staged copy, which the next staging can overwrite.
 
+**Open: scripting and IDE workflow**
+
+- `[~]` **EV2.16 C# is the lone authored scripting language; Lua is removed.** *(M)*
+  Antigravity, 2026-12-24 — [ADR-026](adr/ADR-026-csharp-lone-scripting-language.md).
+  Drop `LuaScriptBackend`, `sol2`/`lua[cpp]` from `vcpkg.json`, `.lua` samples
+  and UI menus; make `DefaultScriptBackendName()` prefer `"CSharp"` over `"Null"`;
+  keep dormant `Wasm` behind `IScriptBackend`; migrate all generic `ScriptWorld`
+  tests onto an in-process mock backend. **Done when:**
+  `ScriptRegistry.LuaBackendIsRemovedAndDefaultPrefersCSharp`, the migrated
+  `ScriptWorld.*` suite in `tests/test_scripting.cpp`, legacy
+  `HardwareProfile` `scriptingMode == 3` upgrade test, all four presets build,
+  and all gates green.
+- `[ ]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration.** *(M)*
+  Generate and sync `<Project>.sln`, clean `GameScripts.csproj` + regenerated
+  `CatSplat.SDK.props` (fixing the `BaseIntermediateOutputPath` MSBuild
+  design-time bug and stale absolute SDK paths, unified across Editor and Hub),
+  `.vscode/{settings,extensions}.json`, `.editorconfig`, and a repo-level
+  scripting solution under `Scripting/`; enable `<GenerateDocumentationFile>` +
+  complete `/// <summary>` XML docs across `CatSplat.SDK`; emit Roslyn
+  analyzer diagnostics (`CSE001`–`CSE006`) from `CatSplat.Generators`; add
+  workspace-aware External Script Editor launching (fixing the demo-workspace
+  staged-copy bug) and auto-rebuild on focus return. **Done when:**
+  a dedicated C# IDE/LSP test suite pins solution/props/VSCode generation,
+  stale-path refresh, Roslyn diagnostics, XML docs output, workspace command
+  building, demo source resolution, and `.cs` mtime change detection; all four
+  presets build; all gates green.
+
 **Open: claims in ADR-024 that no code backs yet**
 
 - `[ ]` **EV2.13 Decide each: build it or drop it.** DX12; WebGPU (the backend reports

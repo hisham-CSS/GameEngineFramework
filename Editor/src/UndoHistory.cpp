@@ -49,7 +49,7 @@ namespace {
         // physics: without these, an edit that ONLY changes a physics field
         // compares equal and the undo entry is dropped as a no-op
         // scripting: same reasoning -- retargeting an entity to a different
-        // .lua file changes nothing else, so without this the edit is
+        // script file changes nothing else, so without this the edit is
         // swallowed as a no-op and cannot be undone
         if (a.hasScript != b.hasScript) return false;
         if (a.hasScript && (a.script.path != b.script.path ||

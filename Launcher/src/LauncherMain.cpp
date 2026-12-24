@@ -196,15 +196,14 @@ namespace {
     }
 
     constexpr const char* kRenderers[] = {"Vulkan", "OpenGL"};
-    constexpr const char* kScripts[]   = {"CSharp", "Lua", "Wasm"};
+    constexpr const char* kScripts[]   = {"CSharp", "Wasm"};
 
     int rendererIndexFromName(const std::string& r) {
         return (r == "OpenGL") ? 1 : 0;
     }
 
     int scriptIndexFromName(const std::string& s) {
-        if (s == "Lua")  return 1;
-        if (s == "Wasm") return 2;
+        if (s == "Wasm") return 1;
         return 0;
     }
 
@@ -1199,7 +1198,7 @@ namespace {
                 DrawPill(inst.hasVulkan ? "Vulkan RT + Slang" : "OpenGL Only",
                          inst.hasVulkan ? kGreen : kMuted, st.fonts, s);
                 ImGui::SameLine();
-                DrawPill(inst.hasCSharp ? "C# CoreCLR" : "Lua Scripting",
+                DrawPill(inst.hasCSharp ? "C# CoreCLR" : "No C# SDK",
                          inst.hasCSharp ? kBlue : kMuted, st.fonts, s);
                 ImGui::SameLine();
                 DrawPill(!inst.playerExe.empty() ? "Player Built" : "No Player",

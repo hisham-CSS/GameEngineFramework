@@ -34,8 +34,6 @@ bool EditorApplication::ensureScriptBackendForPath_(MyCoreEngine::Scene& scene,
     std::string wanted;
     if (ext == ".cs" || ext == ".csscript") {
         wanted = "CSharp";
-    } else if (ext == ".lua") {
-        wanted = "Lua";
     } else if (ext == ".wasm" || ext == ".wat") {
         wanted = "Wasm";
     } else {

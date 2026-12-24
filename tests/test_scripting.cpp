@@ -1,32 +1,217 @@
-// Scripting seam tests: ScriptWorld's bookkeeping and error policy, plus the
-// Lua backend's isolation and safety guarantees.
+// Scripting seam tests: ScriptBackendRegistry policy (ADR-026: C# is the sole
+// authored scripting language and default backend; Lua is removed; Null is the
+// always-available fallback) plus ScriptWorld's lifecycle, execution ordering,
+// input latching, path sandboxing, and error-isolation contracts.
 //
-// Sources are injected through SetSourceResolver rather than written to disk,
-// so these are pure-CPU and touch no filesystem.
+// Generic ScriptWorld invariants run against an in-process MockScriptBackend
+// registered only for this test binary, so they run on every platform and
+// configuration regardless of whether .NET or Wasmtime is installed.
 
 #include <gtest/gtest.h>
 
 #include "../Engine/src/core/Components.h"
 #include "../Engine/src/core/InputMap.h"
+#include "../Engine/src/script/IScriptBackend.h"
+#include "../Engine/src/script/IScriptHost.h"
 #include "../Engine/src/script/ScriptBackendRegistry.h"
 #include "../Engine/src/script/ScriptComponent.h"
 #include "../Engine/src/script/ScriptWorld.h"
 
 #include <entt/entt.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 using namespace MyCoreEngine;
 
 namespace {
 
-    // Lua is optional at build time, so availability is a RUNTIME question:
-    // CSE_WITH_LUA is private to the Engine target and invisible here.
-    bool luaAvailable() {
+    // Deterministic in-process test backend that exercises the full
+    // IScriptBackend <-> IScriptHost seam without depending on any external
+    // language runtime. Source text selects a tiny scripted behaviour token.
+    class MockScriptBackend final : public IScriptBackend {
+    public:
+        const char* name() const override { return "Mock"; }
+        const char* language() const override { return "Mock"; }
+
+        bool initialize(const ScriptSettings&, IScriptHost* host) override {
+            host_ = host;
+            return host_ != nullptr;
+        }
+        void shutdown() override {
+            scripts_.clear();
+            host_ = nullptr;
+        }
+
+        ScriptId loadScript(const std::string& /*debugName*/,
+                            const std::string& source,
+                            ScriptError& err) override {
+            err = {};
+            if (source == "compile_error") {
+                err.message = "mock syntax error";
+                err.line = 1;
+                return ScriptId::Invalid;
+            }
+            const uint64_t raw = nextId_++;
+            Entry e;
+            e.kind = source;
+            scripts_[raw] = std::move(e);
+            return static_cast<ScriptId>(raw);
+        }
+
+        void destroyScript(ScriptId id) override {
+            scripts_.erase(static_cast<uint64_t>(id));
+        }
+        void destroyAllScripts() override { scripts_.clear(); }
+        size_t scriptCount() const override { return scripts_.size(); }
+
+        bool hasCallback(ScriptId id, ScriptCallback cb) const override {
+            const auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return false;
+            const std::string& k = it->second.kind;
+            if (k == "start_only") return cb == ScriptCallback::Start;
+            return true;
+        }
+
+        bool callStart(ScriptId id, ScriptEntity self, ScriptError& err) override {
+            auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return false;
+            Entry& e = it->second;
+            if (e.kind == "move") {
+                host_->setPosition(self, glm::vec3(1.f, 0.f, 0.f));
+            } else if (e.kind == "dirty") {
+                host_->setPosition(self, glm::vec3(5.f, 5.f, 5.f));
+            } else if (e.kind == "start_only") {
+                host_->setPosition(self, glm::vec3(2.f, 0.f, 0.f));
+            } else if (e.kind == "seek") {
+                const ScriptEntity t = host_->findByName("target");
+                glm::vec3 p{};
+                if (host_->isValid(t) && host_->getPosition(t, p)) {
+                    host_->setPosition(self, p);
+                }
+            } else if (e.kind == "ghost") {
+                const ScriptEntity g = host_->findByName("nobody");
+                if (!host_->isValid(g)) host_->setPosition(self, glm::vec3(-1.f, 0.f, 0.f));
+                host_->setPosition(g, glm::vec3(99.f, 99.f, 99.f));
+                glm::vec3 p{};
+                (void)host_->getPosition(g, p);
+            } else if (e.kind == "late_start") {
+                e.speed = 10.f;
+                e.startRan = true;
+            }
+            (void)err;
+            return true;
+        }
+
+        bool callUpdate(ScriptId id, ScriptEntity self, float dt, ScriptError& err) override {
+            auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return false;
+            Entry& e = it->second;
+            if (e.kind == "move") {
+                glm::vec3 p{};
+                host_->getPosition(self, p);
+                host_->setPosition(self, p + glm::vec3(0.f, dt, 0.f));
+            } else if (e.kind == "count") {
+                e.counter += 1;
+                host_->setPosition(self, glm::vec3(static_cast<float>(e.counter), 0.f, 0.f));
+            } else if (e.kind == "step_x") {
+                glm::vec3 p{};
+                host_->getPosition(self, p);
+                host_->setPosition(self, p + glm::vec3(1.f, 0.f, 0.f));
+            } else if (e.kind == "boom") {
+                err.message = "kaboom";
+                return false;
+            } else if (e.kind == "both") {
+                glm::vec3 p{};
+                host_->getPosition(self, p);
+                host_->setPosition(self, p + glm::vec3(1.f, 0.f, 0.f));
+            } else if (e.kind == "unbound_fly") {
+                (void)host_->isActionDown("Fly");
+            } else if (e.kind == "late_start") {
+                if (!e.startRan) {
+                    err.message = "OnUpdate ran before OnStart";
+                    return false;
+                }
+                glm::vec3 p{};
+                host_->getPosition(self, p);
+                host_->setPosition(self, p + glm::vec3(e.speed * dt, 0.f, 0.f));
+            } else if (e.kind == "talk") {
+                host_->log(self, "info", "hello");
+                host_->log(self, "info", "printed");
+                host_->log(self, "warn", "careful");
+            }
+            return true;
+        }
+
+        bool callFixedUpdate(ScriptId id, ScriptEntity self, float /*fixedDt*/,
+                             ScriptError& err) override {
+            auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return false;
+            const Entry& e = it->second;
+            if (e.kind == "both") {
+                glm::vec3 p{};
+                host_->getPosition(self, p);
+                host_->setPosition(self, p + glm::vec3(0.f, 1.f, 0.f));
+            } else if (e.kind == "jump_press") {
+                if (host_->wasActionPressed("Jump")) {
+                    glm::vec3 p{};
+                    host_->getPosition(self, p);
+                    host_->setPosition(self, p + glm::vec3(1.f, 0.f, 0.f));
+                }
+            }
+            (void)err;
+            return true;
+        }
+
+        bool callDestroy(ScriptId id, ScriptEntity self, ScriptError& err) override {
+            auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return true;
+            if (it->second.kind == "destroy_mark") {
+                host_->setPosition(self, glm::vec3(42.f, 0.f, 0.f));
+            }
+            (void)err;
+            return true;
+        }
+
+        bool callCollision(ScriptId id, ScriptEntity self,
+                           const ScriptCollision& hit, ScriptError& err) override {
+            auto it = scripts_.find(static_cast<uint64_t>(id));
+            if (it == scripts_.end()) return false;
+            if (it->second.kind == "hit_record") {
+                const char* otherName = host_->getName(hit.other);
+                const float len = otherName ? static_cast<float>(std::string(otherName).size()) : 0.f;
+                host_->setPosition(self, glm::vec3(len, hit.impulse, 0.f));
+            } else if (it->second.kind == "hit_mark") {
+                host_->setPosition(self, glm::vec3(99.f, 0.f, 0.f));
+            }
+            (void)err;
+            return true;
+        }
+
+    private:
+        struct Entry {
+            std::string kind;
+            int   counter = 0;
+            float speed = 0.f;
+            bool  startRan = false;
+        };
+        IScriptHost* host_ = nullptr;
+        uint64_t nextId_ = 1;
+        std::unordered_map<uint64_t, Entry> scripts_;
+    };
+
+    void ensureMockBackendRegistered() {
         RegisterBuiltinScriptBackends();
-        return ScriptBackendRegistry::IsRegistered("Lua");
+        if (!ScriptBackendRegistry::IsRegistered("Mock")) {
+            ScriptBackendRegistry::Register("Mock", [] {
+                return std::unique_ptr<IScriptBackend>(new MockScriptBackend());
+            });
+        }
     }
 
     // Fixture holding a registry, a world, and a name -> source table.
@@ -36,7 +221,7 @@ namespace {
         std::map<std::string, std::string> sources;
 
         ScriptFixture() {
-            RegisterBuiltinScriptBackends();
+            ensureMockBackendRegistered();
             world.SetSourceResolver([this](const std::string& p, std::string& out) {
                 auto it = sources.find(p);
                 if (it == sources.end()) return false;
@@ -56,6 +241,19 @@ namespace {
         glm::vec3 pos(entt::entity e) { return reg.get<Transform>(e).position; }
     };
 
+    // Scripted keyboard, same seam test_input_map uses.
+    class FakeInput : public InputMap {
+    public:
+        std::unordered_map<int, bool> keys;
+    protected:
+        bool pollKey(GLFWwindow*, int key) const override {
+            auto it = keys.find(key);
+            return it != keys.end() && it->second;
+        }
+        bool pollMouseButton(GLFWwindow*, int) const override { return false; }
+        bool pollGamepad(GLFWgamepadstate&) const override { return false; }
+    };
+
 } // namespace
 
 // ---------------------------------------------------------------- registry
@@ -66,6 +264,27 @@ TEST(ScriptRegistry, NullBackendIsAlwaysAvailable) {
     // still has a working scripting subsystem that does nothing.
     EXPECT_TRUE(ScriptBackendRegistry::IsRegistered("Null"));
     EXPECT_NE(ScriptBackendRegistry::Create("Null"), nullptr);
+}
+
+TEST(ScriptRegistry, LuaBackendIsRemovedAndDefaultPrefersCSharp) {
+    // ADR-026: C# is the lone authored scripting language and the default
+    // backend whenever CoreCLR is compiled in; Lua is removed.
+    RegisterBuiltinScriptBackends();
+    EXPECT_FALSE(ScriptBackendRegistry::IsRegistered("Lua"))
+        << "Lua backend is still registered after ADR-026 removed it";
+    EXPECT_EQ(ScriptBackendRegistry::Create("Lua"), nullptr)
+        << "ScriptBackendRegistry::Create(\"Lua\") must return nullptr";
+
+    const std::string def = DefaultScriptBackendName();
+    if (ScriptBackendRegistry::IsRegistered("CSharp")) {
+        EXPECT_EQ(def, "CSharp")
+            << "DefaultScriptBackendName() returned '" << def
+            << "' instead of 'CSharp' when CoreCLR is compiled in";
+    } else {
+        EXPECT_EQ(def, "Null")
+            << "DefaultScriptBackendName() returned '" << def
+            << "' instead of 'Null' when CoreCLR is absent";
+    }
 }
 
 TEST(ScriptRegistry, UnknownBackendFailsCleanly) {
@@ -90,9 +309,9 @@ TEST(ScriptRegistry, RegistrationIsIdempotent) {
 TEST(ScriptWorld, BuildsOneInstancePerScriptedEntity) {
     ScriptFixture f;
     ASSERT_TRUE(f.world.SetBackend("Null"));
-    f.sources["a.lua"] = "";
-    f.makeEntity("scripted1", "a.lua");
-    f.makeEntity("scripted2", "a.lua");
+    f.sources["a.cs"] = "";
+    f.makeEntity("scripted1", "a.cs");
+    f.makeEntity("scripted2", "a.cs");
     f.makeEntity("plain", nullptr);
 
     f.world.Build(f.reg);
@@ -103,9 +322,9 @@ TEST(ScriptWorld, BuildsOneInstancePerScriptedEntity) {
 TEST(ScriptWorld, MissingSourceFailsThatEntityOnly) {
     ScriptFixture f;
     ASSERT_TRUE(f.world.SetBackend("Null"));
-    f.sources["good.lua"] = "";
-    f.makeEntity("ok", "good.lua");
-    f.makeEntity("broken", "does_not_exist.lua");
+    f.sources["good.cs"] = "";
+    f.makeEntity("ok", "good.cs");
+    f.makeEntity("broken", "does_not_exist.cs");
 
     f.world.Build(f.reg);
     EXPECT_EQ(f.world.InstanceCount(), 2u);
@@ -116,40 +335,29 @@ TEST(ScriptWorld, MissingSourceFailsThatEntityOnly) {
 TEST(ScriptWorld, RebuildDoesNotLeaveStaleInstances) {
     ScriptFixture f;
     ASSERT_TRUE(f.world.SetBackend("Null"));
-    f.sources["a.lua"] = "";
-    f.makeEntity("one", "a.lua");
+    f.sources["a.cs"] = "";
+    f.makeEntity("one", "a.cs");
     f.world.Build(f.reg);
     ASSERT_EQ(f.world.InstanceCount(), 1u);
 
     // Mimic a bulk restore (play-stop / undo): clear and resurrect. Every
     // cached entity->instance pair is stale even though handles look alike.
     f.reg.clear();
-    f.makeEntity("one", "a.lua");
-    f.makeEntity("two", "a.lua");
+    f.makeEntity("one", "a.cs");
+    f.makeEntity("two", "a.cs");
     f.world.Rebuild(f.reg);
 
     EXPECT_EQ(f.world.InstanceCount(), 2u);
 }
 
-// -------------------------------------------------------------------- Lua
-
-TEST(LuaScripting, RunsStartAndUpdate) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, RunsStartAndUpdate) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-
-    f.sources["move.lua"] = R"(
-        function OnStart()
-            self:setPosition(vec3.new(1, 0, 0))
-        end
-        function OnUpdate(dt)
-            self:translate(vec3.new(0, dt, 0))
-        end
-    )";
-    const entt::entity e = f.makeEntity("mover", "move.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Move.cs"] = "move";
+    const entt::entity e = f.makeEntity("mover", "Move.cs");
 
     f.world.Build(f.reg);
-    ASSERT_EQ(f.world.FailedCount(), 0u) << "script failed to compile";
+    ASSERT_EQ(f.world.FailedCount(), 0u) << "script failed to load";
 
     f.world.Start(f.reg);
     EXPECT_FLOAT_EQ(f.pos(e).x, 1.0f);
@@ -160,12 +368,11 @@ TEST(LuaScripting, RunsStartAndUpdate) {
     EXPECT_EQ(f.world.FailedCount(), 0u);
 }
 
-TEST(LuaScripting, WritingATransformMarksItDirty) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, WritingATransformMarksItDirty) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["m.lua"] = "function OnStart() self:setPosition(vec3.new(5,5,5)) end";
-    const entt::entity e = f.makeEntity("m", "m.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Dirty.cs"] = "dirty";
+    const entt::entity e = f.makeEntity("m", "Dirty.cs");
 
     f.world.Build(f.reg);
     f.reg.get<Transform>(e).dirty = false; // simulate a resolved hierarchy
@@ -177,41 +384,28 @@ TEST(LuaScripting, WritingATransformMarksItDirty) {
     EXPECT_TRUE(f.reg.get<Transform>(e).dirty);
 }
 
-TEST(LuaScripting, EachEntityGetsItsOwnGlobals) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, EachEntityGetsItsOwnInstance) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-
-    // `counter` is a plain global. If instances shared one environment, both
-    // entities would increment the SAME counter and end up at 2 -- the single
-    // most surprising bug in a naive Lua integration.
-    f.sources["count.lua"] = R"(
-        counter = 0
-        function OnUpdate(dt)
-            counter = counter + 1
-            self:setPosition(vec3.new(counter, 0, 0))
-        end
-    )";
-    const entt::entity a = f.makeEntity("a", "count.lua");
-    const entt::entity b = f.makeEntity("b", "count.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Count.cs"] = "count";
+    const entt::entity a = f.makeEntity("a", "Count.cs");
+    const entt::entity b = f.makeEntity("b", "Count.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
     f.world.Update(f.reg, 0.1f);
 
     EXPECT_FLOAT_EQ(f.pos(a).x, 1.0f);
-    EXPECT_FLOAT_EQ(f.pos(b).x, 1.0f) << "entities are sharing a global environment";
+    EXPECT_FLOAT_EQ(f.pos(b).x, 1.0f) << "entities are sharing a script instance";
 }
 
-TEST(LuaScripting, SyntaxErrorIsReportedAndDisablesOnlyThatScript) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, CompileErrorIsReportedAndDisablesOnlyThatScript) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-
-    f.sources["bad.lua"]  = "function OnUpdate( this is not lua";
-    f.sources["good.lua"] = "function OnUpdate(dt) self:translate(vec3.new(1,0,0)) end";
-    f.makeEntity("bad", "bad.lua");
-    const entt::entity good = f.makeEntity("good", "good.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Bad.cs"]  = "compile_error";
+    f.sources["Good.cs"] = "step_x";
+    f.makeEntity("bad", "Bad.cs");
+    const entt::entity good = f.makeEntity("good", "Good.cs");
 
     f.world.Build(f.reg);
     EXPECT_EQ(f.world.FailedCount(), 1u);
@@ -223,17 +417,14 @@ TEST(LuaScripting, SyntaxErrorIsReportedAndDisablesOnlyThatScript) {
     EXPECT_FLOAT_EQ(f.pos(good).x, 1.0f);
 }
 
-TEST(LuaScripting, RuntimeErrorDisablesScriptAfterFirstFailure) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, RuntimeErrorDisablesScriptAfterFirstFailure) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-
-    // Compiles fine, explodes on the first call.
-    f.sources["boom.lua"] = "function OnUpdate(dt) error('kaboom') end";
-    f.makeEntity("boom", "boom.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Boom.cs"] = "boom";
+    f.makeEntity("boom", "Boom.cs");
 
     f.world.Build(f.reg);
-    EXPECT_EQ(f.world.FailedCount(), 0u) << "should compile cleanly";
+    EXPECT_EQ(f.world.FailedCount(), 0u) << "should load cleanly";
 
     f.world.Start(f.reg);
     f.world.ClearMessages();
@@ -248,31 +439,11 @@ TEST(LuaScripting, RuntimeErrorDisablesScriptAfterFirstFailure) {
     EXPECT_EQ(f.world.DrainMessages().size(), afterFirst) << "error is spamming";
 }
 
-TEST(LuaScripting, InfiniteLoopIsAbortedByInstructionLimit) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, DisabledScriptDoesNotRunButStillLoads) {
     ScriptFixture f;
-    ScriptSettings s;
-    s.instructionLimit = 100000; // small enough to trip fast
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    f.sources["hang.lua"] = "function OnUpdate(dt) while true do end end";
-    f.makeEntity("hang", "hang.lua");
-
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-    // If the limit does not work this test HANGS rather than fails -- which
-    // is exactly what would happen to the editor.
-    f.world.Update(f.reg, 0.1f);
-
-    EXPECT_EQ(f.world.FailedCount(), 1u) << "runaway loop was not aborted";
-}
-
-TEST(LuaScripting, DisabledScriptDoesNotRunButStillLoads) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["m.lua"] = "function OnUpdate(dt) self:translate(vec3.new(1,0,0)) end";
-    const entt::entity e = f.makeEntity("m", "m.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Step.cs"] = "step_x";
+    const entt::entity e = f.makeEntity("m", "Step.cs");
     f.reg.get<ScriptComponent>(e).enabled = false;
 
     f.world.Build(f.reg);
@@ -280,17 +451,16 @@ TEST(LuaScripting, DisabledScriptDoesNotRunButStillLoads) {
     f.world.Update(f.reg, 0.1f);
 
     EXPECT_FLOAT_EQ(f.pos(e).x, 0.0f) << "disabled script ran";
-    // Still loaded, so syntax errors surface in the editor immediately
-    // rather than only once the author remembers to tick the box.
+    // Still loaded, so errors surface in the editor immediately rather than
+    // only once the author remembers to tick the box.
     EXPECT_EQ(f.world.InstanceCount(), 1u);
 }
 
-TEST(LuaScripting, ScriptWithoutOnUpdateIsHarmless) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, ScriptWithoutOnUpdateIsHarmless) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["startonly.lua"] = "function OnStart() self:setPosition(vec3.new(2,0,0)) end";
-    const entt::entity e = f.makeEntity("s", "startonly.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["StartOnly.cs"] = "start_only";
+    const entt::entity e = f.makeEntity("s", "StartOnly.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -300,17 +470,11 @@ TEST(LuaScripting, ScriptWithoutOnUpdateIsHarmless) {
     EXPECT_EQ(f.world.FailedCount(), 0u) << "a missing hook must not be an error";
 }
 
-TEST(LuaScripting, FindByNameReachesAnotherEntity) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, FindByNameReachesAnotherEntity) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["seek.lua"] = R"(
-        function OnStart()
-            local t = find("target")
-            if t:valid() then self:setPosition(t:position()) end
-        end
-    )";
-    const entt::entity seeker = f.makeEntity("seeker", "seek.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Seek.cs"] = "seek";
+    const entt::entity seeker = f.makeEntity("seeker", "Seek.cs");
     const entt::entity target = f.makeEntity("target", nullptr);
     f.reg.get<Transform>(target).position = glm::vec3(7.f, 8.f, 9.f);
 
@@ -321,21 +485,13 @@ TEST(LuaScripting, FindByNameReachesAnotherEntity) {
     EXPECT_FLOAT_EQ(f.pos(seeker).z, 9.0f);
 }
 
-TEST(LuaScripting, LookupOfMissingEntityIsSafe) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, LookupOfMissingEntityIsSafe) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
     // Calling methods on a handle to nothing must be a no-op, not a crash:
     // scripts hold entity ids across frames and objects get destroyed.
-    f.sources["ghost.lua"] = R"(
-        function OnStart()
-            local g = find("nobody")
-            if not g:valid() then self:setPosition(vec3.new(-1,0,0)) end
-            g:setPosition(vec3.new(99,99,99))
-            local p = g:position()
-        end
-    )";
-    const entt::entity e = f.makeEntity("g", "ghost.lua");
+    f.sources["Ghost.cs"] = "ghost";
+    const entt::entity e = f.makeEntity("g", "Ghost.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -344,19 +500,14 @@ TEST(LuaScripting, LookupOfMissingEntityIsSafe) {
     EXPECT_FLOAT_EQ(f.pos(e).x, -1.0f);
 }
 
-TEST(LuaScripting, CollisionReachesBothSidesWithTheOtherEntity) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, CollisionReachesBothSidesWithTheOtherEntity) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
     // Each side records the OTHER entity's name length, proving the pairing
     // is not simply echoing `self` back.
-    f.sources["hit.lua"] = R"(
-        function OnCollision(c)
-            self:setPosition(vec3.new(#c.other:name(), c.impulse, 0))
-        end
-    )";
-    const entt::entity a = f.makeEntity("aaa", "hit.lua");     // 3 chars
-    const entt::entity b = f.makeEntity("bbbbb", "hit.lua");   // 5 chars
+    f.sources["Hit.cs"] = "hit_record";
+    const entt::entity a = f.makeEntity("aaa", "Hit.cs");     // 3 chars
+    const entt::entity b = f.makeEntity("bbbbb", "Hit.cs");   // 5 chars
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -367,12 +518,11 @@ TEST(LuaScripting, CollisionReachesBothSidesWithTheOtherEntity) {
     EXPECT_FLOAT_EQ(f.pos(a).y, 4.5f) << "impulse did not reach the script";
 }
 
-TEST(LuaScripting, DestroyHookFiresOnClear) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, DestroyHookFiresOnClear) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["d.lua"] = "function OnDestroy() self:setPosition(vec3.new(42,0,0)) end";
-    const entt::entity e = f.makeEntity("d", "d.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Destroy.cs"] = "destroy_mark";
+    const entt::entity e = f.makeEntity("d", "Destroy.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -382,15 +532,11 @@ TEST(LuaScripting, DestroyHookFiresOnClear) {
     EXPECT_FLOAT_EQ(f.pos(e).x, 42.0f);
 }
 
-TEST(LuaScripting, FixedUpdateIsSeparateFromUpdate) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, FixedUpdateIsSeparateFromUpdate) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["both.lua"] = R"(
-        function OnUpdate(dt)      self:translate(vec3.new(1, 0, 0)) end
-        function OnFixedUpdate(dt) self:translate(vec3.new(0, 1, 0)) end
-    )";
-    const entt::entity e = f.makeEntity("b", "both.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Both.cs"] = "both";
+    const entt::entity e = f.makeEntity("b", "Both.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -402,41 +548,16 @@ TEST(LuaScripting, FixedUpdateIsSeparateFromUpdate) {
     EXPECT_FLOAT_EQ(f.pos(e).y, 2.0f);
 }
 
-// --- input reaching Lua -----------------------------------------------------
-//
-// These exist because bouncer.lua's jump silently did nothing: "Jump" was
-// never bound, and an unbound action reads as false with no diagnostic.
-
-namespace {
-    // Scripted keyboard, same seam test_input_map uses.
-    class FakeInput : public InputMap {
-    public:
-        std::unordered_map<int, bool> keys;
-    protected:
-        bool pollKey(GLFWwindow*, int key) const override {
-            auto it = keys.find(key);
-            return it != keys.end() && it->second;
-        }
-        bool pollMouseButton(GLFWwindow*, int) const override { return false; }
-        bool pollGamepad(GLFWgamepadstate&) const override { return false; }
-    };
-} // namespace
-
-TEST(LuaScripting, PressReachesTheScriptFromTheFixedTick) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, PressReachesTheScriptFromTheFixedTick) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
 
     FakeInput in;
     BindDefaultActions(in);
     f.world.SetInput(&in);
 
-    // Counts jumps by moving +1 on X per press.
-    f.sources["j.lua"] =
-        "function OnFixedUpdate(dt)\n"
-        "  if input.pressed('Jump') then self:translate(vec3.new(1,0,0)) end\n"
-        "end\n";
-    const entt::entity e = f.makeEntity("jumper", "j.lua");
+    f.sources["Jump.cs"] = "jump_press";
+    const entt::entity e = f.makeEntity("jumper", "Jump.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -463,26 +584,18 @@ TEST(LuaScripting, PressReachesTheScriptFromTheFixedTick) {
     EXPECT_FLOAT_EQ(f.pos(e).x, 2.0f) << "press was dropped by a zero-tick frame";
 }
 
-TEST(LuaScripting, EveryScriptedEntitySeesTheSamePress) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, EveryScriptedEntitySeesTheSamePress) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
 
     FakeInput in;
     BindDefaultActions(in);
     f.world.SetInput(&in);
 
-    // Duplicating the shipped example onto several objects is the obvious
-    // thing to do with it. With a first-reader-wins latch only entity A ever
-    // jumped and B/C looked broken with nothing in the log.
-    f.sources["j.lua"] = R"(
-        function OnFixedUpdate(dt)
-            if input.pressed('Jump') then self:translate(vec3.new(1,0,0)) end
-        end
-    )";
-    const entt::entity a = f.makeEntity("a", "j.lua");
-    const entt::entity b = f.makeEntity("b", "j.lua");
-    const entt::entity c = f.makeEntity("c", "j.lua");
+    f.sources["Jump.cs"] = "jump_press";
+    const entt::entity a = f.makeEntity("a", "Jump.cs");
+    const entt::entity b = f.makeEntity("b", "Jump.cs");
+    const entt::entity c = f.makeEntity("c", "Jump.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -497,17 +610,16 @@ TEST(LuaScripting, EveryScriptedEntitySeesTheSamePress) {
     EXPECT_FLOAT_EQ(f.pos(c).x, 1.0f) << "third entity was starved of the press";
 }
 
-TEST(LuaScripting, UnboundActionWarnsOnceInsteadOfFailingSilently) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, UnboundActionWarnsOnceInsteadOfFailingSilently) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
 
     FakeInput in;
     BindDefaultActions(in); // deliberately does NOT bind "Fly"
     f.world.SetInput(&in);
 
-    f.sources["fly.lua"] = "function OnUpdate(dt) if input.down('Fly') then end end";
-    f.makeEntity("f", "fly.lua");
+    f.sources["Fly.cs"] = "unbound_fly";
+    f.makeEntity("f", "Fly.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -525,185 +637,24 @@ TEST(LuaScripting, UnboundActionWarnsOnceInsteadOfFailingSilently) {
     EXPECT_EQ(f.world.FailedCount(), 0u) << "an unbound action must not fail the script";
 }
 
-// --- sandbox hardening ------------------------------------------------------
-//
-// The Lua backend is the engine's trust boundary for untrusted script content
-// ("a shipped game may run scripts it did not author"). These pin the escapes
-// a security review found in the first cut.
-
-TEST(LuaSandbox, BytecodeLoadersAreRemovedByDefault) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua")); // default = untrusted config
-
-    // load/loadstring/loadfile/dofile are the primitives that execute
-    // UNVERIFIED bytecode (a memory-corruption vector in Lua 5.4) and read
-    // arbitrary files. They must not exist in the sandbox. A script that
-    // records which are present lets us assert all four are gone.
-    f.sources["probe.lua"] = R"(
-        function OnStart()
-            local present = 0
-            if load then present = present + 1 end
-            if loadstring then present = present + 1 end
-            if loadfile then present = present + 1 end
-            if dofile then present = present + 1 end
-            self:setPosition(vec3.new(present, 0, 0))
-        end
-    )";
-    const entt::entity e = f.makeEntity("p", "probe.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-
-    EXPECT_EQ(f.world.FailedCount(), 0u);
-    EXPECT_FLOAT_EQ(f.pos(e).x, 0.0f) << "a bytecode loader is still reachable";
-}
-
-TEST(LuaSandbox, LoadersReturnableWithUnsafeLibraries) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ScriptSettings s;
-    s.allowUnsafeLibraries = true; // trusted/editor config
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    f.sources["probe.lua"] =
-        "function OnStart() if load then self:setPosition(vec3.new(1,0,0)) end end";
-    const entt::entity e = f.makeEntity("p", "probe.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-
-    // Trusted content keeps the full language; the gate is opt-in, not a
-    // permanent amputation.
-    EXPECT_FLOAT_EQ(f.pos(e).x, 1.0f);
-}
-
-TEST(LuaSandbox, CoroutineLibraryIsWithheldByDefault) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-
-    // The instruction-limit hook is per-thread; a coroutine would run
-    // unbounded. Until every coroutine thread is hooked, the library stays out
-    // of untrusted content.
-    f.sources["co.lua"] =
-        "function OnStart() if coroutine == nil then self:setPosition(vec3.new(7,0,0)) end end";
-    const entt::entity e = f.makeEntity("c", "co.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-
-    EXPECT_FLOAT_EQ(f.pos(e).x, 7.0f) << "coroutine library is exposed to untrusted scripts";
-}
-
-TEST(LuaSandbox, PcalledInfiniteLoopStillAborts) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ScriptSettings s;
-    s.instructionLimit = 100000;
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    // The instruction-limit hook used to self-disarm before raising, so a
-    // pcall around the loop swallowed the error and the rest of the callback
-    // ran with no limit. Left armed, the post-pcall statement's abort escapes
-    // and the script fails cleanly. If this regresses the test HANGS, which is
-    // exactly the editor freeze the limit exists to prevent -- hence the
-    // suite-level TIMEOUT.
-    f.sources["evade.lua"] =
-        "function OnUpdate(dt)\n"
-        "  pcall(function() while true do end end)\n"
-        "  while true do end\n"
-        "end\n";
-    f.makeEntity("evade", "evade.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-    f.world.Update(f.reg, 0.1f);
-
-    EXPECT_EQ(f.world.FailedCount(), 1u) << "pcall defeated the instruction limit";
-}
-
-TEST(LuaSandbox, PathologicalPcallLoopIsBoundedByTimeBudget) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ScriptSettings s;
-    s.instructionLimit   = 100000; // short bursts -> frequent check-ins
-    s.callbackDeadlineMs = 100;    // abort within ~100ms of a runaway
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    // The residual the instruction limit ALONE cannot bound: a runaway loop
-    // wrapped in pcall AND looped around it. A Lua error cannot cross a pcall,
-    // so the inner pcall catches every instruction-limit abort and the outer
-    // loop retries -- pegging a core forever. The wall-clock budget closes the
-    // hole: once it is blown, the sandbox's pcall re-raises past every level.
-    // If this regresses the test HANGS rather than fails, which is exactly the
-    // freeze the budget exists to prevent -- hence the suite-level TIMEOUT.
-    f.sources["peg.lua"] =
-        "function OnUpdate(dt)\n"
-        "  while true do pcall(function() while true do end end) end\n"
-        "end\n";
-    f.makeEntity("peg", "peg.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-    f.world.Update(f.reg, 0.1f);
-
-    EXPECT_EQ(f.world.FailedCount(), 1u) << "pcall-in-a-loop was not bounded";
-}
-
-TEST(LuaSandbox, TimeBudgetDoesNotDisturbNormalPcall) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ScriptSettings s;
-    s.callbackDeadlineMs = 1000;
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    // A well-behaved script finishes in microseconds, far under budget, so the
-    // wrapped pcall must behave exactly like the real one: catch the error and
-    // let the caller carry on. Here the caught failure is turned into a normal
-    // result the script acts on, proving pcall still returns rather than aborts.
-    f.sources["catch.lua"] = R"(
-        function OnStart()
-            local ok, msg = pcall(function() error("boom") end)
-            if not ok then self:setPosition(vec3.new(3, 0, 0)) end
-        end
-    )";
-    const entt::entity e = f.makeEntity("c", "catch.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-
-    EXPECT_EQ(f.world.FailedCount(), 0u) << "an under-budget pcall must not abort";
-    EXPECT_FLOAT_EQ(f.pos(e).x, 3.0f) << "pcall did not catch as it should";
-}
-
-TEST(LuaSandbox, HugeAllocationErrorsRatherThanCrashing) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
-    ScriptFixture f;
-    ScriptSettings s;
-    s.memoryLimitBytes = 64ull * 1024 * 1024; // 64 MB ceiling
-    ASSERT_TRUE(f.world.SetBackend("Lua", s));
-
-    // A single C-library call the instruction hook cannot see. Without a
-    // capping allocator this ~2GB string OOMs the host process; with one it
-    // is an ordinary Lua error that fails just this script.
-    f.sources["oom.lua"] =
-        "function OnStart() local s = string.rep('x', 2000000000) end";
-    f.makeEntity("oom", "oom.lua");
-    f.world.Build(f.reg);
-    f.world.Start(f.reg);
-
-    EXPECT_EQ(f.world.FailedCount(), 1u) << "oversized allocation was not bounded";
-}
-
-TEST(LuaSandbox, ScriptPathTraversalIsRejected) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, ScriptPathTraversalIsRejected) {
     // Uses the REAL default resolver (no injected sources), so the containment
     // check in defaultResolve_ is what is under test.
     entt::registry reg;
     ScriptWorld world;
-    RegisterBuiltinScriptBackends();
+    ensureMockBackendRegistered();
     ScriptSettings s;
     s.scriptDirectory = "Exported/Scripts";
-    ASSERT_TRUE(world.SetBackend("Lua", s));
+    ASSERT_TRUE(world.SetBackend("Mock", s));
 
-    for (const char* evil : { "../../../etc/passwd",
-                              R"(..\..\windows\system32\x)",
-                              "/etc/shadow" }) {
+    std::vector<const char*> evilPaths = {
+        "../../../etc/passwd",
+        "/etc/shadow",
+    };
+#ifdef _WIN32
+    evilPaths.push_back(R"(..\..\windows\system32\x)");
+#endif
+    for (const char* evil : evilPaths) {
         reg.clear();
         const entt::entity e = reg.create();
         reg.emplace<Name>(e, Name{ "evil" });
@@ -719,20 +670,13 @@ TEST(LuaSandbox, ScriptPathTraversalIsRejected) {
 // A disabled script must be disabled for EVERY hook, not just the ticking
 // ones. Update and FixedUpdate checked ScriptComponent::enabled; collision
 // dispatch did not -- and Build deliberately loads disabled scripts (so their
-// syntax errors surface immediately), so the instance is fully live and its
-// OnCollision body really did run. A disabled script was the one thing in the
-// engine that still reacted to the world.
-TEST(LuaScripting, DisabledScriptDoesNotReceiveCollisions) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+// errors surface immediately), so the instance is fully live.
+TEST(ScriptWorld, DisabledScriptDoesNotReceiveCollisions) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["hit.lua"] = R"(
-        function OnCollision(c)
-            self:setPosition(vec3.new(99, 0, 0))
-        end
-    )";
-    const entt::entity off = f.makeEntity("off", "hit.lua");
-    const entt::entity on  = f.makeEntity("on",  "hit.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Hit.cs"] = "hit_mark";
+    const entt::entity off = f.makeEntity("off", "Hit.cs");
+    const entt::entity on  = f.makeEntity("on",  "Hit.cs");
     f.reg.get<ScriptComponent>(off).enabled = false;
 
     f.world.Build(f.reg);
@@ -750,17 +694,11 @@ TEST(LuaScripting, DisabledScriptDoesNotReceiveCollisions) {
 // Start() skips disabled instances and leaves `started` false, but the
 // Inspector's Enabled checkbox is live during Play, so ticking it used to run
 // OnUpdate against state OnStart never initialised.
-TEST(LuaScripting, EnablingMidSessionStartsBeforeTheFirstUpdate) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, EnablingMidSessionStartsBeforeTheFirstUpdate) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    // OnUpdate reads a field OnStart creates. Without the start, `speed` is nil
-    // and the arithmetic raises -- which is what a real script would do.
-    f.sources["late.lua"] = R"(
-        function OnStart() speed = 10 end
-        function OnUpdate(dt) self:translate(vec3.new(speed * dt, 0, 0)) end
-    )";
-    const entt::entity e = f.makeEntity("late", "late.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Late.cs"] = "late_start";
+    const entt::entity e = f.makeEntity("late", "Late.cs");
     f.reg.get<ScriptComponent>(e).enabled = false;
 
     f.world.Build(f.reg);
@@ -778,28 +716,12 @@ TEST(LuaScripting, EnablingMidSessionStartsBeforeTheFirstUpdate) {
         << "the script did not move as OnStart configured it";
 }
 
-// log() must name the entity that called it.
-//
-// `self` lives only in the per-instance sol::environment, but log/logWarn/
-// logError/print are bound at GLOBAL scope -- and a C function bound there
-// cannot see its caller\'s _ENV. sol::state_view::operator[] reads _G, where
-// `self` is never written, so every one of these read nil and every line in
-// the editor console came out attributed to "<entity>". With several scripts
-// logging, the console said nothing about which one was talking, which is the
-// entire reason IScriptHost::log takes an entity at all.
-TEST(LuaScripting, LogLinesNameTheCallingEntity) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, LogLinesNameTheCallingEntity) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["talk.lua"] = R"(
-        function OnUpdate(dt)
-            log("hello")
-            print("printed")
-            logWarn("careful")
-        end
-    )";
-    f.makeEntity("Turret", "talk.lua");
-    f.makeEntity("Door",   "talk.lua");
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Talk.cs"] = "talk";
+    f.makeEntity("Turret", "Talk.cs");
+    f.makeEntity("Door",   "Talk.cs");
 
     f.world.Build(f.reg);
     f.world.Start(f.reg);
@@ -817,9 +739,7 @@ TEST(LuaScripting, LogLinesNameTheCallingEntity) {
     }
 
     EXPECT_EQ(anonymous, 0)
-        << anonymous << " of " << msgs.size() << " log line(s) could not say which "
-           "entity wrote them -- the binding read _G[\"self\"], which is always nil";
-    // Three calls each, from two entities, and both sides attributed.
+        << anonymous << " of " << msgs.size() << " log line(s) could not say which entity wrote them";
     EXPECT_EQ(turret, 3) << "Turret's three log calls were not all attributed to it";
     EXPECT_EQ(door, 3)   << "Door's three log calls were not all attributed to it";
 }
@@ -836,15 +756,14 @@ TEST(LuaScripting, LogLinesNameTheCallingEntity) {
 //
 // The fix is to sort by ENTITY INDEX. Not the raw handle: version bits sit above
 // the index and reset on load.
-TEST(LuaScripting, ExecutionOrderIsByEntityIndexNotPoolOrder) {
-    if (!luaAvailable()) GTEST_SKIP() << "Lua backend not built";
+TEST(ScriptWorld, ExecutionOrderIsByEntityIndexNotPoolOrder) {
     ScriptFixture f;
-    ASSERT_TRUE(f.world.SetBackend("Lua"));
-    f.sources["noop.lua"] = "function OnUpdate(dt) end";
+    ASSERT_TRUE(f.world.SetBackend("Mock"));
+    f.sources["Noop.cs"] = "noop";
 
     std::vector<entt::entity> made;
     for (int i = 0; i < 6; ++i)
-        made.push_back(f.makeEntity(("e" + std::to_string(i)).c_str(), "noop.lua"));
+        made.push_back(f.makeEntity(("e" + std::to_string(i)).c_str(), "Noop.cs"));
 
     // PERMUTE THE POOL. Removing a component from the middle makes EnTT
     // swap_and_pop the LAST element into the hole, so pool order stops matching
@@ -872,4 +791,3 @@ TEST(LuaScripting, ExecutionOrderIsByEntityIndexNotPoolOrder) {
         << "scripts run in EnTT pool order, so removing an unrelated entity"
            " reorders gameplay";
 }
-

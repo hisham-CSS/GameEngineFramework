@@ -439,7 +439,7 @@ Arbitration rule: an asset click gives the Inspector to the asset view, but the 
 
 `Editor/src/panels/AssetBrowserPanel.cpp`. A view over the engine-owned `MyCoreEngine::AssetIndex`, rooted at `Exported`. Disk walking and rescan throttling for that root live in the index. A second root, **Scripting**, lists the C# sources.
 
-Layout: a toolbar with **Up**, **+ New** (C# behaviour, Lua script or folder), **Build C#**, **Refresh**, **Explorer**, **Validate**, an icon/list switch and a search box, then clickable breadcrumbs. Below that a folder tree on the left, a draggable splitter, and the selected folder's contents on the right.
+Layout: a toolbar with **Up**, **+ New** (C# behaviour or folder), **Build C#**, **Refresh**, **Explorer**, **Validate**, an icon/list switch and a search box, then clickable breadcrumbs. Below that a folder tree on the left, a draggable splitter, and the selected folder's contents on the right.
 
 | Item | Interaction |
 | --- | --- |
