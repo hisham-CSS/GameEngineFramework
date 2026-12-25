@@ -216,14 +216,42 @@ namespace MyCoreEngine {
                     return false;
                 }
 
-                // 2. Locate runtimeconfig.json and CatSplat.SDK.dll beside the assembly.
+                // 2. Locate runtimeconfig.json and CatSplat.SDK.dll beside the assembly,
+                //    falling back to `<exeDir>/Scripting/` for standalone binary installs
+                //    (ADR-027).
                 const std::filesystem::path absAsm = std::filesystem::absolute(gameAssemblyPath);
                 const std::filesystem::path dir = absAsm.parent_path();
+
+                std::filesystem::path exeScriptingDir;
+                {
+                    std::error_code ec;
+#ifdef _WIN32
+                    std::wstring exeBuf(32768, L'\0');
+                    const DWORD len = ::GetModuleFileNameW(nullptr, exeBuf.data(), static_cast<DWORD>(exeBuf.size()));
+                    if (len > 0 && len < exeBuf.size()) {
+                        exeBuf.resize(len);
+                        exeScriptingDir = std::filesystem::path(exeBuf).parent_path() / "Scripting";
+                    }
+#elif defined(__linux__)
+                    char exeBuf[4096] = {};
+                    const ssize_t len = ::readlink("/proc/self/exe", exeBuf, sizeof(exeBuf) - 1);
+                    if (len > 0) {
+                        exeBuf[len] = '\0';
+                        exeScriptingDir = std::filesystem::path(exeBuf).parent_path() / "Scripting";
+                    }
+#endif
+                    if (!exeScriptingDir.empty() && !std::filesystem::is_directory(exeScriptingDir, ec)) {
+                        exeScriptingDir.clear();
+                    }
+                }
 
                 std::filesystem::path runtimeConfig = absAsm;
                 runtimeConfig.replace_extension(".runtimeconfig.json");
                 if (!std::filesystem::exists(runtimeConfig)) {
                     runtimeConfig = dir / "CatSplat.SDK.runtimeconfig.json";
+                }
+                if (!std::filesystem::exists(runtimeConfig) && !exeScriptingDir.empty()) {
+                    runtimeConfig = exeScriptingDir / "CatSplat.SDK.runtimeconfig.json";
                 }
                 if (!std::filesystem::exists(runtimeConfig)) {
                     errOut = "CoreCLR: runtimeconfig.json not found beside " + absAsm.string();
@@ -232,11 +260,15 @@ namespace MyCoreEngine {
                 }
 
                 std::filesystem::path sdkDll = dir / "CatSplat.SDK.dll";
+                if (!std::filesystem::exists(sdkDll) && !exeScriptingDir.empty()) {
+                    sdkDll = exeScriptingDir / "CatSplat.SDK.dll";
+                }
                 if (!std::filesystem::exists(sdkDll)) {
                     errOut = "CoreCLR: CatSplat.SDK.dll not found beside " + absAsm.string();
                     initError = errOut;
                     return false;
                 }
+                const std::filesystem::path sdkSourceDir = sdkDll.parent_path();
 
                 // Shadow-copy CatSplat.SDK.dll + runtimeconfig.json into a per-process
                 // temp folder before HostFXR maps them, so Windows never locks the C#
@@ -261,12 +293,12 @@ namespace MyCoreEngine {
                                                        std::filesystem::copy_options::overwrite_existing, ec);
                         }
                         if (!ec) {
-                            const std::filesystem::path pdb = dir / "CatSplat.SDK.pdb";
+                            const std::filesystem::path pdb = sdkSourceDir / "CatSplat.SDK.pdb";
                             if (std::filesystem::exists(pdb, ec)) {
                                 std::filesystem::copy_file(pdb, shadowDir / "CatSplat.SDK.pdb",
                                                            std::filesystem::copy_options::overwrite_existing, ec);
                             }
-                            const std::filesystem::path deps = dir / "CatSplat.SDK.deps.json";
+                            const std::filesystem::path deps = sdkSourceDir / "CatSplat.SDK.deps.json";
                             if (std::filesystem::exists(deps, ec)) {
                                 std::filesystem::copy_file(deps, shadowDir / "CatSplat.SDK.deps.json",
                                                            std::filesystem::copy_options::overwrite_existing, ec);

@@ -35,8 +35,13 @@ if (WIN32)
 endif()
 
 target_compile_definitions(Launcher PRIVATE
-    CSE_BUILD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CSE_ENGINE_VERSION="${CSE_ENGINE_VERSION}"
 )
+if (NOT CSE_REDISTRIBUTABLE)
+    target_compile_definitions(Launcher PRIVATE
+        CSE_BUILD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+endif()
 
 set_target_properties(Launcher PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/build/bin/Debug

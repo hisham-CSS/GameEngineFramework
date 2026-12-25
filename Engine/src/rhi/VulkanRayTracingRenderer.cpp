@@ -1,4 +1,5 @@
 #include "VulkanRayTracingRenderer.h"
+#include "../core/Application.h"
 #include "ShaderCompiler.h"
 #include "../core/Components.h"
 #include "../core/Log.h"
@@ -1147,8 +1148,11 @@ namespace MyCoreEngine {
             return false;
         }
 
+        const std::string resolvedShader  = Application::ResolveAssetPath(shaderPath);
+        const std::string resolvedDenoise = Application::ResolveAssetPath(denoiseShaderPath);
+
         const auto compiledRt = ShaderCompiler::CompileFile(
-            shaderPath, "CSMain", ShaderStage::Compute, ShaderBytecodeFormat::SPIRV);
+            resolvedShader, "CSMain", ShaderStage::Compute, ShaderBytecodeFormat::SPIRV);
         if (!compiledRt.ok) {
             impl_->lastError = "Slang compile failed (" + shaderPath + "): " + compiledRt.diagnostics;
             CSE_LOG_ERROR("RHI", impl_->lastError);
@@ -1156,7 +1160,7 @@ namespace MyCoreEngine {
         }
 
         const auto compiledDenoise = ShaderCompiler::CompileFile(
-            denoiseShaderPath, "CSMain", ShaderStage::Compute, ShaderBytecodeFormat::SPIRV);
+            resolvedDenoise, "CSMain", ShaderStage::Compute, ShaderBytecodeFormat::SPIRV);
         if (!compiledDenoise.ok) {
             impl_->lastError = "Slang compile failed (" + denoiseShaderPath + "): " + compiledDenoise.diagnostics;
             CSE_LOG_ERROR("RHI", impl_->lastError);

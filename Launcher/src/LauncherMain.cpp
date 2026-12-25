@@ -1311,11 +1311,16 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    st.model.Load(st.configPath);
+    const bool loadedOk = st.model.Load(st.configPath);
     const int found = st.model.DiscoverLocalInstalls(st.exeDir, st.repoRoot);
-    st.saveConfig();
-    st.setStatus("Ready  -  " + std::to_string(found) + " engine install(s) detected, " +
-                 std::to_string(st.model.projects().size()) + " project(s) registered.");
+    if (loadedOk && st.model.safeToSave()) {
+        st.saveConfig();
+        st.setStatus("Ready  -  " + std::to_string(found) + " engine install(s) detected, " +
+                     std::to_string(st.model.projects().size()) + " project(s) registered.");
+    } else {
+        st.setStatus("Warning: could not parse hub.json (" + st.model.lastLoadError() +
+                     ") — file preserved on disk (read-only until fixed).", true);
+    }
 
     while (!glfwWindowShouldClose(window)) {
         glfwWaitEventsTimeout(0.05);
@@ -1355,7 +1360,11 @@ int main() {
         ImGui::TextColored(kAccent, "CAT SPLAT");
         if (st.fonts.heading) ImGui::PopFont();
         if (st.fonts.small) ImGui::PushFont(st.fonts.small);
+#ifdef CSE_ENGINE_VERSION
+        ImGui::TextColored(kMuted, "Engine Hub  v%s", CSE_ENGINE_VERSION);
+#else
         ImGui::TextColored(kMuted, "Engine Hub  v2.0");
+#endif
         if (st.fonts.small) ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(0, 14.0f * s));

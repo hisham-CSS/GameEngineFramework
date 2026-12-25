@@ -306,7 +306,7 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                 }
 
                 if (assets) {
-                    static char modelPath[260] = "Exported/Model/backpack.obj";
+                    static char modelPath[260] = "Exported/Model/plane.obj";
                     ImGui::InputText("##modelpath", modelPath, sizeof(modelPath));
                     ImGui::SameLine();
                     if (ImGui::SmallButton(mc->model ? "Replace" : "Load")) {

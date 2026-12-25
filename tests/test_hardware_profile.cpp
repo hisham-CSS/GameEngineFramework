@@ -250,3 +250,65 @@ TEST(HardwareProfile, ExportSteamDeckAndWebTemplates) {
     EXPECT_FALSE(webRep.ok);
     EXPECT_FALSE(webRep.errors.empty());
 }
+
+TEST(HardwareProfile, ExportStripsScriptingAndUnshippedAssetsAndCopiesFallbackRuntimeAssets) {
+    TempDir dir("cse_test_hw_export_hygiene");
+    const fs::path tmplDir = dir.path / "engine_install";
+    const fs::path projDir = dir.path / "minimal_game";
+    const fs::path outDir  = dir.path / "exported_game";
+
+    // Engine install template carries Player, Engine, Scripting/ SDK, and fallback Shaders/Fonts.
+    fs::create_directories(tmplDir / "Scripting");
+    fs::create_directories(tmplDir / "Exported" / "Shaders");
+    fs::create_directories(tmplDir / "Exported" / "Fonts");
+    { std::ofstream f(tmplDir / "Player.exe"); f << "PLAYER"; }
+    { std::ofstream f(tmplDir / "Engine.dll"); f << "ENGINE"; }
+    { std::ofstream f(tmplDir / "Scripting" / "CatSplat.SDK.dll"); f << "SDK"; }
+    { std::ofstream f(tmplDir / "Scripting" / "CatSplat.SDK.xml"); f << "<doc/>"; }
+    { std::ofstream f(tmplDir / "Scripting" / "CatSplat.Generators.dll"); f << "GEN"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "vertex.glsl"); f << "// engine vert"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "frag.glsl"); f << "// engine frag"; }
+    { std::ofstream f(tmplDir / "Exported" / "Fonts" / "Roboto.ttf"); f << "FONT"; }
+
+    // Minimal standalone project has NO copied shaders/fonts, one custom shader override,
+    // and an unshipped unlicensed backpack asset that must never land in the bundle.
+    fs::create_directories(projDir / "Exported" / "Shaders");
+    fs::create_directories(projDir / "Exported" / "Model");
+    { std::ofstream f(projDir / "Exported" / "scene.json"); f << R"({"version":1,"entities":[]})"; }
+    { std::ofstream f(projDir / "Exported" / "Shaders" / "frag.glsl"); f << "// custom game frag"; }
+    { std::ofstream f(projDir / "Exported" / "Model" / "backpack.obj"); f << "o backpack\n"; }
+
+    auto profile = HardwareBuildProfile::PresetWindowsX64Vulkan();
+    profile.templateDir = tmplDir.string();
+    profile.packAssetsIntoPak = false;
+
+    HardwareExportRequest req;
+    req.projectDir = projDir.string();
+    req.outputDir  = outDir.string();
+
+    const HardwarePackageReport rep = ExportHardwarePackage(profile, req);
+    ASSERT_TRUE(rep.ok) << (rep.errors.empty() ? "" : rep.errors[0]);
+
+    // Scripting/ (Generators, XML docs, SDK copy) must NOT leak into exported game bundles.
+    EXPECT_FALSE(fs::exists(outDir / "Scripting" / "CatSplat.Generators.dll"))
+        << "ExportHardwarePackage leaked Scripting/CatSplat.Generators.dll into game bundle";
+    EXPECT_FALSE(fs::exists(outDir / "Scripting" / "CatSplat.SDK.xml"))
+        << "ExportHardwarePackage leaked Scripting/CatSplat.SDK.xml into game bundle";
+
+    // Unlicensed unshipped assets (backpack.*) must be stripped.
+    EXPECT_FALSE(fs::exists(outDir / "Exported" / "Model" / "backpack.obj"))
+        << "ExportHardwarePackage shipped unlicensed Model/backpack.obj";
+
+    // Missing engine fallback shaders/fonts must be copied from templateDir/Exported/,
+    // while project overrides win.
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Exported" / "Shaders" / "vertex.glsl"))
+        << "ExportHardwarePackage did not copy fallback Exported/Shaders/vertex.glsl from engine install";
+    EXPECT_TRUE(fs::is_regular_file(outDir / "Exported" / "Fonts" / "Roboto.ttf"))
+        << "ExportHardwarePackage did not copy fallback Exported/Fonts/Roboto.ttf from engine install";
+    {
+        std::ifstream in(outDir / "Exported" / "Shaders" / "frag.glsl");
+        const std::string frag((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        EXPECT_NE(frag.find("custom game frag"), std::string::npos)
+            << "Project shader override was clobbered by engine fallback";
+    }
+}

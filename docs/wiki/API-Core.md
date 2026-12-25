@@ -35,6 +35,7 @@ Base class of every host. It owns the window, input, camera, jobs, renderer and 
 | `static std::string ResolveWorkingDirectoryPath(const std::vector<std::string>& args, const std::string& currentDir, const std::string& exeDir)` | Decides which directory holds `Exported`. Returns an empty string to stay put |
 | `static std::string ResolveStartupWorkingDirectory(int argc, char** argv)` | Applies that decision to the process |
 | `static std::string CurrentExecutableDirectory()` | Directory of the running program |
+| `static std::string ResolveAssetPath(const std::string& relativePath, const std::string& projectDir = {}, const std::string& engineDir = {})` | Checks the project directory first, then falls back to the running Engine install's `Exported/` directory so standalone projects need not duplicate default shaders, fonts, or layouts |
 
 ### Owned objects
 
@@ -438,7 +439,7 @@ The contents of `Exported/project.json`.
 |---|---|---|
 | `startupScene` | `"Exported/scene.json"` | Scene to boot |
 | `masterVolume` | `1.0` | Clamped to 0 to 1 on load |
-| `startupSceneFromBuild` | `false` | Set by a build. The player uses it only to choose a render backend |
+| `startupSceneFromBuild` | `false` | Set by a build or export. Outranks a linked title's front end at player boot |
 | `scriptBackend` | `""` | Script backend name. Empty means the default |
 | `renderBackend` | `"OpenGL"` | `"OpenGL"` or `"Vulkan"` |
 | `enableRayTracing` | `true` | Ray-traced reflections in the Vulkan renderer |
@@ -448,6 +449,7 @@ The contents of `Exported/project.json`.
 | `static const char* DefaultPath()` | `Exported/project.json` |
 | `bool Load(const std::string& path = DefaultPath())` | A missing file returns true and keeps the defaults. A bad file returns false and changes nothing |
 | `bool Save(const std::string& path = DefaultPath()) const` | Rewrites the whole file. Unknown keys are lost |
+| `static std::string ResolveBootScenePath(const std::string& cliScene, const std::string& titleFrontEnd, const ProjectSettings& settings, bool titleFrontEndExists = true)` | Resolves the player boot scene: CLI override, then `startupScene` when `startupSceneFromBuild` is true, then `titleFrontEnd` when present on disk, then `startupScene` |
 
 ## PathSandbox
 

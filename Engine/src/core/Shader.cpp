@@ -1,5 +1,6 @@
 #include <glad/glad.h>
 #include "Shader.h"
+#include "Application.h"
 #include "Core.h"
 
 #include <string>
@@ -55,9 +56,11 @@ namespace MyCoreEngine
         fShaderFile.exceptions(std::ifstream::failbit | std::ifstream::badbit);
         try
         {
-            // open files
-            vShaderFile.open(vertexPath);
-            fShaderFile.open(fragmentPath);
+            // open files (project directory first, falling back to Engine install Exported/)
+            const std::string resolvedVert = Application::ResolveAssetPath(vertexPath ? vertexPath : "");
+            const std::string resolvedFrag = Application::ResolveAssetPath(fragmentPath ? fragmentPath : "");
+            vShaderFile.open(resolvedVert);
+            fShaderFile.open(resolvedFrag);
             std::stringstream vShaderStream, fShaderStream;
             // read file's buffer contents into streams
             vShaderStream << vShaderFile.rdbuf();

@@ -1374,6 +1374,38 @@ The first step on any traced item is the failing test.
   `engine.quantized_sources`, which a save does not update, and the save goes to
   the staged copy, which the next staging can overwrite.
 
+**Open: standalone Hub & Engine distribution ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))**
+
+- `[~]` **EV2.18 Source-free Engine & standalone project runtime (also closes EV2.2, EV2.4, EV2.9).** *(M)*
+  Antigravity, 2026-12-24 — [ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md).
+  Add `-DCSE_TITLE=UntitledFighter|NONE` and `-DCSE_REDISTRIBUTABLE=ON` +
+  `-DCSE_ENGINE_VERSION`; fix `PlayerMain.cpp` boot order (`EV2.2`) via pure
+  `ProjectSettings::ResolveBootScenePath`; add `Application::ResolveAssetPath`
+  engine-install fallback so standalone projects need not duplicate engine
+  shaders/fonts/layouts; resolve `AssetCooker` from exe dir (`ResolveSiblingToolPath`);
+  add `<exeDir>/Scripting/` fallback to `CoreClrScriptBackend`; strip `Scripting/`
+  and `Player/unshipped_assets.txt` on export and bundle required engine fallback
+  shaders/fonts; add `Launcher` to `app_runtime_deps`, Linux `$ORIGIN` RPATH +
+  `.so` install rules (`EV2.4`), `HubModel` `engine_manifest.json` + `Scripting/`
+  SDK detection, and fail-closed `hub.json` loading (`EV2.9`); preserve args in
+  `RelaunchCurrentExecutable`. **Done when:** new unit tests cover boot scene
+  precedence, engine asset fallback, sibling tool resolution, export stripping +
+  unlicensed-asset exclusion, and malformed `hub.json` preservation; revert proof
+  fails; all four presets + `-DCSE_TITLE=NONE` build; all gates green.
+- `[ ]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow.** *(M)*
+  Add a distribution packaging script under `scripts/` (with `--self-test`) to
+  package title-free `CatSplatEngine`, Engine-DLL-free `CatSplatHub`, standalone
+  `CatSplatSample-Platformer` project zip, `engine_manifest.json`,
+  `hub_version.json`, `release_manifest.json`, and `SHA256SUMS.txt` with
+  automated licence/layout verification; add a GitHub Release workflow under
+  `.github/workflows/` (Windows + Linux x64 builds on `v*` tag or `workflow_dispatch`).
+- `[ ]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
+  Add pure tested `HubUpdater` (SemVer comparison, GitHub Releases API +
+  `release_manifest.json` parser, inline C++17 SHA-256, managed installs
+  directory, one-click sample project zip import, project engine-version
+  switching) + zero-vcpkg OS transport (`WinHTTP`/`curl` + `tar`, detached
+  Hub self-update swap-and-relaunch, `.NET 10 SDK` check) and wire into Hub UI.
+
 **Open: claims in ADR-024 that no code backs yet**
 
 - `[ ]` **EV2.13 Decide each: build it or drop it.** DX12; WebGPU (the backend reports

@@ -340,13 +340,27 @@ namespace hub {
     }
 
     bool HubModel::Load(const fs::path& configPath) {
+        std::error_code ec;
+        if (!fs::exists(configPath, ec)) {
+            lastLoadStatus_ = HubLoadStatus::Missing;
+            lastLoadError_.clear();
+            return true; // fresh install: empty lists are valid
+        }
+
         std::ifstream in(configPath);
         if (!in.is_open()) {
-            return true; // fresh install: empty lists are valid
+            lastLoadStatus_ = HubLoadStatus::Malformed;
+            lastLoadError_  = "Could not open " + configPath.string();
+            return false;
         }
 
         try {
             const nlohmann::json root = nlohmann::json::parse(in);
+            if (!root.is_object()) {
+                lastLoadStatus_ = HubLoadStatus::Malformed;
+                lastLoadError_  = "hub.json root must be a JSON object";
+                return false;
+            }
             std::vector<EngineInstall> loadedInstalls;
             std::vector<HubProject>    loadedProjects;
 
@@ -356,6 +370,7 @@ namespace hub {
                     inst.id              = j.value("id", "");
                     inst.name            = j.value("name", "");
                     inst.version         = j.value("version", "2.0");
+                    inst.channel         = j.value("channel", "local");
                     inst.binDir          = j.value("binDir", "");
                     inst.editorExe       = j.value("editorExe", "");
                     inst.playerExe       = j.value("playerExe", "");
@@ -364,6 +379,7 @@ namespace hub {
                     inst.hasStagedAssets = j.value("hasStagedAssets", false);
                     inst.isDefault       = j.value("isDefault", false);
                     inst.autoDetected    = j.value("autoDetected", false);
+                    inst.managedByHub    = j.value("managedByHub", false);
                     if (!inst.binDir.empty() && !inst.editorExe.empty()) {
                         if (inst.id.empty()) inst.id = sanitizeSlug(inst.name);
                         loadedInstalls.push_back(std::move(inst));
@@ -395,13 +411,24 @@ namespace hub {
             projects_ = std::move(loadedProjects);
             RefreshProjectStatus();
             ensureDefaultInstall_();
+            lastLoadStatus_ = HubLoadStatus::Ok;
+            lastLoadError_.clear();
             return true;
+        } catch (const std::exception& ex) {
+            lastLoadStatus_ = HubLoadStatus::Malformed;
+            lastLoadError_  = ex.what();
+            return false;
         } catch (...) {
+            lastLoadStatus_ = HubLoadStatus::Malformed;
+            lastLoadError_  = "Unknown parse error reading hub.json";
             return false;
         }
     }
 
     bool HubModel::Save(const fs::path& configPath) const {
+        if (!safeToSave()) {
+            return false;
+        }
         std::error_code ec;
         if (configPath.has_parent_path()) {
             fs::create_directories(configPath.parent_path(), ec);
@@ -416,6 +443,7 @@ namespace hub {
                 {"id",              inst.id},
                 {"name",            inst.name},
                 {"version",         inst.version},
+                {"channel",         inst.channel},
                 {"binDir",          inst.binDir},
                 {"editorExe",       inst.editorExe},
                 {"playerExe",       inst.playerExe},
@@ -423,7 +451,8 @@ namespace hub {
                 {"hasCSharp",       inst.hasCSharp},
                 {"hasStagedAssets", inst.hasStagedAssets},
                 {"isDefault",       inst.isDefault},
-                {"autoDetected",    inst.autoDetected}
+                {"autoDetected",    inst.autoDetected},
+                {"managedByHub",    inst.managedByHub}
             });
         }
         root["installs"] = std::move(installsArr);
@@ -485,12 +514,40 @@ namespace hub {
             ? ("Cat Splat Engine (" + configLabel + ")")
             : ("Cat Splat Engine (" + presetLabel + " / " + configLabel + ")");
         inst.version = configLabel.empty() ? "2.0-local" : ("2.0-" + configLabel);
+        inst.channel = "local";
         inst.id = sanitizeSlug(presetLabel.empty() ? configLabel : (presetLabel + "-" + configLabel));
+
+        // Read optional redistributable engine_manifest.json (ADR-027) for
+        // authoritative version, display name, and channel metadata.
+        const fs::path manifestPath = dir / "engine_manifest.json";
+        if (fs::is_regular_file(manifestPath, ec)) {
+            std::ifstream mf(manifestPath);
+            if (mf.is_open()) {
+                try {
+                    const nlohmann::json mj = nlohmann::json::parse(mf);
+                    if (mj.is_object()) {
+                        const std::string mv = mj.value("version", "");
+                        const std::string mn = mj.value("name", "");
+                        const std::string mc = mj.value("channel", "");
+                        if (!mv.empty()) {
+                            inst.version = mv;
+                            inst.id = sanitizeSlug("engine-" + mv);
+                        }
+                        if (!mn.empty()) inst.name = mn;
+                        if (!mc.empty()) inst.channel = mc;
+                    }
+                } catch (...) {
+                    // Malformed manifest falls back to directory-derived metadata.
+                }
+            }
+        }
 
         inst.hasStagedAssets = fs::is_directory(dir / "Exported", ec);
         inst.hasVulkan = fs::is_regular_file(dir / kSlangLibName, ec) ||
                          fs::is_regular_file(dir / "Exported" / "Shaders" / "rt_scene_v2.slang", ec);
-        inst.hasCSharp = fs::is_regular_file(dir / kNethostLibName, ec) ||
+        inst.hasCSharp = (fs::is_regular_file(dir / "Scripting" / "CatSplat.SDK.dll", ec) &&
+                          fs::is_regular_file(dir / "Scripting" / "CatSplat.Generators.dll", ec)) ||
+                         fs::is_regular_file(dir / kNethostLibName, ec) ||
                          fs::is_regular_file(dir / "CatSplat.SDK.dll", ec) ||
                          fs::is_directory(dir / "Exported" / "Scripts", ec);
         inst.autoDetected = autoDetected;
@@ -1085,8 +1142,9 @@ namespace hub {
             const std::string ext = lowerStr(rel.extension().string());
 
             const bool isDevOnly =
-                top == "exported" || top == "layouts" ||
+                top == "exported" || top == "layouts" || top == "scripting" ||
                 ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".ini" ||
+                fn == "engine_manifest.json" || fn == "hub_version.json" ||
                 fn == "editor.exe" || fn == "editor" ||
                 fn == "launcher.exe" || fn == "launcher" ||
                 fn == "assetcooker.exe" || fn == "assetcooker" ||
@@ -1109,15 +1167,97 @@ namespace hub {
             if (!ec) sum.totalBytes += sz;
         }
 
-        // 2. Copy project's Exported/ directory (pruning .import and build.json sidecars)
+        auto isExcludedExportAsset = [&](const fs::path& relUnderExported) -> bool {
+            const std::string fn  = lowerStr(relUnderExported.filename().string());
+            const std::string ext = lowerStr(relUnderExported.extension().string());
+            if (ext == ".import" || fn == "build.json" || fn == ".csebuild") return true;
+            const std::string relNorm = lowerStr(relUnderExported.generic_string());
+            static const char* kUnshipped[] = {
+                "model/backpack.obj",
+                "model/backpack.mtl",
+                "model/ao.jpg",
+                "model/diffuse.jpg",
+                "model/normal.png",
+                "model/roughness.jpg",
+                "model/specular.jpg",
+                "model/source_attribution.txt",
+            };
+            for (const char* u : kUnshipped) {
+                if (relNorm == u) return true;
+            }
+            return false;
+        };
+
+        auto isBuiltinEngineRuntimeAsset = [&](const fs::path& relUnderExported) -> bool {
+            const std::string relNorm = lowerStr(relUnderExported.generic_string());
+            static const char* kBuiltins[] = {
+                "shaders/vertex.glsl",
+                "shaders/frag.glsl",
+                "shaders/prepass_frag.glsl",
+                "shaders/shadow_depth_vert.glsl",
+                "shaders/shadow_depth_frag.glsl",
+                "shaders/tonemap_vert.glsl",
+                "shaders/tonemap_frag.glsl",
+                "shaders/bloom_bright_frag.glsl",
+                "shaders/bloom_blur_frag.glsl",
+                "shaders/bloom_composite_frag.glsl",
+                "shaders/brdf_lut_frag.glsl",
+                "shaders/colorgrade_frag.glsl",
+                "shaders/cube_capture_vert.glsl",
+                "shaders/equirect_to_cube_frag.glsl",
+                "shaders/fxaa_frag.glsl",
+                "shaders/irradiance_conv_frag.glsl",
+                "shaders/outline_frag.glsl",
+                "shaders/prefilter_frag.glsl",
+                "shaders/procedural_sky_frag.glsl",
+                "shaders/skybox_vert.glsl",
+                "shaders/skybox_frag.glsl",
+                "shaders/vignette_frag.glsl",
+                "shaders/sprite2d_vert.glsl",
+                "shaders/sprite2d_frag.glsl",
+                "shaders/sprite2d_box_vert.glsl",
+                "shaders/sprite2d_box_frag.glsl",
+                "shaders/pbr_v2.slang",
+                "shaders/rt_scene_v2.slang",
+                "shaders/rt_shadows_v2.slang",
+                "shaders/rt_temporal_denoise.slang",
+                "fonts/roboto.ttf",
+                "fonts/license-roboto.txt",
+            };
+            for (const char* b : kBuiltins) {
+                if (relNorm == b) return true;
+            }
+            return false;
+        };
+
+        // 2. Copy missing built-in engine shaders/fonts from templateDir/Exported/ first
+        //    so minimal standalone projects ship self-contained (never leaking demo-only
+        //    files), then overlay the project's Exported/ directory on top.
         const fs::path dstExported = outputDir / "Exported";
         fs::create_directories(dstExported, ec);
+        const fs::path tmplExported = tmplDir / "Exported";
+        for (const char* fallbackDir : { "Shaders", "Fonts" }) {
+            const fs::path fbSrc = tmplExported / fallbackDir;
+            if (!fs::is_directory(fbSrc, ec)) continue;
+            for (const auto& entry : fs::recursive_directory_iterator(fbSrc, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const fs::path rel = fs::relative(entry.path(), tmplExported, ec);
+                if (!isBuiltinEngineRuntimeAsset(rel) || isExcludedExportAsset(rel)) continue;
+                if (fs::exists(srcExported / rel, ec)) continue;
+                const fs::path dst = dstExported / rel;
+                if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+                fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+                if (!ec) {
+                    sum.assetFiles++;
+                    const auto sz = fs::file_size(dst, ec);
+                    if (!ec) sum.totalBytes += sz;
+                }
+            }
+        }
         for (const auto& entry : fs::recursive_directory_iterator(srcExported, ec)) {
             if (!entry.is_regular_file(ec)) continue;
             const fs::path rel = fs::relative(entry.path(), srcExported, ec);
-            const std::string fn  = lowerStr(rel.filename().string());
-            const std::string ext = lowerStr(rel.extension().string());
-            if (ext == ".import" || fn == "build.json" || fn == ".csebuild") {
+            if (isExcludedExportAsset(rel)) {
                 sum.strippedFiles++;
                 continue;
             }

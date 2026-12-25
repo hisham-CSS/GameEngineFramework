@@ -135,23 +135,39 @@ install(TARGETS PlayerDebug RUNTIME DESTINATION .
 # and its whole purpose is to copy whatever is there rather than a list that can
 # drift. A hand-written list is what stage_runtime_dlls.cmake already records
 # being wrong by four DLLs.
-install(CODE "
-  set(_dlldir \"${CMAKE_BINARY_DIR}/build/bin/\${CMAKE_INSTALL_CONFIG_NAME}\")
-  file(GLOB _runtime_dlls \"\${_dlldir}/*.dll\")
-  if(_runtime_dlls)
-    list(LENGTH _runtime_dlls _n)
-    message(STATUS \"Bundling \${_n} runtime DLL(s) from \${_dlldir}\")
-    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}\" TYPE SHARED_LIBRARY
-         FILES \${_runtime_dlls})
-  else()
-    message(FATAL_ERROR
-      \"No runtime DLLs in \${_dlldir}, so this bundle would not start: the \"
-      \"loader would fail on glfw3.dll or assimp before main() runs. That \"
-      \"directory is populated by the app_runtime_deps target, so the usual \"
-      \"cause is installing a configuration that was never built. Build \"
-      \"configuration '\${CMAKE_INSTALL_CONFIG_NAME}' first.\")
-  endif()
-")
+if (WIN32)
+    install(CODE "
+      set(_dlldir \"${CMAKE_BINARY_DIR}/build/bin/\${CMAKE_INSTALL_CONFIG_NAME}\")
+      file(GLOB _runtime_dlls \"\${_dlldir}/*.dll\")
+      if(_runtime_dlls)
+        list(LENGTH _runtime_dlls _n)
+        message(STATUS \"Bundling \${_n} runtime DLL(s) from \${_dlldir}\")
+        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}\" TYPE SHARED_LIBRARY
+             FILES \${_runtime_dlls})
+      else()
+        message(FATAL_ERROR
+          \"No runtime DLLs in \${_dlldir}, so this bundle would not start: the \"
+          \"loader would fail on glfw3.dll or assimp before main() runs. That \"
+          \"directory is populated by the app_runtime_deps target, so the usual \"
+          \"cause is installing a configuration that was never built. Build \"
+          \"configuration '\${CMAKE_INSTALL_CONFIG_NAME}' first.\")
+      endif()
+    ")
+else()
+    # EV2.4: on Linux/macOS, Engine (libEngine.so) and Wasmtime already have
+    # explicit install() rules; bundle any additional shared libraries staged
+    # beside them without failing when none are extra.
+    install(CODE "
+      set(_sodir \"${CMAKE_BINARY_DIR}/build/bin/\${CMAKE_INSTALL_CONFIG_NAME}\")
+      file(GLOB _runtime_sos \"\${_sodir}/*.so*\" \"\${_sodir}/*.dylib\")
+      if(_runtime_sos)
+        list(LENGTH _runtime_sos _n)
+        message(STATUS \"Bundling \${_n} runtime shared library file(s) from \${_sodir}\")
+        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}\" TYPE SHARED_LIBRARY
+             FILES \${_runtime_sos})
+      endif()
+    ")
+endif()
 
 # The CONTENT rules stay unconditional: every profile's bundle needs the same
 # assets, and only the executable differs between them.

@@ -52,6 +52,16 @@ namespace MyCoreEngine
 		// Returns the directory containing the currently running executable.
 		static std::string CurrentExecutableDirectory();
 
+		// Resolves a relative engine/game asset path (for example
+		// "Exported/Shaders/vertex.glsl") by checking the active project
+		// directory (cwd when `projectDir` is empty) first, then falling back
+		// to the running Engine install directory (`CurrentExecutableDirectory()`
+		// when `engineDir` is empty). Lets standalone projects omit copies of
+		// built-in engine shaders, fonts, and layouts while allowing overrides.
+		static std::string ResolveAssetPath(const std::string& relativePath,
+		                                    const std::string& projectDir = {},
+		                                    const std::string& engineDir = {});
+
 		bool isVulkanWindow() const { return window_.isVulkanWindow(); }
 
 		Application(const Application&) = delete;

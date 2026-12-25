@@ -337,13 +337,16 @@ namespace MyCoreEngine {
         bool isDevOnlyTemplateEntry(const fs::path& relPath, bool hasShippingPlayer, bool stripEditor) {
             if (relPath.empty()) return true;
             const std::string topDir = toLowerCopy(relPath.begin()->string());
-            // Never copy the engine's own staged demo Exported/ or Layouts/ into a game bundle
-            if (topDir == "exported" || topDir == "layouts") return true;
+            // Never copy the engine's own staged demo Exported/, Layouts/, or
+            // dev-time Scripting/ (Roslyn generators, XML docs, SDK copy) into a
+            // shipped game bundle.
+            if (topDir == "exported" || topDir == "layouts" || topDir == "scripting") return true;
 
             const std::string name = toLowerCopy(relPath.filename().string());
             const std::string ext  = toLowerCopy(relPath.extension().string());
 
-            if (ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".ini") {
+            if (ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".ini" ||
+                name == "engine_manifest.json" || name == "hub_version.json") {
                 return true;
             }
             if (stripEditor) {
@@ -359,11 +362,69 @@ namespace MyCoreEngine {
             return false;
         }
 
+        bool isBuiltinEngineRuntimeAsset(const fs::path& relUnderExported) {
+            const std::string relNorm = toLowerCopy(relUnderExported.generic_string());
+            static const char* kBuiltins[] = {
+                "shaders/vertex.glsl",
+                "shaders/frag.glsl",
+                "shaders/prepass_frag.glsl",
+                "shaders/shadow_depth_vert.glsl",
+                "shaders/shadow_depth_frag.glsl",
+                "shaders/tonemap_vert.glsl",
+                "shaders/tonemap_frag.glsl",
+                "shaders/bloom_bright_frag.glsl",
+                "shaders/bloom_blur_frag.glsl",
+                "shaders/bloom_composite_frag.glsl",
+                "shaders/brdf_lut_frag.glsl",
+                "shaders/colorgrade_frag.glsl",
+                "shaders/cube_capture_vert.glsl",
+                "shaders/equirect_to_cube_frag.glsl",
+                "shaders/fxaa_frag.glsl",
+                "shaders/irradiance_conv_frag.glsl",
+                "shaders/outline_frag.glsl",
+                "shaders/prefilter_frag.glsl",
+                "shaders/procedural_sky_frag.glsl",
+                "shaders/skybox_vert.glsl",
+                "shaders/skybox_frag.glsl",
+                "shaders/vignette_frag.glsl",
+                "shaders/sprite2d_vert.glsl",
+                "shaders/sprite2d_frag.glsl",
+                "shaders/sprite2d_box_vert.glsl",
+                "shaders/sprite2d_box_frag.glsl",
+                "shaders/pbr_v2.slang",
+                "shaders/rt_scene_v2.slang",
+                "shaders/rt_shadows_v2.slang",
+                "shaders/rt_temporal_denoise.slang",
+                "fonts/roboto.ttf",
+                "fonts/license-roboto.txt",
+            };
+            for (const char* b : kBuiltins) {
+                if (relNorm == b) return true;
+            }
+            return false;
+        }
+
         bool isExcludedAssetSidecar(const fs::path& relUnderExported) {
             const std::string name = toLowerCopy(relUnderExported.filename().string());
             const std::string ext  = toLowerCopy(relUnderExported.extension().string());
             if (ext == ".import" || name == "build.json" || name == ".csebuild") {
                 return true;
+            }
+            // ADR-019 D10 / EV2.3: never ship unlicenced assets listed in
+            // Player/unshipped_assets.txt.
+            const std::string relNorm = toLowerCopy(relUnderExported.generic_string());
+            static const char* kUnshipped[] = {
+                "model/backpack.obj",
+                "model/backpack.mtl",
+                "model/ao.jpg",
+                "model/diffuse.jpg",
+                "model/normal.png",
+                "model/roughness.jpg",
+                "model/specular.jpg",
+                "model/source_attribution.txt",
+            };
+            for (const char* u : kUnshipped) {
+                if (relNorm == u) return true;
             }
             return false;
         }
@@ -487,10 +548,32 @@ namespace MyCoreEngine {
             if (!norm.empty()) allowedScenes.insert(toLowerCopy(norm));
         }
 
-        // 2. Copy project's Exported/ assets (pruning .import, build.json, excluded scenes)
+        // 2. Copy missing built-in engine runtime shaders/fonts from templateDir/Exported
+        //    so minimal standalone projects that rely on engine defaults ship self-contained
+        //    (never copying demo-only files), then overlay the project's Exported/ assets on
+        //    top (pruning .import, build.json, unlicensed unshipped assets, and excluded scenes).
         const fs::path dstExported = fs::path(request.outputDir) / "Exported";
         if (request.includeLooseAssets || !profile.packAssetsIntoPak) {
             fs::create_directories(dstExported, ec);
+            const fs::path tmplExported = fs::path(profile.templateDir) / "Exported";
+            for (const char* fallbackDir : { "Shaders", "Fonts" }) {
+                const fs::path fbSrc = tmplExported / fallbackDir;
+                if (!fs::is_directory(fbSrc, ec)) continue;
+                for (const auto& entry : fs::recursive_directory_iterator(fbSrc, ec)) {
+                    if (!entry.is_regular_file(ec)) continue;
+                    const fs::path rel = fs::relative(entry.path(), tmplExported, ec);
+                    if (!isBuiltinEngineRuntimeAsset(rel) || isExcludedAssetSidecar(rel)) continue;
+                    if (fs::exists(srcExported / rel, ec)) continue; // project override wins
+                    const fs::path dst = dstExported / rel;
+                    if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+                    fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        rep.assetFilesCopied++;
+                        const auto sz = fs::file_size(dst, ec);
+                        if (!ec) rep.totalBytes += sz;
+                    }
+                }
+            }
             for (const auto& entry : fs::recursive_directory_iterator(srcExported, ec)) {
                 if (!entry.is_regular_file(ec)) continue;
                 const fs::path rel = fs::relative(entry.path(), srcExported, ec);

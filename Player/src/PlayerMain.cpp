@@ -23,6 +23,7 @@
 // is linked; see the composition block in the root CMakeLists.txt.
 #include "Engine.h"
 
+#include <filesystem>
 #include <fstream>   // "does project.json exist" — see the boot order in Run()
 #include <iostream>
 #include <string>
@@ -229,49 +230,37 @@ public:
         }
 #endif
 
-        // ---- what this boots, in order --------------------------------------
+        // ---- what this boots, in order (EV2.2) ------------------------------
         //
-        //   1. a scene named on the COMMAND LINE -- the first argument that does
-        //      not begin with `--` (sceneArgument, above; the `--key value`
-        //      pairs are a title's to read). It beats everything, including a
-        //      linked title, because somebody debugging a scene must not have
-        //      to uninstall the game to open it. commandLine() is captured
-        //      portably by Main.h (argv), so it works on Windows and Linux alike.
-        //   2. the TITLE's front end, if one is linked.
-        //   3. project.json's startupScene, i.e. exactly what this did before.
-        //
-        // THE TITLE BEATS project.json, and that is the interesting one because
-        // project.json is EDITOR-WRITTEN: a designer really can set a startup
-        // scene in the editor and be overruled here. It is still the right
-        // order. project.json is a HOST setting that predates titles and its
-        // default (`Exported/scene.json`) is the engine's demo, so letting it win
-        // would mean a shipped game boots the backpack room whenever anyone ever
-        // pressed "Set Current Scene as Player Startup" -- a game that fails to
-        // start itself because of a preference nobody remembers setting. The
-        // command line is the deliberate act, so the command line is what wins.
-        //
-        // AND THE LOSING CASE SAYS SO. A setting that is read, ignored and never
-        // mentioned is the same failure as the staging step that silently kept a
-        // stale scene: the file is visibly right and the running game disagrees
-        // with it, with nothing anywhere to explain the gap.
-        std::string scenePath = sceneArgument(commandLine());
-        const bool fromCommandLine = !scenePath.empty();
-        if (scenePath.empty()) scenePath = titleFrontEnd;
-        if (scenePath.empty()) scenePath = settings.startupScene;
+        //   1. a scene named on the COMMAND LINE -- always wins.
+        //   2. project.json's startupScene when `startupSceneFromBuild` is true
+        //      (a build/export manifest explicitly chose this project's boot scene).
+        //   3. the TITLE's front end, if one is linked AND its scene file exists
+        //      under this project's Exported/ directory (a standalone Hub project
+        //      without fighter assets must not fail looking for the fighter menu).
+        //   4. project.json's startupScene fallback.
+        const std::string cliScene = sceneArgument(commandLine());
+        const bool fromCommandLine = !cliScene.empty();
+        std::error_code feEc;
+        const bool titleFrontEndExists =
+            !titleFrontEnd.empty() && std::filesystem::is_regular_file(titleFrontEnd, feEc);
+        const std::string scenePath = ProjectSettings::ResolveBootScenePath(
+            cliScene, titleFrontEnd, settings, titleFrontEndExists);
 
         if (!titleFrontEnd.empty()) {
             if (fromCommandLine) {
                 std::cout << "PLAYER: booting '" << scenePath
                           << "' from the command line; this build's title front end ('"
                           << titleFrontEnd << "') is not being used." << std::endl;
-            }
-            // Only when the file is actually THERE. project.json is written by
-            // the editor and is not in the source tree, so a fresh install does
-            // not have one and settings.startupScene is just the struct's
-            // default -- announcing a conflict with a file nobody wrote, naming
-            // a path that does not exist, would be its own small mystery.
-            else if (settings.startupScene != titleFrontEnd &&
-                     std::ifstream(ProjectSettings::DefaultPath()).good()) {
+            } else if (settings.startupSceneFromBuild && scenePath == settings.startupScene &&
+                       scenePath != titleFrontEnd) {
+                std::cout << "PLAYER: booting '" << scenePath
+                          << "' from build manifest (startupSceneFromBuild=true)." << std::endl;
+            } else if (!titleFrontEndExists) {
+                std::cout << "PLAYER: title front end '" << titleFrontEnd
+                          << "' not present in this project; booting '" << scenePath << "'." << std::endl;
+            } else if (settings.startupScene != titleFrontEnd &&
+                       std::ifstream(ProjectSettings::DefaultPath()).good()) {
                 std::cout << "PLAYER: " << ProjectSettings::DefaultPath()
                           << " asks for '" << settings.startupScene
                           << "', but this build links a title and the title's front end "
@@ -501,7 +490,7 @@ public:
         // button later. `playScenePath` is left alone deliberately -- it is the
         // demo menu's NEW GAME target, so a title that wants that verb is
         // declaring it in its own markup rather than inheriting the backpack.
-        if (!titleFrontEnd.empty()) menuHooks_.menuScenePath = titleFrontEnd;
+        if (titleFrontEndExists) menuHooks_.menuScenePath = titleFrontEnd;
         // The modes, for their NAMES, and the verb that enters one. Two fields
         // because they are two different things -- data and an action -- the
         // same split as `audio` and `onMasterVolume` above.

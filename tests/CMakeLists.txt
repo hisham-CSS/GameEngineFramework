@@ -88,6 +88,9 @@ macro(engine_test name)
   add_dependencies(${name} test_runtime_deps)
 endmacro()
 
+find_package(nlohmann_json CONFIG REQUIRED)
+
+if (TARGET CseKernel)
 # The kernel test links CseKernel and NOT Engine, which is the point: if it ever
 # needs the Engine to build, the kernel has stopped being independent and
 # ADR-002 CHOICE D has quietly failed. It also needs none of the staged runtime
@@ -147,13 +150,7 @@ add_executable(test_determinism_crossplat test_determinism_crossplat.cpp)
 target_link_libraries(test_determinism_crossplat PRIVATE CseKernel GTest::gtest_main)
 add_test(NAME test_determinism_crossplat COMMAND $<TARGET_FILE:test_determinism_crossplat>)
 
-# Character data loading. nlohmann is found HERE rather than inherited: it is an
-# IMPORTED target created by find_package in Engine/'s scope, and tests/ is a
-# sibling scope that never sees it. The other test targets get away with
-# including <nlohmann/json.hpp> only because engine_test links Engine, whose
-# PUBLIC vcpkg dependencies drag the include root along. This target links no
-# such thing, on purpose.
-find_package(nlohmann_json CONFIG REQUIRED)
+# Character data loading. nlohmann is found above so both title and engine tests share it.
 add_executable(test_character_data test_character_data.cpp)
 target_link_libraries(test_character_data
     PRIVATE CseData nlohmann_json::nlohmann_json GTest::gtest_main)
@@ -367,6 +364,7 @@ add_executable(test_press_delivery test_press_delivery.cpp)
 target_link_libraries(test_press_delivery PRIVATE Engine CseGame CseData CseKernel GTest::gtest_main)
 add_dependencies(test_press_delivery test_runtime_deps)
 add_test(NAME test_press_delivery COMMAND $<TARGET_FILE:test_press_delivery>)
+endif() # TARGET CseKernel
 
 # THE FRAME GATE (ROADMAP M2.4; DETERMINISM.md T3, N5) -- the two decisions
 # Application::RunLoop makes every frame that a live session overrides (the
@@ -376,6 +374,7 @@ add_executable(test_frame_gate test_frame_gate.cpp)
 target_link_libraries(test_frame_gate PRIVATE Engine GTest::gtest_main)
 add_test(NAME test_frame_gate COMMAND $<TARGET_FILE:test_frame_gate>)
 
+if (TARGET UntitledFighterModes)
 # THE SESSION OWNS THE TICK COUNT (ROADMAP M2.4; DETERMINISM.md T1, T2, T3) --
 # first the driver that turns Save/Load/Advance into Snapshot/Restore/Tick,
 # then the mode itself with a session attached, headless through the InputMap
@@ -419,6 +418,7 @@ add_executable(test_stage_asset test_stage_asset.cpp)
 target_link_libraries(test_stage_asset PRIVATE Engine CseKernel GTest::gtest_main)
 add_dependencies(test_stage_asset test_runtime_deps)
 add_test(NAME test_stage_asset COMMAND $<TARGET_FILE:test_stage_asset>)
+endif() # TARGET UntitledFighterModes
 
 # BUILD SETTINGS — the scene list a Build assembles from, and the refusals that
 # keep a hand-edited or copied settings file from writing somewhere it should
@@ -555,9 +555,17 @@ set_tests_properties(test_wasm_scripting PROPERTIES TIMEOUT 60)
 engine_test(test_hardware_profile)
 engine_test(test_hub_launcher)
 target_link_libraries(test_hub_launcher PRIVATE LauncherModel)
+engine_test(test_standalone_distribution)
+target_sources(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src/OsShell.cpp)
+target_include_directories(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src)
+target_link_libraries(test_standalone_distribution PRIVATE LauncherModel)
+if (WIN32)
+    target_link_libraries(test_standalone_distribution PRIVATE shell32)
+endif()
 engine_test(test_animation_fsm)
 target_compile_definitions(test_animation_fsm PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 
+if (TARGET CseData)
 # Stage 5: Fighting Game Authoring Suite (headless: kernel-parity hitbox/hurtbox
 # geometry, live Combo Prover edit->verdict sync, fail-closed JSON patch save,
 # and EditorPanel overlay/preview contract). Links CseData only -- zero Engine,
@@ -569,6 +577,7 @@ target_include_directories(test_fighter_studio PRIVATE
 target_compile_definitions(test_fighter_studio PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(test_fighter_studio PRIVATE CseData GTest::gtest_main)
 add_test(NAME test_fighter_studio COMMAND $<TARGET_FILE:test_fighter_studio>)
+endif() # TARGET CseData
 
 engine_test(test_perf_render)      # P4-8 perf budgets (real GPU work)
 # Timing test: never share the machine with other tests, and give the

@@ -273,10 +273,17 @@ Free functions in namespace `editor`.
 
 | Function | Behaviour |
 |---|---|
-| `bool OpenInExternalEditor(const std::filesystem::path& path)` | Opens the file with its default program. Windows falls back to Notepad |
+| `bool OpenInExternalEditor(const std::filesystem::path& path, int line = 1)` | Opens code files in the configured External Script Editor with workspace/solution context, or falls back to the OS default application |
+| `bool OpenCSharpWorkspaceInExternalEditor(const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath)` | Opens the project's C# solution or workspace root in the configured external IDE |
 | `bool RevealInFileExplorer(const std::filesystem::path& path)` | Selects the file on Windows and macOS. Opens its folder on Linux |
-| `std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path, const std::filesystem::path& sourceRoot)` | Maps a runtime script or `.csscript` to the source you should edit. Returns `path` when it finds none |
-| `bool RelaunchCurrentExecutable()` | Starts the program again without arguments. Always false outside Windows |
+| `std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path, const std::filesystem::path& sourceRoot)` | Maps a runtime script, class name, or `.csscript` to the editable `.cs` source file. Prefers the repo source tree in the demo workspace |
+| `std::filesystem::path ResolveSiblingToolPath(const std::string& toolName, const std::filesystem::path& exeDir, const std::filesystem::path& fallbackDir)` | Resolves a sibling engine tool (such as `AssetCooker`) beside the executable first, then `fallbackDir` / cwd |
+| `bool RelaunchCurrentExecutable(const std::vector<std::string>& args)` | Starts a detached instance of the current executable preserving `args` (Windows and Linux) |
+| `const char* ExternalIdePresetName(ExternalIdePreset preset)` | Display label for an external IDE preset |
+| `void SetExternalIdeConfig(const ExternalIdeConfig& cfg)` | Updates the process-wide External Script Editor preference |
+| `ExternalIdeConfig GetExternalIdeConfig()` | Reads the current External Script Editor preference |
+| `void SetIdeWorkspaceContext(const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath)` | Sets the active C# workspace and `.sln` context for script launches |
+| `ExternalIdeCommand BuildExternalEditorCommand(const ExternalIdeConfig& config, const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath, const std::filesystem::path& filePath, int line = 1)` | Pure command builder for VS Code, Cursor, Visual Studio, Rider, Neovim, System Default, and Custom templates |
 
 ## ImGuiInputMap
 
@@ -462,8 +469,11 @@ The data and logic of the Hub, in namespace `hub`. It has no UI and links neithe
 | `static std::filesystem::path DefaultConfigPath()` | Where `hub.json` lives for this user |
 | `static std::filesystem::path DefaultProjectsDirectory()` | Suggested parent for new projects |
 | `static std::string CurrentTimestampIso()` | Text for `lastOpenedIso` |
-| `bool Load(const std::filesystem::path& configPath)` | True for a missing file. False on a parse error, with the lists unchanged |
-| `bool Save(const std::filesystem::path& configPath) const` | False if the file cannot be written |
+| `bool Load(const std::filesystem::path& configPath)` | True for a missing file. False on a parse error, setting `lastLoadStatus()` to `Malformed` with the lists unchanged |
+| `bool Save(const std::filesystem::path& configPath) const` | Refuses and returns false when `safeToSave()` is false (malformed `hub.json`) or the file cannot be written |
+| `HubLoadStatus lastLoadStatus() const` | Result of the last `Load()` (`Ok`, `Missing`, or `Malformed`) |
+| `bool safeToSave() const` | False when the last `Load()` encountered a malformed `hub.json` |
+| `const std::string& lastLoadError() const` | Parse error text from the last failed `Load()`, or empty |
 | `int DiscoverLocalInstalls(const std::filesystem::path& launcherExeDir, const std::filesystem::path& repoRootHint)` | Scans known folders. Returns the total number of installs, not only new ones |
 | `bool AddCustomInstall(const std::filesystem::path& dirOrExe, std::string& outError)` | Needs an editor executable in the folder |
 | `bool RemoveInstall(const std::string& id)` | Picks a new default if needed |
@@ -515,17 +525,19 @@ if (model.CreateProjectFromTemplate(hub::HubModel::DefaultProjectsDirectory(), "
 
 | `EngineInstall` field | Default | Meaning |
 |---|---|---|
-| `id` | empty | Stable key made from the preset and configuration |
+| `id` | empty | Stable key made from `engine_manifest.json` or the preset and configuration |
 | `name` | empty | Label |
-| `version` | `"2.0"` | Label with the configuration, not a checked version |
+| `version` | `"2.0"` | Version from `engine_manifest.json` when present, else local build label |
+| `channel` | `"local"` | Release channel (`"local"`, `"stable"`, `"prerelease"`) |
 | `binDir` | empty | Folder |
 | `editorExe` | empty | Path |
 | `playerExe` | empty | Path, or empty when no player was built |
 | `hasVulkan` | false | Guess from files |
-| `hasCSharp` | false | Guess from files |
+| `hasCSharp` | false | True when `<binDir>/Scripting/CatSplat.SDK.dll` + `CatSplat.Generators.dll` (or legacy SDK files) are present |
 | `hasStagedAssets` | false | `Exported/` is present |
 | `isDefault` | false | |
 | `autoDetected` | false | Found by a scan |
+| `managedByHub` | false | Installed and managed by Cat Splat Hub |
 
 | `HubProject` field | Default | Meaning |
 |---|---|---|

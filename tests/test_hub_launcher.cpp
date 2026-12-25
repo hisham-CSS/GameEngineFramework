@@ -320,3 +320,50 @@ TEST(HubModelTest, CreateProjectGeneratesIdeWorkspaceAndEscapesXmlPaths) {
     EXPECT_NE(csprojXml.find("Engine &amp; SDK"), std::string::npos)
         << "Hub-generated GameScripts.csproj must XML-escape '&' in fallback paths";
 }
+
+TEST(HubModelTest, ProbeReadsEngineManifestAndScriptingSubdirAndExportStripsDevFiles) {
+    ScopedTempDir tmp;
+    const fs::path binDir = tmp.path / "CatSplatEngine-2.3.1";
+    writeDummyFile(binDir / kEditorBin, "EDITOR");
+    writeDummyFile(binDir / kPlayerBin, "PLAYER");
+    writeDummyFile(binDir / "Engine.dll", "ENGINE");
+    // Only Scripting/ subdir exists (no nethost.dll, no Exported/Scripts/)
+    writeDummyFile(binDir / "Scripting" / "CatSplat.SDK.dll", "SDK");
+    writeDummyFile(binDir / "Scripting" / "CatSplat.Generators.dll", "GEN");
+    writeDummyFile(binDir / "Exported" / "Shaders" / "vertex.glsl", "// engine vert");
+    writeDummyFile(binDir / "Exported" / "Fonts" / "Roboto.ttf", "FONT");
+    writeDummyFile(binDir / "engine_manifest.json",
+                   R"({"version":"2.3.1","name":"Cat Splat Engine 2.3.1","channel":"stable"})");
+
+    hub::HubModel model;
+    ASSERT_EQ(model.DiscoverLocalInstalls(binDir), 1);
+    const auto* inst = model.DefaultInstall();
+    ASSERT_NE(inst, nullptr);
+    EXPECT_TRUE(inst->hasCSharp)
+        << "HubModel failed to detect C# SDK under <binDir>/Scripting/";
+    EXPECT_EQ(inst->version, "2.3.1")
+        << "HubModel did not read version from engine_manifest.json";
+
+    // Minimal project with unlicensed backpack.obj and no shaders of its own
+    const fs::path projDir = tmp.path / "MinimalProj";
+    writeDummyFile(projDir / "Exported" / "scene.json", R"({"version":1,"entities":[]})");
+    writeDummyFile(projDir / "Exported" / "project.json", R"({"startupScene":"Exported/scene.json"})");
+    writeDummyFile(projDir / "Exported" / "Model" / "backpack.obj", "o backpack\n");
+    std::string err;
+    ASSERT_TRUE(model.AddExistingProject(projDir, err)) << err;
+
+    const fs::path exportOut = tmp.path / "ExportOut";
+    const hub::ExportSummary sum = model.ExportProjectPackage(
+        0, hub::ExportTargetPreset::WindowsX64Vulkan, exportOut);
+#ifdef _WIN32
+    ASSERT_TRUE(sum.ok) << sum.error;
+    EXPECT_FALSE(fs::exists(exportOut / "Scripting" / "CatSplat.Generators.dll"))
+        << "Hub export leaked Scripting/CatSplat.Generators.dll";
+    EXPECT_FALSE(fs::exists(exportOut / "Exported" / "Model" / "backpack.obj"))
+        << "Hub export shipped unlicensed Model/backpack.obj";
+    EXPECT_TRUE(fs::is_regular_file(exportOut / "Exported" / "Shaders" / "vertex.glsl"))
+        << "Hub export did not bundle fallback engine shader";
+#else
+    (void)sum;
+#endif
+}

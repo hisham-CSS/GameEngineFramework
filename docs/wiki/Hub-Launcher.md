@@ -48,7 +48,7 @@ A folder is described by what files it holds:
 |---|---|
 | Player | `Player` if present, else `PlayerDebug` |
 | Vulkan | the Slang library or `Exported/Shaders/rt_scene_v2.slang` is present |
-| C# | the nethost library, `CatSplat.SDK.dll`, or a folder `Exported/Scripts` is present |
+| C# | `<install>/Scripting/CatSplat.SDK.dll` + `<install>/Scripting/CatSplat.Generators.dll`, or legacy SDK files / `Exported/Scripts` |
 
 These are hints for the badges in the UI. They do not prove that Vulkan or .NET works on the machine.
 
@@ -176,8 +176,9 @@ See [Build and export](Build-and-Export.md) for what each target really produces
 
 ## Limits and gotchas
 
-- **Play and exports do not boot a Hub project in this repository's builds.** The player links the fighting game's front end, which outranks `project.json` when no scene is named on the command line. It then tries to load `Exported/UntitledFighter/menu.json`, which a new project does not have, and exits with an error. The Hub does not pass a scene. Start the player yourself with a scene path to work around it: `Player.exe --project <dir> Exported/scene.json`.
-- **A damaged `hub.json` is replaced.** `Load` returns false on a parse error, but the main program ignores the result and saves right after scanning. The old project list is lost.
+- **A standalone Hub project boots cleanly in Player even when the engine build links a title.** `ProjectSettings::ResolveBootScenePath` honours `startupSceneFromBuild` and checks whether a linked title's front-end scene exists on disk before falling back to `project.json`'s `startupScene`.
+- **A damaged `hub.json` is preserved, never overwritten.** `HubModel::Load` marks `HubLoadStatus::Malformed` and `Save()` refuses until the file is fixed, while the Hub surfaces the parse error in its status bar.
+- **Exports strip `Scripting/` and unlicensed assets (`Player/unshipped_assets.txt`)** and automatically bundle fallback `Shaders/` and `Fonts/` from the engine install so minimal standalone projects ship self-contained.
 - **The folder picker exists only on Windows.** Elsewhere `BrowseForFolder` returns false, and you type the path in a dialog.
 - **Exports are not cleaned first.** Files from an earlier export stay in the output folder.
 - The Hub has no lock on `hub.json`. Two Hub windows overwrite each other's changes.

@@ -2561,11 +2561,19 @@ void EditorApplication::saveEngineV2Settings_()
 void EditorApplication::restartEditorProcess_()
 {
     saveEngineV2Settings_();
-    if (editor::RelaunchCurrentExecutable()) {
+    std::vector<std::string> relaunchArgs;
+    const auto& cli = commandLine();
+    for (std::size_t i = 1; i < cli.size(); ++i) {
+        // Drop old renderer override flags so the newly saved project.json
+        // renderBackend takes effect cleanly, while preserving --project <dir>.
+        if (cli[i] == "--vulkan" || cli[i] == "--opengl") continue;
+        relaunchArgs.push_back(cli[i]);
+    }
+    if (editor::RelaunchCurrentExecutable(relaunchArgs)) {
         glfwSetWindowShouldClose(GetNativeWindow(), 1);
         return;
     }
-    engineV2Status_ = "Saved renderer setting — please close and relaunch Editor.exe to apply.";
+    engineV2Status_ = "Saved renderer setting — please close and relaunch Editor to apply.";
 }
 
 void EditorApplication::spawnModelEntity_(MyCoreEngine::Scene& scene,
@@ -2671,12 +2679,13 @@ void EditorApplication::startValidate_()
     validateOpen_ = true;
     validateReport_.clear();
 
-    // Spawn the cooker as a child (Subprocess seam): we keep its handle/pid so
-    // shutdown can KILL a hung cooker — crash isolation AND hang isolation.
-    // Only stdout is captured (the WARN/ERR/DONE protocol); stderr (engine
-    // [Model] logs) stays on the editor console.
-    editor::Subprocess sub = editor::Subprocess::Spawn(
-        { "AssetCooker", "validate", "Exported" });
+    // Spawn the cooker as a child (Subprocess seam): resolve beside the Editor
+    // executable first so Validate works when opened with `--project <dir>`
+    // (where cwd is the game project, not the Engine install directory).
+    const std::filesystem::path cookerPath = editor::ResolveSiblingToolPath(
+        "AssetCooker", MyCoreEngine::Application::CurrentExecutableDirectory());
+    editor::Subprocess sub = editor::Subprocess::SpawnProgram(
+        { cookerPath.string(), "validate", "Exported" });
     if (!sub.ok()) {
         validateReport_ = "failed to launch AssetCooker (" + sub.error() + ")";
         validateRunning_ = false;

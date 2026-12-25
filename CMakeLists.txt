@@ -169,8 +169,34 @@ add_subdirectory(Net)
 # After ThirdParty/ because the title's data layer links ComboProver; before
 # Engine/ and tests/ because either may come to depend on the title while the
 # title depends on neither.
+# Redistributable / title-selection build options (ADR-027):
+#   CSE_TITLE=UntitledFighter (default) composes the in-repo fighting game into
+#     Editor/Player for development and CI.
+#   CSE_TITLE=NONE builds a pure, general-purpose redistributable Engine install
+#     with zero title code or fighter assets baked in.
+#   CSE_REDISTRIBUTABLE=ON omits build-machine paths (CSE_BUILD_*) from binaries.
+set(CSE_TITLE "UntitledFighter" CACHE STRING
+    "In-repo title to compose into Editor/Player (UntitledFighter or NONE)")
+option(CSE_REDISTRIBUTABLE
+    "Omit build-machine paths (CSE_BUILD_*) for portable binary distributions" OFF)
+set(CSE_ENGINE_VERSION "2.0.0" CACHE STRING
+    "Semantic version stamped into Engine, Editor, and Hub binaries")
+
+# On Linux, embed $ORIGIN so portable binary installs find libEngine.so and
+# companion shared libraries directly beside the executables without requiring
+# LD_LIBRARY_PATH.
+if (UNIX AND NOT APPLE)
+    set(CMAKE_BUILD_RPATH "$ORIGIN")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN")
+endif()
+
 set(CMAKE_FOLDER "Games/UntitledFighter")
-add_subdirectory(Games/UntitledFighter)
+if (CSE_TITLE STREQUAL "UntitledFighter")
+    add_subdirectory(Games/UntitledFighter)
+elseif (NOT CSE_TITLE STREQUAL "" AND NOT CSE_TITLE STREQUAL "NONE")
+    message(FATAL_ERROR
+        "Unknown CSE_TITLE='${CSE_TITLE}'. Expected 'UntitledFighter' or 'NONE'.")
+endif()
 
 # Add subdirectories for Engine, Editor, the standalone Player, and the
 # headless AssetCooker (batch asset work, spawned by the editor).
@@ -524,13 +550,29 @@ if (WIN32)
         COMMENT "Staging application runtime DLLs"
         VERBATIM)
     add_dependencies(app_runtime_deps Engine)
-    foreach(app Editor PlayerDebug PlayerShipping AssetCooker)
+    foreach(app Editor Launcher PlayerDebug PlayerShipping AssetCooker)
         add_dependencies(${app} app_runtime_deps)
     endforeach()
     # Same reason as runtime_assets above: created in the root scope, grouped by
     # hand so the top level stays the Editor's alone.
     set_target_properties(app_runtime_deps PROPERTIES FOLDER "Build steps")
 endif()
+
+# Stage prebuilt CatSplat.SDK.{dll,xml,runtimeconfig.json,deps.json} and
+# CatSplat.Generators.dll into build/bin/<CONFIG>/Scripting/ whenever present,
+# so standalone binary Engine installs compile and provide full Roslyn LSP
+# IntelliSense with zero engine source tree (ADR-027).
+add_custom_target(stage_csharp_sdk
+    COMMAND ${CMAKE_COMMAND}
+        "-DSRC=${CMAKE_SOURCE_DIR}/Scripting"
+        "-DDST=${CMAKE_BINARY_DIR}/build/bin/$<CONFIG>/Scripting"
+        -P ${CMAKE_SOURCE_DIR}/cmake/stage_csharp_sdk.cmake
+    COMMENT "Staging C# SDK and Roslyn generators (if built)"
+    VERBATIM)
+set_target_properties(stage_csharp_sdk PROPERTIES FOLDER "Build steps")
+foreach(app Editor Launcher PlayerDebug PlayerShipping)
+    add_dependencies(${app} stage_csharp_sdk)
+endforeach()
 
 option(ENABLE_TESTS "Build unit tests" ON)
 
