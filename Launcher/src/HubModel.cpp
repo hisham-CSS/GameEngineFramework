@@ -409,6 +409,8 @@ namespace hub {
 
             installs_ = std::move(loadedInstalls);
             projects_ = std::move(loadedProjects);
+            updateSourceUrl_    = root.value("updateSourceUrl", "");
+            includePrereleases_ = root.value("includePrereleases", false);
             RefreshProjectStatus();
             ensureDefaultInstall_();
             lastLoadStatus_ = HubLoadStatus::Ok;
@@ -435,7 +437,9 @@ namespace hub {
         }
 
         nlohmann::json root;
-        root["version"] = 1;
+        root["version"]            = 1;
+        root["updateSourceUrl"]    = updateSourceUrl_;
+        root["includePrereleases"] = includePrereleases_;
 
         nlohmann::json installsArr = nlohmann::json::array();
         for (const auto& inst : installs_) {
@@ -560,10 +564,12 @@ namespace hub {
         for (auto& existing : installs_) {
             if (normalizePathKey(existing.binDir) == key) {
                 const bool wasDefault = existing.isDefault;
+                const bool wasManaged = existing.managedByHub;
                 const std::string keepId = existing.id;
                 existing = std::move(inst);
                 existing.id = keepId;
                 existing.isDefault = wasDefault;
+                existing.managedByHub = existing.managedByHub || wasManaged;
                 return false;
             }
         }
@@ -607,15 +613,24 @@ namespace hub {
     }
 
     int HubModel::DiscoverLocalInstalls(const fs::path& launcherExeDir,
-                                        const fs::path& repoRootHint) {
+                                        const fs::path& repoRootHint,
+                                        const fs::path& managedInstallsRoot) {
         std::error_code ec;
-        std::vector<fs::path> candidates;
+        std::vector<std::pair<fs::path, bool>> candidates; // (path, managedByHub)
 
         if (!launcherExeDir.empty()) {
-            candidates.push_back(launcherExeDir);
+            candidates.emplace_back(launcherExeDir, false);
             const fs::path binParent = launcherExeDir.parent_path();
             for (const char* cfg : {"RelWithDebInfo", "Release", "Debug"}) {
-                candidates.push_back(binParent / cfg);
+                candidates.emplace_back(binParent / cfg, false);
+            }
+        }
+
+        if (!managedInstallsRoot.empty() && fs::is_directory(managedInstallsRoot, ec)) {
+            for (const auto& entry : fs::directory_iterator(managedInstallsRoot, ec)) {
+                if (entry.is_directory(ec)) {
+                    candidates.emplace_back(entry.path(), true);
+                }
             }
         }
 
@@ -628,7 +643,7 @@ namespace hub {
                     if (fs::is_directory(binRoot, ec)) {
                         for (const auto& cfgEntry : fs::directory_iterator(binRoot, ec)) {
                             if (cfgEntry.is_directory(ec)) {
-                                candidates.push_back(cfgEntry.path());
+                                candidates.emplace_back(cfgEntry.path(), false);
                             }
                         }
                     }
@@ -638,16 +653,17 @@ namespace hub {
             if (fs::is_directory(directBin, ec)) {
                 for (const auto& cfgEntry : fs::directory_iterator(directBin, ec)) {
                     if (cfgEntry.is_directory(ec)) {
-                        candidates.push_back(cfgEntry.path());
+                        candidates.emplace_back(cfgEntry.path(), false);
                     }
                 }
             }
         }
 
-        for (const auto& dir : candidates) {
+        for (const auto& [dir, isManaged] : candidates) {
             if (!fs::is_directory(dir, ec)) continue;
-            EngineInstall inst = probeInstallDirectory_(dir, /*autoDetected=*/true);
+            EngineInstall inst = probeInstallDirectory_(dir, /*autoDetected=*/!isManaged);
             if (!inst.editorExe.empty()) {
+                inst.managedByHub = isManaged;
                 upsertInstall_(std::move(inst));
             }
         }
@@ -671,6 +687,34 @@ namespace hub {
         upsertInstall_(std::move(inst));
         ensureDefaultInstall_();
         return true;
+    }
+
+    bool HubModel::AddManagedInstall(const fs::path& binDir,
+                                     std::string& outInstallId,
+                                     std::string& outError) {
+        std::error_code ec;
+        if (binDir.empty() || !fs::is_directory(binDir, ec)) {
+            outError = "Managed engine install directory does not exist: " + binDir.string();
+            return false;
+        }
+        EngineInstall inst = probeInstallDirectory_(binDir, /*autoDetected=*/false);
+        if (inst.editorExe.empty()) {
+            outError = std::string("Managed install is missing ") + kEditorExeName +
+                       " inside '" + binDir.string() + "'.";
+            return false;
+        }
+        inst.managedByHub = true;
+        const std::string key = normalizePathKey(inst.binDir);
+        upsertInstall_(std::move(inst));
+        ensureDefaultInstall_();
+        for (const auto& existing : installs_) {
+            if (normalizePathKey(existing.binDir) == key) {
+                outInstallId = existing.id;
+                return true;
+            }
+        }
+        outError = "Failed registering managed engine install.";
+        return false;
     }
 
     bool HubModel::RemoveInstall(const std::string& id) {
@@ -751,6 +795,54 @@ namespace hub {
         proj.missingOnDisk = false;
 
         projects_.insert(projects_.begin(), std::move(proj));
+        return true;
+    }
+
+    bool HubModel::SetProjectInstall(std::size_t projectIndex,
+                                     const std::string& installId,
+                                     std::string& outError) {
+        if (projectIndex >= projects_.size()) {
+            outError = "Invalid project index.";
+            return false;
+        }
+        const EngineInstall* target = installId.empty() ? DefaultInstall() : FindInstall(installId);
+        if (!installId.empty() && !target) {
+            outError = "Unknown engine install id: " + installId;
+            return false;
+        }
+        HubProject& proj = projects_[projectIndex];
+        proj.installId = installId;
+
+        // Refresh CatSplat.SDK.props / IDE workspace files whenever the project
+        // uses C# scripting so Roslyn LSP & dotnet build immediately bind to the
+        // newly selected Engine Install's Scripting/ SDK (EV2.20).
+        std::error_code ec;
+        const fs::path projDir(proj.path);
+        const bool isCSharpProject =
+            proj.scriptBackend == "CSharp" ||
+            fs::is_regular_file(projDir / "GameScripts.csproj", ec) ||
+            fs::is_directory(projDir / "Exported" / "Scripts", ec);
+
+        if (target && isCSharpProject && fs::is_directory(projDir, ec)) {
+            namespace cside = MyCoreEngine::detail::csharp_ide;
+            cside::SdkPaths sdk;
+            fs::path cur(target->binDir);
+            for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
+                cside::ProbeSdkRoot(cur, sdk);
+                if (sdk.hasBinaryRefs()) break;
+                const fs::path parent = cur.parent_path();
+                if (parent == cur) break;
+                cur = parent;
+            }
+            if (sdk.isValid()) {
+                std::string ideErr;
+                if (!cside::WriteIdeWorkspaceFiles(
+                        projDir, proj.name, sdk, /*forceRewriteCsproj=*/false, ideErr)) {
+                    outError = "Switched install, but failed updating C# IDE files: " + ideErr;
+                    return false;
+                }
+            }
+        }
         return true;
     }
 

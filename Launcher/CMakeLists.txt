@@ -6,10 +6,12 @@ find_package(glad CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
-# Pure UI-free Hub model, shared with unit tests (tests/test_hub_launcher.cpp).
+# Pure UI-free Hub model, shared with unit tests (tests/test_hub_launcher.cpp, tests/test_hub_updater.cpp).
 add_library(LauncherModel STATIC
     src/HubModel.h
     src/HubModel.cpp
+    src/HubUpdater.h
+    src/HubUpdater.cpp
 )
 target_include_directories(LauncherModel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(LauncherModel PRIVATE "${CMAKE_SOURCE_DIR}/Engine/src/script")
@@ -31,7 +33,7 @@ target_link_libraries(Launcher PRIVATE
 )
 
 if (WIN32)
-    target_link_libraries(Launcher PRIVATE ole32 uuid shell32)
+    target_link_libraries(Launcher PRIVATE ole32 uuid shell32 winhttp)
 endif()
 
 target_compile_definitions(Launcher PRIVATE

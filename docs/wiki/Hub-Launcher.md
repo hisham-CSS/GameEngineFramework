@@ -26,21 +26,34 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `Launcher/src/HubModel.h`, `Launcher/src/HubModel.cpp` | Installs, projects, templates, launch commands, export |
-| `Launcher/src/LauncherMain.cpp` | The window, the two tabs and four dialogs |
-| `Launcher/src/LauncherOs.h`, `Launcher/src/LauncherOs.cpp` | Folder picker, process start, reveal in file manager |
+| `Launcher/src/HubModel.h`, `Launcher/src/HubModel.cpp` | Installs, projects, templates, launch commands, export, Engine install assignment |
+| `Launcher/src/HubUpdater.h`, `Launcher/src/HubUpdater.cpp` | SemVer, FIPS 180-4 SHA-256, GitHub Releases / `release_manifest.json` parser, managed installs, sample import, `.NET 10 SDK` check |
+| `Launcher/src/LauncherMain.cpp` | The window, tabs, modals, async download progress bar, Hub update banner |
+| `Launcher/src/LauncherOs.h`, `Launcher/src/LauncherOs.cpp` | Dialogs, detached processes, WinHTTP/`curl` transport, `tar` extraction, detached Hub self-updater |
 | `Launcher/CMakeLists.txt` | `LauncherModel` static library and the `Launcher` executable |
-| `tests/test_hub_launcher.cpp` | Tests for the model and for working-directory resolution |
+| `tests/test_hub_launcher.cpp`, `tests/test_hub_updater.cpp` | Tests for the model, working-directory resolution, catalog/SHA-256, managed installs, sample import, and SDK refresh |
 
-## Installs
+## Installs and In-Hub Updates
 
-An install is any folder that contains the editor executable. There is no installer and no download.
+An install is any folder that contains the editor executable. Cat Splat Hub supports both **Hub-managed prebuilt installs** downloaded from GitHub Releases (or a local release folder / custom manifest URL) and **local developer builds** ([ADR-027](../adr/ADR-027-standalone-hub-engine-distribution.md)):
 
 At startup, and on **Rescan Local Builds**, the Hub looks in these places:
 
 1. Its own folder, and the `RelWithDebInfo`, `Release` and `Debug` folders beside it.
-2. `out/build/<preset>/build/bin/<Config>` under the source tree it was built from. That path is compiled in.
-3. `build/bin/<Config>` under the same source tree.
+2. Its managed installs directory (`%LOCALAPPDATA%/CatSplatHub/Installs` on Windows; `$XDG_DATA_HOME/CatSplatHub/installs` on Linux), marking discovered versions as `Hub-Managed`.
+3. `out/build/<preset>/build/bin/<Config>` and `build/bin/<Config>` under the source tree when built in non-redistributable developer mode.
+
+From the **Installs** tab:
+
+- **Check Releases** queries GitHub Releases for `hisham-CSS/GameEngineFramework` (or any custom manifest URL / local directory produced by `scripts/package_dist.py`), verifies downloaded archives against `SHA256SUMS.txt` / `release_manifest.json`, extracts with OS-native tools, and installs into the managed installs directory.
+- **Uninstall** removes a `Hub-Managed` Engine version from disk and the registry; local developer builds only offer **Remove** so source build trees are never deleted by mistake.
+- When a newer Cat Splat Hub release is found, a top banner offers **Update Hub & Restart**, which verifies the Hub archive's SHA-256 and launches a detached PID-waiting swap-and-relaunch script.
+- The sidebar checks `dotnet --list-sdks` at startup and displays a **.NET 10 SDK** status pill with a quick download link when missing.
+
+From the **Projects** tab:
+
+- **Import Sample** downloads a standalone sample archive (such as `CatSplatSample-Platformer-<ver>.zip`) or imports a local `.zip`, registers it in Hub, and generates `.sln`, `GameScripts.csproj`, and `CatSplat.SDK.props` automatically against the chosen Engine install.
+- Switching a project's **Install** dropdown calls `HubModel::SetProjectInstall`, which refreshes `CatSplat.SDK.props` immediately so Roslyn LSP IntelliSense and `dotnet build` follow the newly selected Engine version.
 
 A folder is described by what files it holds:
 

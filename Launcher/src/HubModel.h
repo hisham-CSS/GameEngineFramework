@@ -100,13 +100,18 @@ namespace hub {
         bool safeToSave() const { return lastLoadStatus_ != HubLoadStatus::Malformed; }
         const std::string& lastLoadError() const { return lastLoadError_; }
 
-        // Scans launcherExeDir, sibling build-config directories, and optional
-        // repoRootHint/out/build/*/build/bin/* for Editor/Player binaries.
+        // Scans launcherExeDir, sibling build-config directories, optional
+        // repoRootHint/out/build/*/build/bin/*, and optional managedInstallsRoot
+        // subdirectories for Editor/Player binaries.
         // Returns the number of installs now known.
         int DiscoverLocalInstalls(const std::filesystem::path& launcherExeDir,
-                                  const std::filesystem::path& repoRootHint = {});
+                                  const std::filesystem::path& repoRootHint = {},
+                                  const std::filesystem::path& managedInstallsRoot = {});
 
         bool AddCustomInstall(const std::filesystem::path& dirOrExe, std::string& outError);
+        bool AddManagedInstall(const std::filesystem::path& binDir,
+                               std::string& outInstallId,
+                               std::string& outError);
         bool RemoveInstall(const std::string& id);
         bool SetDefaultInstall(const std::string& id);
 
@@ -115,6 +120,12 @@ namespace hub {
 
         bool AddExistingProject(const std::filesystem::path& projectDir, std::string& outError);
         bool RemoveProject(std::size_t index);
+
+        // Assigns `installId` (or empty string for Default Install) to the project
+        // and refreshes CatSplat.SDK.props when the project uses C# scripts.
+        bool SetProjectInstall(std::size_t projectIndex,
+                               const std::string& installId,
+                               std::string& outError);
 
         bool CreateProjectFromTemplate(const std::filesystem::path& parentDir,
                                        const std::string& projectName,
@@ -155,6 +166,12 @@ namespace hub {
         const std::vector<HubProject>& projects() const { return projects_; }
         std::vector<HubProject>&       projects()       { return projects_; }
 
+        // Persisted updater settings (empty updateSourceUrl uses DefaultGitHubReleasesApiUrl).
+        const std::string& updateSourceUrl() const { return updateSourceUrl_; }
+        void               setUpdateSourceUrl(std::string url) { updateSourceUrl_ = std::move(url); }
+        bool               includePrereleases() const { return includePrereleases_; }
+        void               setIncludePrereleases(bool on) { includePrereleases_ = on; }
+
     private:
         EngineInstall probeInstallDirectory_(const std::filesystem::path& binDir,
                                              bool autoDetected) const;
@@ -163,6 +180,8 @@ namespace hub {
 
         std::vector<EngineInstall> installs_;
         std::vector<HubProject>    projects_;
+        std::string                updateSourceUrl_;
+        bool                       includePrereleases_ = false;
         HubLoadStatus              lastLoadStatus_ = HubLoadStatus::Missing;
         std::string                lastLoadError_;
     };

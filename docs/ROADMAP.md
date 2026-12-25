@@ -1371,12 +1371,15 @@ The first step on any traced item is the failing test.
 
 **Open: standalone Hub & Engine distribution ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))**
 
-- `[ ]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
+- `[~]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
+  Antigravity, 2026-12-25 — [ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md).
   Add pure tested `HubUpdater` (SemVer comparison, GitHub Releases API +
-  `release_manifest.json` parser, inline C++17 SHA-256, managed installs
-  directory, one-click sample project zip import, project engine-version
-  switching) + zero-vcpkg OS transport (`WinHTTP`/`curl` + `tar`, detached
-  Hub self-update swap-and-relaunch, `.NET 10 SDK` check) and wire into Hub UI.
+  `release_manifest.json` parser, `SHA256SUMS.txt` matcher, inline C++17 SHA-256,
+  managed installs directory auto-discovered by `HubModel`, one-click Platformer
+  sample project import + C# IDE workspace generation, `HubModel::SetProjectInstall`
+  with SDK props refresh, `UninstallManagedInstall`, and `.NET 10 SDK` detector)
+  plus zero-vcpkg OS transport (`WinHTTP`/`curl`, inbox `tar`, detached Hub
+  self-update swap-and-relaunch) and wire into `LauncherMain.cpp`.
 
 **Open: claims in ADR-024 that no code backs yet**
 
