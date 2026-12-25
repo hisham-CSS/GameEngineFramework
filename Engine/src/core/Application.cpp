@@ -167,6 +167,36 @@ namespace MyCoreEngine
 		return currentExecutableDirectory(startupArgsStorage()).string();
 	}
 
+	std::string Application::ResolveAssetPath(const std::string& relativePath,
+	                                          const std::string& projectDir,
+	                                          const std::string& engineDir)
+	{
+		namespace fs = std::filesystem;
+		if (relativePath.empty()) return relativePath;
+		const fs::path rel(relativePath);
+		if (rel.is_absolute()) return relativePath;
+
+		std::error_code ec;
+		// 1. Project directory (or current working directory) always wins so a
+		//    game project can override any engine shader, font, or layout.
+		if (projectDir.empty()) {
+			if (fs::exists(rel, ec)) return relativePath;
+		} else {
+			const fs::path projCand = fs::path(projectDir) / rel;
+			if (fs::exists(projCand, ec)) return projCand.string();
+		}
+
+		// 2. Fallback to the running Engine install directory.
+		const fs::path engBase = engineDir.empty()
+			? currentExecutableDirectory(startupArgsStorage())
+			: fs::path(engineDir);
+		if (!engBase.empty()) {
+			const fs::path engCand = engBase / rel;
+			if (fs::exists(engCand, ec)) return engCand.string();
+		}
+		return relativePath;
+	}
+
 	Application::Application(int width, int height, const char* title, bool noClientApi)
 		: window_(width, height, title, noClientApi)
 		, input_(std::make_unique<InputMap>())

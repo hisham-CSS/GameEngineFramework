@@ -36,6 +36,9 @@ flowchart TB
 | `Editor/src/panels/BuildSettingsPanel.h` | The Build Settings window |
 | `Launcher/src/HubModel.h` | The Hub's own exporter |
 | `cmake/stage_runtime_assets.cmake` | Copies source assets beside the executables |
+| `cmake/stage_csharp_sdk.cmake` | Stages `CatSplat.SDK.*` and `CatSplat.Generators.dll` under `Scripting/` |
+| `scripts/package_dist.py` | Packages redistributable Hub, Engine, Platformer sample, and manifests ([ADR-027](../adr/ADR-027-standalone-hub-engine-distribution.md)) |
+| `.github/workflows/release.yml` | Automated Windows + Linux x64 GitHub Release workflow |
 
 ## How the player starts
 
@@ -83,18 +86,14 @@ Any other `renderBackend` value, such as `WebGPU`, gives OpenGL.
 
 ### Which scene
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
-flowchart LR
-    A["Scene on the<br/>command line"] -->|"none"| B["Front end of the<br/>linked title"]
-    B -->|"no title linked"| C["startupScene from<br/>project.json"]
-```
+`ProjectSettings::ResolveBootScenePath` (tested in `tests/test_standalone_distribution.cpp`) decides the boot scene in this order:
 
-**The title's front end beats `project.json`.** Every player built from this repository links the fighting game, whose front end is `Exported/UntitledFighter/menu.json`. So a startup scene chosen in a build list, in the editor or in the Hub is not what the player opens, unless it is that file.
+1. An explicit scene path on the command line.
+2. `startupScene` from `Exported/project.json` when `startupSceneFromBuild` is `true`.
+3. The linked title's front-end scene (`TitleFrontEndScene()`), **only if** a title is linked (`-DCSE_TITLE=UntitledFighter`) and that scene file exists on disk.
+4. `startupScene` from `Exported/project.json`, falling back to `Exported/scene.json`.
 
-`startupSceneFromBuild` does not change this order. It affects only the renderer choice above. Comments in `Engine/src/core/BuildSettings.h` and `Engine/src/core/ProjectSettings.h` describe an order in which it does.
-
-If the chosen scene does not load, the player reports it and exits.
+A redistributable title-free engine (`-DCSE_TITLE=NONE`) links no title front end, so standalone projects always boot directly into `startupScene`. If the chosen scene does not load, the player reports it and exits.
 
 ## Three ways to make a bundle
 
@@ -105,7 +104,7 @@ If the chosen scene does not load, the player reports it and exits.
 | Compiles C++ | yes | no | no |
 | Needs the source tree | yes | no | no |
 | Scene list applied | yes | yes | no, all scenes |
-| Honours `unshipped_assets.txt` | yes | no | no |
+| Honours `unshipped_assets.txt` | yes | yes | yes |
 | Checks the result | yes | no | no |
 | Cleans the output folder | yes, if it owns it | no | no |
 | Runs in the background | yes | no, the editor waits | no, the Hub waits |
@@ -267,8 +266,30 @@ The CMake route fills `Exported/` twice: first from the source tree, then from t
 - **Old exports are not cleaned.** Both exporters overwrite files but never delete. Remove the output folder first.
 - **Exporting the default workspace nests old output.** Its project folder is also the template folder, so an existing `Builds/` inside it is copied as if it were part of the runtime. Export to a folder outside the build output.
 - **C# sources ship.** `.cs` files under `Exported/Scripts/` are copied like any asset.
-- **The exporters do not apply `Player/unshipped_assets.txt`.** Files listed there because their licence is not recorded would ship. Check before you publish an exported package.
+- **Unlicenced assets and dev files are stripped.** Both exporters exclude `Player/unshipped_assets.txt`, `Scripting/`, `engine_manifest.json`, and `hub_version.json`, and bundle missing built-in engine `Shaders/` and `Fonts/` from the engine install so minimal standalone projects ship self-contained.
 - **A Development export carries `PlayerDebug`** when the template has no `Player`. The report shows a warning.
+
+## Redistributable Hub, Engine, and Sample Releases
+
+For end users who do not build the C++ engine from source ([ADR-027](../adr/ADR-027-standalone-hub-engine-distribution.md)), configure with `-DCSE_TITLE=NONE -DCSE_REDISTRIBUTABLE=ON -DCSE_ENGINE_VERSION=<ver> -DENABLE_TESTS=OFF` and package with `scripts/package_dist.py`:
+
+```bash
+python scripts/package_dist.py --self-test
+python scripts/package_dist.py all \
+  --bin-dir out/build/dist-win-x64/build/bin/Release \
+  --out-dir dist \
+  --version 2.0.0 \
+  --platform win-x64
+```
+
+This produces and validates:
+
+- `CatSplatEngine-<ver>-<platform>.{zip,tar.gz}` — title-free `Editor`, `Player`, `PlayerDebug`, `AssetCooker`, `Engine` + runtime libraries, `Scripting/` (`CatSplat.SDK.*`, `CatSplat.Generators.dll`), licence-clean starter `Exported/`, and `engine_manifest.json`.
+- `CatSplatHub-<ver>-<platform>.{zip,tar.gz}` — lightweight `Launcher` executable with only UI runtime libs (no `Engine` shared library, Assimp, Slang, or PhysX), fallback font, and `hub_version.json`.
+- `CatSplatSample-Platformer-<ver>.zip` — standalone 3D Platformer sample project relying on engine-install shader/font fallback.
+- `release_manifest.json` and `SHA256SUMS.txt` — consumed by Cat Splat Hub's updater.
+
+`.github/workflows/release.yml` runs this pipeline for Windows x64 and Linux x64 automatically on `v*` tags or manual `workflow_dispatch`.
 
 ## Changing this system
 

@@ -1,5 +1,6 @@
 // The Build Settings panel's actions: load, save, preflight, start, poll, cancel.
 #include "EditorApplication.h"
+#include "OsShell.h"
 
 #include "Engine.h"
 
@@ -191,16 +192,13 @@ MyCoreEngine::BuildEnvironment EditorApplication::buildEnvironment_() const
             const bool bare = resolved[0].find('/')  == std::string::npos &&
                               resolved[0].find('\\') == std::string::npos;
             if (bare) {
-                // "." is the working directory, which is the editor's own
-                // directory -- the same assumption Spawn makes and the same one
-                // that lets ProjectSettings::DefaultPath() find Exported/.
-                fs::path sibling = fs::path(".") / resolved[0];
-#if defined(_WIN32)
-                sibling += ".exe";
-#endif
+                // Check beside the running Editor executable first (works under
+                // `--project <dir>`), then fall back to the current directory.
+                const fs::path exeDir(MyCoreEngine::Application::CurrentExecutableDirectory());
+                const fs::path sibling = editor::ResolveSiblingToolPath(resolved[0], exeDir);
                 std::error_code ec;
                 if (fs::is_regular_file(sibling, ec)) {
-                    resolved[0] = sibling.make_preferred().string();
+                    resolved[0] = fs::path(sibling).make_preferred().string();
                 }
             }
             else {

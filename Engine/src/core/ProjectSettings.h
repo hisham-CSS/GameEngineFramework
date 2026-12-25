@@ -86,6 +86,17 @@ namespace MyCoreEngine {
         // and returns false, keeping defaults.
         bool Load(const std::string& path = DefaultPath());
         bool Save(const std::string& path = DefaultPath()) const;
+
+        // Pure player boot-scene resolution (EV2.2):
+        //   1. `cliScene` if non-empty (explicit command line always wins).
+        //   2. `settings.startupScene` when `settings.startupSceneFromBuild` is
+        //      true (explicit project/build manifest outranks a linked title).
+        //   3. `titleFrontEnd` when non-empty and `titleFrontEndExists` is true.
+        //   4. `settings.startupScene` fallback.
+        static std::string ResolveBootScenePath(const std::string& cliScene,
+                                                const std::string& titleFrontEnd,
+                                                const ProjectSettings& settings,
+                                                bool titleFrontEndExists = true);
     };
 
 } // namespace MyCoreEngine

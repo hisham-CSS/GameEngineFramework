@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <system_error>
 #include "EditorImGuiLayer.h"
+#include "Engine.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
@@ -139,7 +140,8 @@ void EditorImGuiLayer::Init(GLFWwindow* window) {
     {
         namespace fs = std::filesystem;
         const char* userIni = io.IniFilename ? io.IniFilename : "imgui.ini";
-        const char* shipped = "Exported/Layouts/DefaultLayout.ini";
+        const std::string shippedStr = MyCoreEngine::Application::ResolveAssetPath("Exported/Layouts/DefaultLayout.ini");
+        const fs::path shipped(shippedStr);
         std::error_code ec;
         if (fs::exists(shipped, ec)) {
             // Only seed the SESSION ini on a genuinely fresh install, so an
@@ -228,7 +230,8 @@ bool EditorImGuiLayer::InitVulkan(GLFWwindow* window, const MyCoreEngine::RHIVul
     {
         namespace fs = std::filesystem;
         const char* userIni = io.IniFilename ? io.IniFilename : "imgui.ini";
-        const char* shipped = "Exported/Layouts/DefaultLayout.ini";
+        const std::string shippedStr = MyCoreEngine::Application::ResolveAssetPath("Exported/Layouts/DefaultLayout.ini");
+        const fs::path shipped(shippedStr);
         std::error_code ec;
         if (fs::exists(shipped, ec)) {
             if (!fs::exists(userIni, ec))

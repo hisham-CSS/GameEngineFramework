@@ -81,4 +81,20 @@ namespace MyCoreEngine {
         return true;
     }
 
+    std::string ProjectSettings::ResolveBootScenePath(const std::string& cliScene,
+                                                      const std::string& titleFrontEnd,
+                                                      const ProjectSettings& settings,
+                                                      bool titleFrontEndExists) {
+        if (!cliScene.empty()) {
+            return cliScene;
+        }
+        if (settings.startupSceneFromBuild && !settings.startupScene.empty()) {
+            return settings.startupScene;
+        }
+        if (!titleFrontEnd.empty() && titleFrontEndExists) {
+            return titleFrontEnd;
+        }
+        return settings.startupScene;
+    }
+
 } // namespace MyCoreEngine

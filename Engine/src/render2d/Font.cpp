@@ -1,6 +1,7 @@
 #include <glad/glad.h>
 
 #include "Font.h"
+#include "../core/Application.h"
 
 #include "stb_truetype.h" // implementation lives in thirdparty/stb_impl.cpp
 
@@ -38,7 +39,8 @@ bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
     Release();
     if (pixelHeight <= 0.0f) return false;
 
-    std::ifstream in(ttfPath, std::ios::binary);
+    const std::string resolvedPath = Application::ResolveAssetPath(ttfPath);
+    std::ifstream in(resolvedPath, std::ios::binary);
     if (!in) {
         std::cerr << "[Font] cannot open '" << ttfPath << "'\n";
         return false;

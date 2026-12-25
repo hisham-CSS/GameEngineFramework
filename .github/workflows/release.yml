@@ -1,0 +1,314 @@
+# Redistributable binary and sample release workflow for Cat Splat Hub & Engine.
+#
+# Implements ADR-027 / ROADMAP EV2.19:
+#   - Builds title-free, source-free Cat Splat Engine & Hub on Windows x64 and
+#     Linux x64 (-DCSE_TITLE=NONE -DCSE_REDISTRIBUTABLE=ON -DENABLE_TESTS=OFF).
+#   - Packages CatSplatEngine-<ver>-<platform>.{zip,tar.gz},
+#     CatSplatHub-<ver>-<platform>.{zip,tar.gz},
+#     CatSplatSample-Platformer-<ver>.zip, release_manifest.json, and SHA256SUMS.txt.
+#   - Publishes a GitHub Release on `v*` tag pushes or manual workflow_dispatch
+#     (with dry_run=true default on manual dispatch for safe rehearsal).
+#
+# Uses only first-party GitHub actions (checkout, cache, setup-dotnet,
+# setup-python, upload-artifact, download-artifact) matching ci.yml.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version without leading v (e.g. 2.0.0); blank auto-generates a dev version'
+        required: false
+        default: ''
+      channel:
+        description: 'Release channel'
+        type: choice
+        options:
+          - prerelease
+          - stable
+        default: prerelease
+      dry_run:
+        description: 'Build and upload workflow artifacts without creating a GitHub Release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    name: Resolve release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      commit: ${{ steps.meta.outputs.commit }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute version and channel
+        id: meta
+        shell: bash
+        run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+            if [[ "$VER" == *-* ]]; then
+              CHANNEL="prerelease"
+            else
+              CHANNEL="stable"
+            fi
+            DRY_RUN="false"
+          else
+            VER="${{ inputs.version }}"
+            if [[ -z "$VER" ]]; then
+              VER="2.0.0-dev.${SHORT_SHA}"
+            fi
+            TAG="v${VER}"
+            CHANNEL="${{ inputs.channel }}"
+            DRY_RUN="${{ inputs.dry_run }}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: version=${VER} tag=${TAG} channel=${CHANNEL} commit=${SHORT_SHA} dry_run=${DRY_RUN}"
+
+  package-windows:
+    name: Package · Windows x64
+    needs: resolve-meta
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}\vcpkg_cache,readwrite'
+    steps:
+      - name: Enable long paths
+        shell: cmd
+        run: |
+          git config --system core.longpaths true
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: vcpkg_cache
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}
+          restore-keys: vcpkg-windows-
+
+      - name: Build C# SDK & Roslyn Generators (Release)
+        shell: cmd
+        run: |
+          dotnet build Scripting\CatSplat.SDK\CatSplat.SDK.csproj -c Release || exit /b 1
+          dotnet build Scripting\CatSplat.Generators\CatSplat.Generators.csproj -c Release || exit /b 1
+
+      - name: Configure and build title-free redistributable Release
+        shell: cmd
+        run: |
+          if not exist vcpkg_cache mkdir vcpkg_cache
+          call scripts\ci\msvc_env.cmd || exit /b 1
+          cmake -S . -B out/build/dist-win-x64 -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DCSE_TITLE=NONE ^
+            -DCSE_REDISTRIBUTABLE=ON ^
+            -DCSE_ENGINE_VERSION=${{ needs.resolve-meta.outputs.version }} ^
+            -DENABLE_TESTS=OFF || exit /b 1
+          cmake --build out/build/dist-win-x64 --target Engine Editor Launcher PlayerShipping PlayerDebug AssetCooker app_runtime_deps stage_csharp_sdk runtime_assets || exit /b 1
+
+      - name: Verify determinism flags and packager self-test
+        shell: cmd
+        run: |
+          python scripts/check_determinism_flags.py || exit /b 1
+          python scripts/package_dist.py --self-test || exit /b 1
+
+      - name: Package Windows x64 Engine & Hub archives
+        shell: cmd
+        run: |
+          python scripts/package_dist.py engine ^
+            --bin-dir out/build/dist-win-x64/build/bin/Release ^
+            --out-dir dist-win-x64 ^
+            --version ${{ needs.resolve-meta.outputs.version }} ^
+            --platform win-x64 ^
+            --channel ${{ needs.resolve-meta.outputs.channel }} ^
+            --commit ${{ needs.resolve-meta.outputs.commit }} || exit /b 1
+          python scripts/package_dist.py hub ^
+            --bin-dir out/build/dist-win-x64/build/bin/Release ^
+            --out-dir dist-win-x64 ^
+            --version ${{ needs.resolve-meta.outputs.version }} ^
+            --platform win-x64 ^
+            --channel ${{ needs.resolve-meta.outputs.channel }} ^
+            --commit ${{ needs.resolve-meta.outputs.commit }} || exit /b 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-win-x64
+          path: dist-win-x64/*
+          if-no-files-found: error
+
+  package-linux:
+    name: Package · Linux x64
+    needs: resolve-meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: System packages
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure*
+          APT_OPTS='-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30'
+          sudo apt-get $APT_OPTS update
+          sudo apt-get $APT_OPTS install -y ninja-build xorg-dev libgl1-mesa-dev libvulkan-dev \
+            libxinerama-dev libxcursor-dev libxi-dev libxrandr-dev \
+            autoconf automake libtool pkg-config
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: vcpkg_cache
+          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}
+          restore-keys: vcpkg-linux-
+
+      - name: Build C# SDK & Roslyn Generators (Release)
+        run: |
+          dotnet build Scripting/CatSplat.SDK/CatSplat.SDK.csproj -c Release
+          dotnet build Scripting/CatSplat.Generators/CatSplat.Generators.csproj -c Release
+
+      - name: Configure and build title-free redistributable Release
+        run: |
+          mkdir -p vcpkg_cache
+          export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+          export VCPKG_BINARY_SOURCES="clear;files,$GITHUB_WORKSPACE/vcpkg_cache,readwrite"
+          cmake -S . -B out/build/dist-linux-x64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-linux-dynamic \
+            -DCSE_TITLE=NONE \
+            -DCSE_REDISTRIBUTABLE=ON \
+            -DCSE_ENGINE_VERSION="${{ needs.resolve-meta.outputs.version }}" \
+            -DENABLE_TESTS=OFF
+          cmake --build out/build/dist-linux-x64 --target Engine Editor Launcher PlayerShipping PlayerDebug AssetCooker stage_csharp_sdk runtime_assets
+
+      - name: Package Linux x64 Engine & Hub archives
+        run: |
+          python3 scripts/package_dist.py --self-test
+          python3 scripts/package_dist.py engine \
+            --bin-dir out/build/dist-linux-x64/build/bin/Release \
+            --extra-lib-dir out/build/dist-linux-x64/build/lib/Release \
+            --extra-lib-dir out/build/dist-linux-x64/vcpkg_installed/x64-linux-dynamic/lib \
+            --out-dir dist-linux-x64 \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --platform linux-x64 \
+            --channel "${{ needs.resolve-meta.outputs.channel }}" \
+            --commit "${{ needs.resolve-meta.outputs.commit }}"
+          python3 scripts/package_dist.py hub \
+            --bin-dir out/build/dist-linux-x64/build/bin/Release \
+            --extra-lib-dir out/build/dist-linux-x64/vcpkg_installed/x64-linux-dynamic/lib \
+            --out-dir dist-linux-x64 \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --platform linux-x64 \
+            --channel "${{ needs.resolve-meta.outputs.channel }}" \
+            --commit "${{ needs.resolve-meta.outputs.commit }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x64
+          path: dist-linux-x64/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Assemble manifests & publish release
+    needs: [resolve-meta, package-windows, package-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-win-x64
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x64
+          path: dist
+
+      - name: Package standalone Platformer sample and generate manifests
+        run: |
+          python3 scripts/package_dist.py sample \
+            --out-dir dist \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --commit "${{ needs.resolve-meta.outputs.commit }}"
+          python3 scripts/package_dist.py manifest \
+            --dist-dir dist \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --channel "${{ needs.resolve-meta.outputs.channel }}" \
+            --tag "${{ needs.resolve-meta.outputs.tag }}" \
+            --commit "${{ needs.resolve-meta.outputs.commit }}" \
+            --repo-slug "${{ github.repository }}"
+          ls -lh dist
+          cat dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ needs.resolve-meta.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.resolve-meta.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.resolve-meta.outputs.tag }}"
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          CHANNEL="${{ needs.resolve-meta.outputs.channel }}"
+          PRERELEASE_FLAG=""
+          if [[ "$CHANNEL" == "prerelease" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$TAG" dist/* \
+            --title "Cat Splat Engine & Hub ${VER}" \
+            --generate-notes \
+            $PRERELEASE_FLAG

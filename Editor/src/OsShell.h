@@ -74,8 +74,17 @@ namespace editor {
     std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path,
                                                   const std::filesystem::path& sourceRoot = {});
 
+    // Resolves a sibling engine tool binary (for example "AssetCooker") beside
+    // `exeDir` first, falling back to `fallbackDir` (cwd when empty). Appends
+    // `.exe` on Windows when absent. Keeps tools working when the Editor runs
+    // with `--project <dir>` (where cwd != engine install directory).
+    std::filesystem::path ResolveSiblingToolPath(const std::string& toolName,
+                                                 const std::filesystem::path& exeDir = {},
+                                                 const std::filesystem::path& fallbackDir = {});
+
     // Spawns a fresh detached instance of the currently running Editor executable
-    // (used when switching graphics backends requires a clean GPU context).
-    bool RelaunchCurrentExecutable();
+    // preserving optional command-line arguments (excluding argv[0]), used when
+    // switching graphics backends requires a clean GPU context.
+    bool RelaunchCurrentExecutable(const std::vector<std::string>& args = {});
 
 } // namespace editor

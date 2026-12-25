@@ -1321,6 +1321,9 @@ The first step on any traced item is the failing test.
 - `[x]` **The platformer demo and the fighting game authoring suite** — 1ba7dcd, 5a3a55d
 - `[x]` **EV2.16 C# is the lone authored scripting language; Lua is removed** — 968cdf2 ([ADR-026](adr/ADR-026-csharp-lone-scripting-language.md))
 - `[x]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration** — b7462a3
+- `[x]` **EV2.18 Source-free Engine & standalone project runtime (also closes EV2.2, EV2.4, EV2.9)** — a344960 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
+- `[x]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow** — 8ac4c18 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
+- `[x]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater** — e4b58d3 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 
 **Open: what stops a build from working**
 
@@ -1331,16 +1334,10 @@ The first step on any traced item is the failing test.
   `startupSceneFromBuild`, so an exported fighter meets this by default. Until it
   is done the Player should at least say so. Done when a `gl`-class test
   reads UI pixels back from the Vulkan path.
-- `[ ]` **EV2.2 One boot order, and a project without the fighter can boot.** *(S)*
-  `PlayerMain.cpp` puts the linked title's front end above `project.json` even when
-  `startupSceneFromBuild` is set, which `BuildPipeline.h` promises is not so. If
-  that front-end scene is not in the bundle, the load fails and the Player exits.
 - `[ ]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean.** *(M)*
   With the pak on and loose files off, `HardwareProfile.cpp` packs only
-  `project.json`. No host mounts a pak. The exporter does not read
-  `Player/unshipped_assets.txt`, so it can ship the unlicensed backpack.
-- `[ ]` **EV2.4 `cmake --install` works on Linux.** *(S)* `Player/CMakeLists.txt`
-  globs `*.dll` and is fatal when it finds none.
+  `project.json`. No host mounts a pak. (Unlicenced asset stripping in loose
+  exports landed in `a344960`.)
 
 **Open: what loses work or state**
 
@@ -1352,7 +1349,6 @@ The first step on any traced item is the failing test.
   backends, which bake it into the body position. *(S)*
 - `[ ]` **EV2.8 A throwing C# constructor or `OnDestroy` is reported, not fatal**
   (`Scripting/CatSplat.SDK/RuntimeBridge.cs`). *(S)*
-- `[ ]` **EV2.9 The hub does not overwrite a `hub.json` it could not read.** *(S)*
 - `[ ]` **EV2.10 Texture paths edited in the Inspector are saved with the scene.** *(S)*
 
 **Open: where the two renderers disagree**

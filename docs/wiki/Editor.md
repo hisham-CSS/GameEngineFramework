@@ -246,7 +246,7 @@ flowchart TD
 
 ### Changing the renderer
 
-**Settings > Engine v2 > RHI Backend** writes `renderBackend` to `Exported/project.json` and asks for a restart. **Restart Editor** starts a new process and closes this one. It passes no command-line arguments, and it works only on Windows. On other systems the status line asks you to relaunch by hand.
+**Settings > Engine v2 > RHI Backend** writes `renderBackend` to `Exported/project.json` and asks for a restart. **Restart Editor** starts a new detached process preserving `--project <dir>` (dropping stale `--vulkan`/`--opengl` flags) and closes this one on Windows and Linux. On other systems the status line asks you to relaunch by hand.
 
 ## C# scripts in the editor
 

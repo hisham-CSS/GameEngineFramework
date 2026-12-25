@@ -158,24 +158,30 @@ target_compile_definitions(Editor PRIVATE GLFW_INCLUDE_NONE)
 # An editor configured before this block existed simply leaves them undefined;
 # EditorApplication::buildEnvironmentProblem_ notices and the Build Settings
 # panel says "reconfigure with CMake" instead of failing further in.
-get_property(_cse_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 target_compile_definitions(Editor PRIVATE
-    CSE_BUILD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    CSE_BUILD_BINARY_DIR="${CMAKE_BINARY_DIR}"
-    # Matches the RUNTIME_OUTPUT_DIRECTORY_* settings above, which is where all
-    # four applications and the staged runtime assets land.
-    CSE_BUILD_EXE_DIR="${CMAKE_BINARY_DIR}/build/bin/$<CONFIG>"
-    # The cmake that configured this tree, not whatever "cmake" a PATH search
-    # would find. Visual Studio ships its own, and building a player with a
-    # different CMake than the one that generated the tree is a class of failure
-    # nobody enjoys diagnosing.
-    CSE_BUILD_CMAKE_COMMAND="${CMAKE_COMMAND}"
-    # Meaningful only on a single-config generator, which is the DEFAULT case
-    # here: CMakePresets.json uses Ninja and so does CI. A profile whose
-    # configuration differs from this one is a request this tree cannot satisfy,
-    # and preflight refuses it by name rather than silently building the wrong
-    # configuration under the right filename.
-    CSE_BUILD_CONFIG_TYPE="${CMAKE_BUILD_TYPE}"
-    # $<BOOL:> already yields exactly 1 or 0, including for an unset property.
-    CSE_BUILD_MULTI_CONFIG=$<BOOL:${_cse_multi_config}>
+    CSE_ENGINE_VERSION="${CSE_ENGINE_VERSION}"
 )
+
+if (NOT CSE_REDISTRIBUTABLE)
+    get_property(_cse_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    target_compile_definitions(Editor PRIVATE
+        CSE_BUILD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        CSE_BUILD_BINARY_DIR="${CMAKE_BINARY_DIR}"
+        # Matches the RUNTIME_OUTPUT_DIRECTORY_* settings above, which is where all
+        # four applications and the staged runtime assets land.
+        CSE_BUILD_EXE_DIR="${CMAKE_BINARY_DIR}/build/bin/$<CONFIG>"
+        # The cmake that configured this tree, not whatever "cmake" a PATH search
+        # would find. Visual Studio ships its own, and building a player with a
+        # different CMake than the one that generated the tree is a class of failure
+        # nobody enjoys diagnosing.
+        CSE_BUILD_CMAKE_COMMAND="${CMAKE_COMMAND}"
+        # Meaningful only on a single-config generator, which is the DEFAULT case
+        # here: CMakePresets.json uses Ninja and so does CI. A profile whose
+        # configuration differs from this one is a request this tree cannot satisfy,
+        # and preflight refuses it by name rather than silently building the wrong
+        # configuration under the right filename.
+        CSE_BUILD_CONFIG_TYPE="${CMAKE_BUILD_TYPE}"
+        # $<BOOL:> already yields exactly 1 or 0, including for an unset property.
+        CSE_BUILD_MULTI_CONFIG=$<BOOL:${_cse_multi_config}>
+    )
+endif()

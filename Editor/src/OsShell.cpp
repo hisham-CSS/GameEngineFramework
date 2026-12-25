@@ -546,23 +546,79 @@ namespace editor {
         return path;
     }
 
-    bool RelaunchCurrentExecutable() {
+    fs::path ResolveSiblingToolPath(const std::string& toolName,
+                                    const fs::path& exeDir,
+                                    const fs::path& fallbackDir) {
+        if (toolName.empty()) return {};
+        std::string fileName = toolName;
 #ifdef _WIN32
-        wchar_t exePath[MAX_PATH] = {};
-        const DWORD len = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-        if (len == 0 || len >= MAX_PATH) return false;
+        const std::string lower = toLowerCopy(fileName);
+        if (lower.size() < 4 || lower.substr(lower.size() - 4) != ".exe") {
+            fileName += ".exe";
+        }
+#endif
+        std::error_code ec;
+        if (!exeDir.empty()) {
+            const fs::path cand = exeDir / fileName;
+            if (fs::is_regular_file(cand, ec)) {
+                const fs::path canon = fs::weakly_canonical(cand, ec);
+                return ec ? cand : canon;
+            }
+        }
+        const fs::path fb = fallbackDir.empty() ? fs::current_path(ec) : fallbackDir;
+        if (!fb.empty()) {
+            const fs::path cand = fb / fileName;
+            if (fs::is_regular_file(cand, ec)) {
+                const fs::path canon = fs::weakly_canonical(cand, ec);
+                return ec ? cand : canon;
+            }
+        }
+        return exeDir.empty() ? fs::path(fileName) : (exeDir / fileName);
+    }
+
+    bool RelaunchCurrentExecutable(const std::vector<std::string>& args) {
+#ifdef _WIN32
+        std::wstring exePath(32768, L'\0');
+        const DWORD len = ::GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+        if (len == 0 || len >= exePath.size()) return false;
+        exePath.resize(len);
+        std::wstring cmd = quoteWindowsArg(exePath);
+        for (const auto& a : args) {
+            cmd.push_back(L' ');
+            cmd += quoteWindowsArg(utf8ToWide(a));
+        }
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        std::wstring cmd = std::wstring(L"\"") + exePath + L"\"";
-        if (::CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE,
+        if (::CreateProcessW(exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                              DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
             ::CloseHandle(pi.hThread);
             ::CloseHandle(pi.hProcess);
             return true;
         }
         return false;
+#elif defined(__linux__)
+        char exeBuf[4096] = {};
+        const ssize_t len = ::readlink("/proc/self/exe", exeBuf, sizeof(exeBuf) - 1);
+        if (len <= 0) return false;
+        exeBuf[len] = '\0';
+        pid_t pid = ::fork();
+        if (pid < 0) return false;
+        if (pid == 0) {
+            ::setsid();
+            std::vector<char*> argv;
+            argv.reserve(args.size() + 2);
+            argv.push_back(exeBuf);
+            for (const auto& a : args) {
+                argv.push_back(const_cast<char*>(a.c_str()));
+            }
+            argv.push_back(nullptr);
+            ::execv(exeBuf, argv.data());
+            ::_exit(127);
+        }
+        return true;
 #else
+        (void)args;
         return false;
 #endif
     }

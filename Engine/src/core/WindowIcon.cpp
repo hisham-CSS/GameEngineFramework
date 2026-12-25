@@ -1,4 +1,5 @@
 #include "WindowIcon.h"
+#include "Application.h"
 
 #include <GLFW/glfw3.h>
 #include "stb_image.h"   // impl lives in thirdparty/stb_impl.cpp
@@ -15,8 +16,9 @@ namespace MyCoreEngine {
         // after every environment bake, so nothing depends on it being set).
         stbi_set_flip_vertically_on_load(0);
 
+        const std::string resolved = Application::ResolveAssetPath(path);
         int w = 0, h = 0, comp = 0;
-        unsigned char* pixels = stbi_load(path, &w, &h, &comp, 4); // force RGBA
+        unsigned char* pixels = stbi_load(resolved.c_str(), &w, &h, &comp, 4); // force RGBA
         if (!pixels || w <= 0 || h <= 0) {
             if (pixels) stbi_image_free(pixels);
             return false;

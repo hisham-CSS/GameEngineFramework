@@ -273,10 +273,17 @@ Free functions in namespace `editor`.
 
 | Function | Behaviour |
 |---|---|
-| `bool OpenInExternalEditor(const std::filesystem::path& path)` | Opens the file with its default program. Windows falls back to Notepad |
+| `bool OpenInExternalEditor(const std::filesystem::path& path, int line = 1)` | Opens code files in the configured External Script Editor with workspace/solution context, or falls back to the OS default application |
+| `bool OpenCSharpWorkspaceInExternalEditor(const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath)` | Opens the project's C# solution or workspace root in the configured external IDE |
 | `bool RevealInFileExplorer(const std::filesystem::path& path)` | Selects the file on Windows and macOS. Opens its folder on Linux |
-| `std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path, const std::filesystem::path& sourceRoot)` | Maps a runtime script or `.csscript` to the source you should edit. Returns `path` when it finds none |
-| `bool RelaunchCurrentExecutable()` | Starts the program again without arguments. Always false outside Windows |
+| `std::filesystem::path ResolveScriptSourcePath(const std::filesystem::path& path, const std::filesystem::path& sourceRoot)` | Maps a runtime script, class name, or `.csscript` to the editable `.cs` source file. Prefers the repo source tree in the demo workspace |
+| `std::filesystem::path ResolveSiblingToolPath(const std::string& toolName, const std::filesystem::path& exeDir, const std::filesystem::path& fallbackDir)` | Resolves a sibling engine tool (such as `AssetCooker`) beside the executable first, then `fallbackDir` / cwd |
+| `bool RelaunchCurrentExecutable(const std::vector<std::string>& args)` | Starts a detached instance of the current executable preserving `args` (Windows and Linux) |
+| `const char* ExternalIdePresetName(ExternalIdePreset preset)` | Display label for an external IDE preset |
+| `void SetExternalIdeConfig(const ExternalIdeConfig& cfg)` | Updates the process-wide External Script Editor preference |
+| `ExternalIdeConfig GetExternalIdeConfig()` | Reads the current External Script Editor preference |
+| `void SetIdeWorkspaceContext(const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath)` | Sets the active C# workspace and `.sln` context for script launches |
+| `ExternalIdeCommand BuildExternalEditorCommand(const ExternalIdeConfig& config, const std::filesystem::path& workspaceRoot, const std::filesystem::path& solutionPath, const std::filesystem::path& filePath, int line = 1)` | Pure command builder for VS Code, Cursor, Visual Studio, Rider, Neovim, System Default, and Custom templates |
 
 ## ImGuiInputMap
 
@@ -462,16 +469,21 @@ The data and logic of the Hub, in namespace `hub`. It has no UI and links neithe
 | `static std::filesystem::path DefaultConfigPath()` | Where `hub.json` lives for this user |
 | `static std::filesystem::path DefaultProjectsDirectory()` | Suggested parent for new projects |
 | `static std::string CurrentTimestampIso()` | Text for `lastOpenedIso` |
-| `bool Load(const std::filesystem::path& configPath)` | True for a missing file. False on a parse error, with the lists unchanged |
-| `bool Save(const std::filesystem::path& configPath) const` | False if the file cannot be written |
-| `int DiscoverLocalInstalls(const std::filesystem::path& launcherExeDir, const std::filesystem::path& repoRootHint)` | Scans known folders. Returns the total number of installs, not only new ones |
+| `bool Load(const std::filesystem::path& configPath)` | True for a missing file. False on a parse error, setting `lastLoadStatus()` to `Malformed` with the lists unchanged |
+| `bool Save(const std::filesystem::path& configPath) const` | Refuses and returns false when `safeToSave()` is false (malformed `hub.json`) or the file cannot be written |
+| `HubLoadStatus lastLoadStatus() const` | Result of the last `Load()` (`Ok`, `Missing`, or `Malformed`) |
+| `bool safeToSave() const` | False when the last `Load()` encountered a malformed `hub.json` |
+| `const std::string& lastLoadError() const` | Parse error text from the last failed `Load()`, or empty |
+| `int DiscoverLocalInstalls(const std::filesystem::path& launcherExeDir, const std::filesystem::path& repoRootHint, const std::filesystem::path& managedInstallsRoot)` | Scans known folders plus optional Hub-managed installs root. Returns the total number of installs, not only new ones |
 | `bool AddCustomInstall(const std::filesystem::path& dirOrExe, std::string& outError)` | Needs an editor executable in the folder |
+| `bool AddManagedInstall(const std::filesystem::path& binDir, std::string& outInstallId, std::string& outError)` | Registers a Hub-managed Engine install (`managedByHub = true`) and returns its id |
 | `bool RemoveInstall(const std::string& id)` | Picks a new default if needed |
 | `bool SetDefaultInstall(const std::string& id)` | False for an unknown id |
 | `const EngineInstall* FindInstall(const std::string& id) const` | Null when absent. The pointer is invalid after any change to the list |
 | `const EngineInstall* DefaultInstall() const` | The marked one, else the first, else null |
 | `bool AddExistingProject(const std::filesystem::path& projectDir, std::string& outError)` | Accepts any folder. A known folder is refreshed, not added twice |
 | `bool RemoveProject(std::size_t index)` | Removes the list entry only |
+| `bool SetProjectInstall(std::size_t projectIndex, const std::string& installId, std::string& outError)` | Assigns an Engine install (or empty for default) and refreshes `CatSplat.SDK.props` for C# projects |
 | `bool CreateProjectFromTemplate(const std::filesystem::path& parentDir, const std::string& projectName, ProjectTemplate tmpl, const std::string& renderBackend, const std::string& scriptBackend, const std::string& installId, std::string& outError)` | Creates the files and puts the project at index 0. Empty back ends mean the template's defaults |
 | `bool SyncProjectSettingsToDisk(std::size_t projectIndex, std::string& outError)` | Writes renderer and script choices into `project.json` and keeps its other keys |
 | `void RefreshProjectStatus()` | Re-reads each project from disk |
@@ -480,6 +492,8 @@ The data and logic of the Hub, in namespace `hub`. It has no UI and links neithe
 | `ExportSummary ExportProjectPackage(std::size_t projectIndex, ExportTargetPreset preset, const std::filesystem::path& outputDir, const std::filesystem::path& customTemplateDir) const` | Synchronous copy. An empty template folder means the project's install |
 | `installs()` | The install list |
 | `projects()` | The project list |
+| `const std::string& updateSourceUrl() const`, `void setUpdateSourceUrl(std::string url)` | Persisted custom release catalog URL or local release folder (empty = GitHub Releases) |
+| `bool includePrereleases() const`, `void setIncludePrereleases(bool on)` | Whether prerelease builds are shown in Hub updates |
 
 ```cpp
 hub::HubModel model;
@@ -515,17 +529,19 @@ if (model.CreateProjectFromTemplate(hub::HubModel::DefaultProjectsDirectory(), "
 
 | `EngineInstall` field | Default | Meaning |
 |---|---|---|
-| `id` | empty | Stable key made from the preset and configuration |
+| `id` | empty | Stable key made from `engine_manifest.json` or the preset and configuration |
 | `name` | empty | Label |
-| `version` | `"2.0"` | Label with the configuration, not a checked version |
+| `version` | `"2.0"` | Version from `engine_manifest.json` when present, else local build label |
+| `channel` | `"local"` | Release channel (`"local"`, `"stable"`, `"prerelease"`) |
 | `binDir` | empty | Folder |
 | `editorExe` | empty | Path |
 | `playerExe` | empty | Path, or empty when no player was built |
 | `hasVulkan` | false | Guess from files |
-| `hasCSharp` | false | Guess from files |
+| `hasCSharp` | false | True when `<binDir>/Scripting/CatSplat.SDK.dll` + `CatSplat.Generators.dll` (or legacy SDK files) are present |
 | `hasStagedAssets` | false | `Exported/` is present |
 | `isDefault` | false | |
 | `autoDetected` | false | Found by a scan |
+| `managedByHub` | false | Installed and managed by Cat Splat Hub |
 
 | `HubProject` field | Default | Meaning |
 |---|---|---|
@@ -568,6 +584,43 @@ if (model.CreateProjectFromTemplate(hub::HubModel::DefaultProjectsDirectory(), "
 | `totalBytes` | Bytes copied |
 | `error` | Reason for failure |
 
+## Hub updater and release catalog
+
+Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, and .NET SDK detection helpers in namespace `hub`. Zero new third-party dependencies ([ADR-027](../adr/ADR-027-standalone-hub-engine-distribution.md)).
+
+**Header:** `Launcher/src/HubUpdater.h`
+
+| Function | Behaviour |
+|---|---|
+| `SemVer ParseSemVer(const std::string& raw)` | Parses SemVer 2.0.0 strings (`2.1.0`, `v2.1.0-beta.2+meta`) |
+| `int CompareSemVer(const SemVer& a, const SemVer& b)` | Precedence comparison (`< 0`, `0`, `> 0`); stable outranks prerelease |
+| `bool IsNewerVersion(const std::string& current, const std::string& candidate)` | True iff both parse as SemVer and `candidate > current` |
+| `std::string Sha256Hex(const void* data, std::size_t size)` | Self-contained FIPS 180-4 SHA-256 returning lowercase 64-char hex |
+| `std::string Sha256Hex(const std::string& text)` | String overload of `Sha256Hex` |
+| `bool Sha256FileHex(const std::filesystem::path& filePath, std::string& outHex, std::string& outError)` | Streams a file through SHA-256 |
+| `const char* CurrentPlatformId()` | `"win-x64"` on Windows, `"linux-x64"` on Linux |
+| `const char* DefaultGitHubReleasesApiUrl()` | Official GitHub Releases API endpoint for `hisham-CSS/GameEngineFramework` |
+| `bool ParseReleaseManifestJson(const std::string& jsonText, ReleaseInfo& outRelease, std::string& outError)` | Parses `release_manifest.json` emitted by `scripts/package_dist.py` |
+| `bool ParseGitHubReleasesJson(const std::string& jsonText, ReleaseCatalog& outCatalog, std::string& outError)` | Parses GitHub Releases API JSON or falls back to `release_manifest.json` |
+| `std::map<std::string, std::string> ParseSha256SumsText(const std::string& sumsText)` | Parses `<hex>  <filename>` checksum lines |
+| `void ApplySha256Sums(ReleaseInfo& release, const std::string& sumsText)` | Populates `ReleaseAsset::sha256` from `SHA256SUMS.txt` |
+| `bool LoadLocalReleaseDirectory(const std::filesystem::path& dir, ReleaseCatalog& outCatalog, std::string& outError)` | Loads a local folder containing `release_manifest.json` and resolves local archive paths |
+| `const ReleaseAsset* FindReleaseAsset(const ReleaseInfo& release, ReleaseAssetKind kind, const std::string& platform, const std::string& sampleId)` | Selects the matching `Engine`, `Hub`, or `Sample` asset |
+| `std::filesystem::path DefaultManagedInstallsDirectory()` | `%LOCALAPPDATA%/CatSplatHub/Installs` on Windows; `$XDG_DATA_HOME/CatSplatHub/installs` on Linux |
+| `bool InstallStagedEngineDirectory(const std::filesystem::path& stagedDir, const std::filesystem::path& managedInstallsRoot, const std::string& version, HubModel& model, std::string& outInstallId, std::string& outError)` | Installs an extracted Engine folder into `<managedInstallsRoot>/<version>` and registers `managedByHub = true` |
+| `bool UninstallManagedInstall(HubModel& model, const std::string& installId, std::string& outError)` | Deletes a Hub-managed install from disk and unregisters it; refuses non-managed local builds |
+| `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError)` | Copies an extracted sample project, registers it, and generates C# IDE / Roslyn files |
+| `DotnetSdkStatus ParseDotnetListSdks(const std::string& outputText)` | Parses `dotnet --list-sdks` stdout and sets `hasNet10` when SDK >= 10.0 is present |
+
+| Type | Fields |
+|---|---|
+| `SemVer` | `major`, `minor`, `patch`, `prerelease`, `valid` |
+| `ReleaseAssetKind` | `Unknown`, `Engine`, `Hub`, `Sample` |
+| `ReleaseAsset` | `kind`, `platform`, `sampleId`, `displayName`, `filename`, `url`, `sha256`, `sizeBytes` |
+| `ReleaseInfo` | `version`, `tag`, `channel`, `commit`, `publishedAt`, `prerelease`, `sha256SumsUrl`, `assets` |
+| `ReleaseCatalog` | `releases` |
+| `DotnetSdkStatus` | `found`, `hasNet10`, `highestVersion`, `rawOutput` |
+
 ## Hub OS functions
 
 **Header:** `Launcher/src/LauncherOs.h`
@@ -575,9 +628,17 @@ if (model.CreateProjectFromTemplate(hub::HubModel::DefaultProjectsDirectory(), "
 | Function | Behaviour |
 |---|---|
 | `std::filesystem::path CurrentExecutableDirectory()` | Falls back to the working folder |
+| `std::filesystem::path CurrentExecutablePath()` | Full path to the running `Launcher` executable |
 | `bool BrowseForFolder(const std::string& title, std::filesystem::path& outDir)` | Modal and blocking. Always false outside Windows |
+| `bool BrowseForArchiveFile(const std::string& title, std::filesystem::path& outFile)` | File picker for `.zip`/`.tar.gz` sample archives (Windows; false elsewhere) |
 | `bool LaunchDetachedProcess(const LaunchCommand& cmd, std::string& outError)` | True means the process was created. On Linux it is also true when the program then fails to start |
 | `bool RevealInExplorer(const std::filesystem::path& path)` | False if the path does not exist |
+| `bool OpenUrlInBrowser(const std::string& url)` | Opens an HTTPS URL in the user's default browser |
+| `bool HttpGetText(const std::string& url, std::string& outBody, std::string& outError)` | Fetches text via WinHTTP (Windows), `curl` (Linux), or local file path |
+| `bool DownloadFile(const std::string& url, const std::filesystem::path& dstPath, const DownloadProgressCallback& onProgress, std::string& outError)` | Streams an archive to disk with progress callbacks (`DownloadProgressCallback`) |
+| `bool ExtractArchive(const std::filesystem::path& archivePath, const std::filesystem::path& destDir, std::string& outError)` | Extracts `.zip` or `.tar.gz` using inbox `tar` (Windows) or `tar`/`unzip`/`python3` (Linux) |
+| `DotnetSdkStatus DetectDotnetSdk()` | Runs `dotnet --list-sdks` without flashing a console |
+| `bool LaunchHubSelfUpdateAndExit(const std::filesystem::path& stagedHubDir, const std::filesystem::path& currentHubDir, const std::filesystem::path& currentExePath, std::string& outError)` | Spawns a detached PID-waiting swap-and-relaunch script to update Cat Splat Hub in place |
 
 ## Related pages
 
