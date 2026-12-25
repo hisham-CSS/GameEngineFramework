@@ -1323,6 +1323,7 @@ The first step on any traced item is the failing test.
 - `[x]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration** — b7462a3
 - `[x]` **EV2.18 Source-free Engine & standalone project runtime (also closes EV2.2, EV2.4, EV2.9)** — a344960 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow** — 8ac4c18 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
+- `[x]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater** — e4b58d3 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 
 **Open: what stops a build from working**
 
@@ -1368,18 +1369,6 @@ The first step on any traced item is the failing test.
 - `[ ]` **EV2.15 A Studio save survives a reload and a build.** *(M)* The loader prefers
   `engine.quantized_sources`, which a save does not update, and the save goes to
   the staged copy, which the next staging can overwrite.
-
-**Open: standalone Hub & Engine distribution ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))**
-
-- `[~]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
-  Antigravity, 2026-12-25 — [ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md).
-  Add pure tested `HubUpdater` (SemVer comparison, GitHub Releases API +
-  `release_manifest.json` parser, `SHA256SUMS.txt` matcher, inline C++17 SHA-256,
-  managed installs directory auto-discovered by `HubModel`, one-click Platformer
-  sample project import + C# IDE workspace generation, `HubModel::SetProjectInstall`
-  with SDK props refresh, `UninstallManagedInstall`, and `.NET 10 SDK` detector)
-  plus zero-vcpkg OS transport (`WinHTTP`/`curl`, inbox `tar`, detached Hub
-  self-update swap-and-relaunch) and wire into `LauncherMain.cpp`.
 
 **Open: claims in ADR-024 that no code backs yet**
 
