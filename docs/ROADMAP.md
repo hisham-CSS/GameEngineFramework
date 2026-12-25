@@ -1370,13 +1370,14 @@ The first step on any traced item is the failing test.
 
 **Open: standalone Hub & Engine distribution ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))**
 
-- `[ ]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow.** *(M)*
-  Add a distribution packaging script under `scripts/` (with `--self-test`) to
-  package title-free `CatSplatEngine`, Engine-DLL-free `CatSplatHub`, standalone
-  `CatSplatSample-Platformer` project zip, `engine_manifest.json`,
-  `hub_version.json`, `release_manifest.json`, and `SHA256SUMS.txt` with
-  automated licence/layout verification; add a GitHub Release workflow under
-  `.github/workflows/` (Windows + Linux x64 builds on `v*` tag or `workflow_dispatch`).
+- `[~]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow.** *(M)*
+  Antigravity, 2026-12-25 — [ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md).
+  Add `scripts/package_dist.py` (stdlib-only Python 3, Windows + Linux, with `--self-test`
+  wired into CI) to package title-free `CatSplatEngine-<ver>-<platform>.{zip,tar.gz}`,
+  Engine-DLL-free `CatSplatHub-<ver>-<platform>.{zip,tar.gz}`, standalone
+  `CatSplatSample-Platformer-<ver>.zip`, `engine_manifest.json`, `hub_version.json`,
+  `release_manifest.json`, and `SHA256SUMS.txt` with automated licence/layout verification;
+  add `.github/workflows/release.yml` (Windows + Linux x64 builds on `v*` tag or `workflow_dispatch`).
 - `[ ]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
   Add pure tested `HubUpdater` (SemVer comparison, GitHub Releases API +
   `release_manifest.json` parser, inline C++17 SHA-256, managed installs

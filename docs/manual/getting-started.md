@@ -7,6 +7,14 @@ prerequisites, the three build configurations and when to use each, where the bi
 assets end up, and the asset-staging rule that decides whether a build can overwrite a scene
 you saved.
 
+> **Just want to make a game without compiling C++?** Download a prebuilt **Cat Splat Hub**
+> and **Cat Splat Engine** release archive from GitHub Releases (packaged via
+> `scripts/package_dist.py` and `.github/workflows/release.yml`; see
+> [ADR-027](../adr/ADR-027-standalone-hub-engine-distribution.md) and
+> [Build and export](../wiki/Build-and-Export.md#redistributable-hub-engine-and-sample-releases)).
+> Install only the **.NET 10 SDK** for C# scripting and Roslyn IntelliSense; no CMake, MSVC, or
+> vcpkg setup is required.
+
 Read this before your first build. The choice of configuration in particular has consequences
 that are easy to misdiagnose as engine bugs.
 

@@ -145,6 +145,12 @@ jobs:
           --sidecar Games/UntitledFighter/Assets/Characters/fighter_a/model/fighter_a.clips.json
           --character Games/UntitledFighter/Assets/Characters/fighter_a.json
 
+      - name: The distribution packager gate — archive layout, licence, and manifest checks
+        # ROADMAP EV2.19 / ADR-027: verifies Engine, Hub, and real Platformer
+        # sample packaging, SHA256SUMS + release_manifest.json, and proves the
+        # validators reject unlicensed assets, Engine-in-Hub leaks, and broken refs.
+        run: python scripts/package_dist.py --self-test
+
   windows:
     name: Windows · build + test
     runs-on: windows-2022
