@@ -1322,6 +1322,7 @@ The first step on any traced item is the failing test.
 - `[x]` **EV2.16 C# is the lone authored scripting language; Lua is removed** — 968cdf2 ([ADR-026](adr/ADR-026-csharp-lone-scripting-language.md))
 - `[x]` **EV2.17 Unity-style C# External IDE & Roslyn LSP integration** — b7462a3
 - `[x]` **EV2.18 Source-free Engine & standalone project runtime (also closes EV2.2, EV2.4, EV2.9)** — a344960 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
+- `[x]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow** — 8ac4c18 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 
 **Open: what stops a build from working**
 
@@ -1370,14 +1371,6 @@ The first step on any traced item is the failing test.
 
 **Open: standalone Hub & Engine distribution ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))**
 
-- `[~]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow.** *(M)*
-  Antigravity, 2026-12-25 — [ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md).
-  Add `scripts/package_dist.py` (stdlib-only Python 3, Windows + Linux, with `--self-test`
-  wired into CI) to package title-free `CatSplatEngine-<ver>-<platform>.{zip,tar.gz}`,
-  Engine-DLL-free `CatSplatHub-<ver>-<platform>.{zip,tar.gz}`, standalone
-  `CatSplatSample-Platformer-<ver>.zip`, `engine_manifest.json`, `hub_version.json`,
-  `release_manifest.json`, and `SHA256SUMS.txt` with automated licence/layout verification;
-  add `.github/workflows/release.yml` (Windows + Linux x64 builds on `v*` tag or `workflow_dispatch`).
 - `[ ]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater.** *(M)*
   Add pure tested `HubUpdater` (SemVer comparison, GitHub Releases API +
   `release_manifest.json` parser, inline C++17 SHA-256, managed installs
