@@ -31,7 +31,7 @@ flowchart LR
 | `Launcher/src/LauncherMain.cpp` | The window, tabs, modals, async download progress bar, Hub update banner |
 | `Launcher/src/LauncherOs.h`, `Launcher/src/LauncherOs.cpp` | Dialogs, detached processes, WinHTTP/`curl` transport, `tar` extraction, detached Hub self-updater |
 | `Launcher/CMakeLists.txt` | `LauncherModel` static library and the `Launcher` executable |
-| `tests/test_hub_launcher.cpp`, `tests/test_hub_updater.cpp` | Tests for the model, working-directory resolution, catalog/SHA-256, managed installs, sample import, and SDK refresh |
+| `tests/test_hub_launcher.cpp`, `tests/test_hub_updater.cpp` | Tests for the model, working-directory resolution, catalog/SHA-256, managed installs, sample import, SDK refresh, and OS self-update swap |
 
 ## Installs and In-Hub Updates
 
@@ -47,7 +47,7 @@ From the **Installs** tab:
 
 - **Check Releases** queries GitHub Releases for `hisham-CSS/GameEngineFramework` (or any custom manifest URL / local directory produced by `scripts/package_dist.py`), verifies downloaded archives against `SHA256SUMS.txt` / `release_manifest.json`, extracts with OS-native tools, and installs into the managed installs directory.
 - **Uninstall** removes a `Hub-Managed` Engine version from disk and the registry; local developer builds only offer **Remove** so source build trees are never deleted by mistake.
-- When a newer Cat Splat Hub release is found, a top banner offers **Update Hub & Restart**, which verifies the Hub archive's SHA-256 and launches a detached PID-waiting swap-and-relaunch script.
+- When a newer Cat Splat Hub release is found, a top banner offers **Update Hub & Restart**, which verifies the Hub archive's SHA-256 and launches a detached PID-waiting swap-and-relaunch script (retrying brief file locks, cleaning up the staging archive folder, and logging failures to `%TEMP%/CatSplatHub_update.log`).
 - The sidebar checks `dotnet --list-sdks` at startup and displays a **.NET 10 SDK** status pill with a quick download link when missing.
 
 From the **Projects** tab:

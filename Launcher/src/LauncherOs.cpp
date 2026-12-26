@@ -803,6 +803,98 @@ namespace hub {
         return ParseDotnetListSdks(output);
     }
 
+    bool LaunchHubSelfUpdatePlan(const HubSelfUpdatePlan& plan,
+                                 std::string& outError) {
+        if (plan.payloadDir.empty() || plan.targetHubDir.empty()) {
+            outError = "Hub self-update plan is missing payload or target directory.";
+            return false;
+        }
+        std::error_code ec;
+#ifdef _WIN32
+        const unsigned long long stamp = static_cast<unsigned long long>(::GetTickCount64());
+        const fs::path scriptPath = fs::temp_directory_path(ec) /
+                                    ("catsplathub_update_" + std::to_string(plan.waitPid) + "_" +
+                                     std::to_string(stamp) + ".cmd");
+        {
+            // Open in binary mode: BuildWindowsSelfUpdateScript already emits "\r\n",
+            // and text mode on Windows doubles every CR to "\r\r\n".
+            std::ofstream bat(scriptPath, std::ios::binary | std::ios::trunc);
+            if (!bat.is_open()) {
+                outError = "Could not write Hub updater script: " + scriptPath.string();
+                return false;
+            }
+            const std::string script = BuildWindowsSelfUpdateScript(plan);
+            bat.write(script.data(), static_cast<std::streamsize>(script.size()));
+            if (!bat.good()) {
+                outError = "Failed writing Hub updater script: " + scriptPath.string();
+                return false;
+            }
+        }
+
+        // Resolve %COMSPEC% and pass `/D /C ""scriptPath""` so spaces and AutoRun
+        // registry entries never corrupt batch invocation.
+        std::wstring comspec;
+        wchar_t comspecBuf[512] = {};
+        const DWORD comspecLen = ::GetEnvironmentVariableW(
+            L"COMSPEC", comspecBuf, static_cast<DWORD>(std::size(comspecBuf)));
+        const bool hasFullComspec = (comspecLen > 0 && comspecLen < std::size(comspecBuf));
+        comspec = hasFullComspec ? std::wstring(comspecBuf, comspecLen) : L"cmd.exe";
+
+        std::wstring cmdLine = L"\"" + comspec + L"\" /D /C \"\"" + scriptPath.wstring() + L"\"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        // Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS: Windows defines
+        // them as mutually exclusive, and passing both deadlocks cmd.exe child
+        // pipelines (`tasklist | find`), leaving Hub closed without updating.
+        const BOOL ok = ::CreateProcessW(
+            hasFullComspec ? comspec.c_str() : nullptr,
+            cmdLine.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            nullptr, nullptr, &si, &pi);
+        if (!ok) {
+            fs::remove(scriptPath, ec);
+            outError = "Failed launching Hub self-updater (error " + std::to_string(::GetLastError()) + ").";
+            return false;
+        }
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+        return true;
+#else
+        const fs::path scriptPath = fs::temp_directory_path(ec) /
+                                    ("catsplathub_update_" + std::to_string(plan.waitPid) + "_" +
+                                     std::to_string(::getpid()) + ".sh");
+        {
+            std::ofstream sh(scriptPath, std::ios::binary | std::ios::trunc);
+            if (!sh.is_open()) {
+                outError = "Could not write Hub updater script: " + scriptPath.string();
+                return false;
+            }
+            const std::string script = BuildPosixSelfUpdateScript(plan);
+            sh.write(script.data(), static_cast<std::streamsize>(script.size()));
+            if (!sh.good()) {
+                outError = "Failed writing Hub updater script: " + scriptPath.string();
+                return false;
+            }
+        }
+        ::chmod(scriptPath.c_str(), 0700);
+        const pid_t child = ::fork();
+        if (child < 0) {
+            fs::remove(scriptPath, ec);
+            outError = "fork() failed launching Hub self-updater.";
+            return false;
+        }
+        if (child == 0) {
+            ::setsid();
+            const std::string sp = scriptPath.string();
+            char* argv[] = { const_cast<char*>("/bin/sh"), const_cast<char*>(sp.c_str()), nullptr };
+            ::execv("/bin/sh", argv);
+            ::_exit(127);
+        }
+        return true;
+#endif
+    }
+
     bool LaunchHubSelfUpdateAndExit(const fs::path& stagedHubDir,
                                     const fs::path& currentHubDir,
                                     const fs::path& currentExePath,
@@ -827,78 +919,18 @@ namespace hub {
             return false;
         }
 
+        HubSelfUpdatePlan plan;
 #ifdef _WIN32
-        const DWORD pid = ::GetCurrentProcessId();
-        const fs::path scriptPath = fs::temp_directory_path(ec) /
-                                    ("catsplathub_update_" + std::to_string(pid) + ".cmd");
-        {
-            std::ofstream bat(scriptPath, std::ios::trunc);
-            if (!bat.is_open()) {
-                outError = "Could not write Hub updater script: " + scriptPath.string();
-                return false;
-            }
-            bat << "@echo off\r\n"
-                << "setlocal\r\n"
-                << ":waitloop\r\n"
-                << "tasklist /FI \"PID eq " << pid << "\" 2>nul | find \"" << pid << "\" >nul\r\n"
-                << "if not errorlevel 1 (\r\n"
-                << "  ping -n 2 127.0.0.1 >nul\r\n"
-                << "  goto waitloop\r\n"
-                << ")\r\n"
-                << "xcopy /E /Y /I /Q \"" << payloadDir.string() << "\" \"" << currentHubDir.string() << "\" >nul\r\n"
-                << "start \"\" \"" << currentExePath.string() << "\"\r\n"
-                << "rmdir /S /Q \"" << stagedHubDir.string() << "\" 2>nul\r\n"
-                << "del \"%~f0\" 2>nul\r\n";
-        }
-
-        std::wstring cmdLine = L"cmd.exe /C " + quoteWindowsArg(scriptPath.wstring());
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        const BOOL ok = ::CreateProcessW(
-            nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-            nullptr, nullptr, &si, &pi);
-        if (!ok) {
-            outError = "Failed launching Hub self-updater (error " + std::to_string(::GetLastError()) + ").";
-            return false;
-        }
-        ::CloseHandle(pi.hThread);
-        ::CloseHandle(pi.hProcess);
-        return true;
+        plan.waitPid = static_cast<std::uint64_t>(::GetCurrentProcessId());
 #else
-        const pid_t pid = ::getpid();
-        const fs::path scriptPath = fs::temp_directory_path(ec) /
-                                    ("catsplathub_update_" + std::to_string(pid) + ".sh");
-        {
-            std::ofstream sh(scriptPath, std::ios::trunc);
-            if (!sh.is_open()) {
-                outError = "Could not write Hub updater script: " + scriptPath.string();
-                return false;
-            }
-            sh << "#!/bin/sh\n"
-               << "while kill -0 " << pid << " 2>/dev/null; do sleep 0.3; done\n"
-               << "cp -a '" << payloadDir.string() << "/.' '" << currentHubDir.string() << "/'\n"
-               << "chmod +x '" << currentExePath.string() << "' 2>/dev/null || true\n"
-               << "nohup '" << currentExePath.string() << "' >/dev/null 2>&1 &\n"
-               << "rm -rf '" << stagedHubDir.string() << "' \"$0\"\n";
-        }
-        ::chmod(scriptPath.c_str(), 0700);
-
-        const pid_t child = ::fork();
-        if (child < 0) {
-            outError = "fork() failed launching Hub self-updater.";
-            return false;
-        }
-        if (child == 0) {
-            ::setsid();
-            const std::string sp = scriptPath.string();
-            char* argv[] = { const_cast<char*>("/bin/sh"), const_cast<char*>(sp.c_str()), nullptr };
-            ::execv("/bin/sh", argv);
-            ::_exit(127);
-        }
-        return true;
+        plan.waitPid = static_cast<std::uint64_t>(::getpid());
 #endif
+        plan.payloadDir      = payloadDir;
+        plan.targetHubDir    = currentHubDir;
+        plan.relaunchExePath = currentExePath;
+        plan.cleanupDir      = ResolveHubSelfUpdateCleanupDir(stagedHubDir);
+        plan.logFilePath     = fs::temp_directory_path(ec) / "CatSplatHub_update.log";
+        return LaunchHubSelfUpdatePlan(plan, outError);
     }
 
 } // namespace hub

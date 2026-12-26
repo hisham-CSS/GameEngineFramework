@@ -982,4 +982,167 @@ namespace hub {
         return st;
     }
 
+    namespace {
+
+        std::string normalizeWindowsBatchPath(const fs::path& p) {
+            std::string s = p.string();
+            std::replace(s.begin(), s.end(), '/', '\\');
+            while (s.size() > 1 && s.back() == '\\') {
+                // Keep drive root backslash such as "C:\".
+                if (s.size() == 3 && s[1] == ':') break;
+                s.pop_back();
+            }
+            std::string escaped;
+            escaped.reserve(s.size());
+            for (char c : s) {
+                if (c == '%') escaped += "%%";
+                else escaped.push_back(c);
+            }
+            return escaped;
+        }
+
+        std::string escapePosixSingleQuoted(const std::string& raw) {
+            std::string out;
+            out.reserve(raw.size() + 8);
+            out.push_back('\'');
+            for (char c : raw) {
+                if (c == '\'') {
+                    out += "'\\''";
+                } else {
+                    out.push_back(c);
+                }
+            }
+            out.push_back('\'');
+            return out;
+        }
+
+    } // namespace
+
+    fs::path ResolveHubSelfUpdateCleanupDir(const fs::path& stagedHubDir) {
+        if (stagedHubDir.empty()) return {};
+        // Strip trailing path separators so filename() returns "extracted" rather than "".
+        fs::path clean = stagedHubDir;
+        while (clean.has_parent_path() && clean.filename().empty()) {
+            clean = clean.parent_path();
+        }
+        if (clean.filename() == "extracted" && clean.has_parent_path()) {
+            const fs::path parent = clean.parent_path();
+            if (startsWith(parent.filename().string(), "CatSplatHub_selfupdate_")) {
+                return parent;
+            }
+        }
+        return clean;
+    }
+
+    std::string BuildWindowsSelfUpdateScript(const HubSelfUpdatePlan& plan) {
+        const std::string payload  = normalizeWindowsBatchPath(plan.payloadDir);
+        const std::string target   = normalizeWindowsBatchPath(plan.targetHubDir);
+        const std::string relaunch = plan.relaunchExePath.empty()
+            ? std::string{} : normalizeWindowsBatchPath(plan.relaunchExePath);
+        const std::string cleanup  = plan.cleanupDir.empty()
+            ? std::string{} : normalizeWindowsBatchPath(plan.cleanupDir);
+        const std::string logPath  = plan.logFilePath.empty()
+            ? std::string{} : normalizeWindowsBatchPath(plan.logFilePath);
+
+        // Flat labels (no parenthesized `if (...)` blocks) avoid delayed-expansion
+        // hazards and paths containing `)` or `!`. Always emit strict CRLF (`\r\n`)
+        // and write the file in binary mode so MSVC CRT does not double CRs to `\r\r\n`.
+        std::ostringstream oss;
+        oss << "@echo off\r\n"
+            << "setlocal\r\n";
+
+        if (plan.waitPid != 0) {
+            const std::string pidStr = std::to_string(plan.waitPid);
+            oss << "set /a WAIT_TRIES=0\r\n"
+                << ":waitloop\r\n"
+                << "tasklist /FI \"PID eq " << pidStr << "\" /FO CSV /NH 2>nul | find \",\"\"" << pidStr << "\"\",\" >nul\r\n"
+                << "if errorlevel 1 goto docopy\r\n"
+                << "set /a WAIT_TRIES+=1\r\n"
+                << "if %WAIT_TRIES% GEQ 60 goto docopy\r\n"
+                << "ping -n 2 127.0.0.1 >nul\r\n"
+                << "goto waitloop\r\n";
+        }
+
+        oss << ":docopy\r\n"
+            << "set /a COPY_TRIES=0\r\n"
+            << ":copyloop\r\n"
+            << "xcopy /E /Y /I /R /Q \"" << payload << "\" \"" << target << "\" >nul 2>&1\r\n"
+            << "if not errorlevel 1 goto copydone\r\n"
+            << "set /a COPY_TRIES+=1\r\n"
+            << "if %COPY_TRIES% GEQ 20 goto copyfail\r\n"
+            << "ping -n 2 127.0.0.1 >nul\r\n"
+            << "goto copyloop\r\n"
+            << ":copydone\r\n";
+
+        if (!relaunch.empty()) {
+            oss << "start \"\" /D \"" << target << "\" \"" << relaunch << "\"\r\n";
+        }
+        if (!cleanup.empty()) {
+            oss << "rmdir /S /Q \"" << cleanup << "\" 2>nul\r\n";
+        }
+        oss << "(goto) 2>nul & del /F /Q \"%~f0\" 2>nul\r\n"
+            << ":copyfail\r\n";
+        if (!logPath.empty()) {
+            oss << "echo Cat Splat Hub self-update failed to overwrite \"" << target << "\" after 20 attempts.> \"" << logPath << "\"\r\n"
+                << "xcopy /E /Y /I /R \"" << payload << "\" \"" << target << "\" >> \"" << logPath << "\" 2>&1\r\n";
+        }
+        oss << "(goto) 2>nul & del /F /Q \"%~f0\" 2>nul\r\n";
+        return oss.str();
+    }
+
+    std::string BuildPosixSelfUpdateScript(const HubSelfUpdatePlan& plan) {
+        std::string payloadRaw = plan.payloadDir.string();
+        while (payloadRaw.size() > 1 && payloadRaw.back() == '/') payloadRaw.pop_back();
+        std::string targetRaw = plan.targetHubDir.string();
+        while (targetRaw.size() > 1 && targetRaw.back() == '/') targetRaw.pop_back();
+
+        const std::string payloadQ  = escapePosixSingleQuoted(payloadRaw + "/.");
+        const std::string targetQ   = escapePosixSingleQuoted(targetRaw);
+        const std::string targetDirQ = escapePosixSingleQuoted(targetRaw + "/");
+        const std::string relaunchQ = plan.relaunchExePath.empty()
+            ? std::string{} : escapePosixSingleQuoted(plan.relaunchExePath.string());
+        const std::string cleanupQ  = plan.cleanupDir.empty()
+            ? std::string{} : escapePosixSingleQuoted(plan.cleanupDir.string());
+        const std::string logQ      = plan.logFilePath.empty()
+            ? std::string{} : escapePosixSingleQuoted(plan.logFilePath.string());
+
+        std::ostringstream oss;
+        oss << "#!/bin/sh\n";
+        if (plan.waitPid != 0) {
+            oss << "WAIT_TRIES=0\n"
+                << "while kill -0 " << plan.waitPid << " 2>/dev/null; do\n"
+                << "  WAIT_TRIES=$((WAIT_TRIES + 1))\n"
+                << "  if [ \"$WAIT_TRIES\" -ge 100 ]; then break; fi\n"
+                << "  sleep 0.3\n"
+                << "done\n";
+        }
+        oss << "COPY_OK=0\n"
+            << "COPY_TRIES=0\n"
+            << "while [ \"$COPY_TRIES\" -lt 20 ]; do\n"
+            << "  if cp -a " << payloadQ << " " << targetDirQ << " 2>/dev/null; then\n"
+            << "    COPY_OK=1\n"
+            << "    break\n"
+            << "  fi\n"
+            << "  COPY_TRIES=$((COPY_TRIES + 1))\n"
+            << "  sleep 0.5\n"
+            << "done\n"
+            << "if [ \"$COPY_OK\" -eq 1 ]; then\n";
+        if (!relaunchQ.empty()) {
+            oss << "  chmod +x " << relaunchQ << " 2>/dev/null || true\n"
+                << "  (cd " << targetQ << " && nohup " << relaunchQ << " >/dev/null 2>&1 &)\n";
+        }
+        if (!cleanupQ.empty()) {
+            oss << "  rm -rf " << cleanupQ << "\n";
+        }
+        oss << "else\n";
+        if (!logQ.empty()) {
+            oss << "  printf 'Cat Splat Hub self-update failed to overwrite %s\\n' " << targetQ << " > " << logQ << "\n";
+        } else {
+            oss << "  :\n";
+        }
+        oss << "fi\n"
+            << "rm -f \"$0\"\n";
+        return oss.str();
+    }
+
 } // namespace hub

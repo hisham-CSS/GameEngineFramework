@@ -555,9 +555,16 @@ set_tests_properties(test_wasm_scripting PROPERTIES TIMEOUT 60)
 engine_test(test_hardware_profile)
 engine_test(test_hub_launcher)
 target_link_libraries(test_hub_launcher PRIVATE LauncherModel)
-add_executable(test_hub_updater test_hub_updater.cpp)
+add_executable(test_hub_updater
+    test_hub_updater.cpp
+    ${CMAKE_SOURCE_DIR}/Launcher/src/LauncherOs.cpp
+)
 target_link_libraries(test_hub_updater PRIVATE LauncherModel GTest::gtest_main)
+if (WIN32)
+    target_link_libraries(test_hub_updater PRIVATE ole32 uuid shell32 winhttp)
+endif()
 add_test(NAME test_hub_updater COMMAND $<TARGET_FILE:test_hub_updater>)
+set_tests_properties(test_hub_updater PROPERTIES TIMEOUT 30)
 engine_test(test_standalone_distribution)
 target_sources(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src/OsShell.cpp)
 target_include_directories(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src)
