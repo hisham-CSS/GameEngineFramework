@@ -609,7 +609,7 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `std::filesystem::path DefaultManagedInstallsDirectory()` | `%LOCALAPPDATA%/CatSplatHub/Installs` on Windows; `$XDG_DATA_HOME/CatSplatHub/installs` on Linux |
 | `bool InstallStagedEngineDirectory(const std::filesystem::path& stagedDir, const std::filesystem::path& managedInstallsRoot, const std::string& version, HubModel& model, std::string& outInstallId, std::string& outError)` | Installs an extracted Engine folder into `<managedInstallsRoot>/<version>` and registers `managedByHub = true` |
 | `bool UninstallManagedInstall(HubModel& model, const std::string& installId, std::string& outError)` | Deletes a Hub-managed install from disk and unregisters it; refuses non-managed local builds |
-| `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError)` | Copies an extracted sample project, registers it, and generates C# IDE / Roslyn files |
+| `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError, const std::string& renderBackend)` | Copies an extracted sample project, applies optional `"Vulkan"`/`"OpenGL"` renderer choice, registers it, and generates C# IDE / Roslyn files |
 | `DotnetSdkStatus ParseDotnetListSdks(const std::string& outputText)` | Parses `dotnet --list-sdks` stdout and sets `hasNet10` when SDK >= 10.0 is present |
 
 | Type | Fields |

@@ -126,14 +126,16 @@ namespace hub {
                                  std::string& outError);
 
     // Copies an extracted standalone sample folder into <parentProjectsDir>/<projectName>,
-    // registers it in `model`, and generates C# IDE/Roslyn workspace files pointing at the
-    // selected (or default) Engine Install's Scripting/ SDK.
+    // registers it in `model`, optionally overrides the sample's renderer ("Vulkan" or
+    // "OpenGL", syncing Exported/project.json), and generates C# IDE/Roslyn workspace files
+    // pointing at the selected (or default) Engine Install's Scripting/ SDK.
     bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir,
                                       const std::filesystem::path& parentProjectsDir,
                                       const std::string& projectName,
                                       const std::string& installId,
                                       HubModel& model,
-                                      std::string& outError);
+                                      std::string& outError,
+                                      const std::string& renderBackend = {});
 
     struct DotnetSdkStatus {
         bool        found    = false;

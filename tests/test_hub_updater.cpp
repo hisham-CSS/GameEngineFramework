@@ -314,21 +314,32 @@ TEST(HubUpdater, ImportSampleProjectAndSwitchEngineInstallRefreshesSdkProps) {
     const std::string id20 = model.installs()[0].id;
     const std::string id21 = model.installs()[1].id;
 
-    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerDemo", id20, model, err)) << err;
+    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerDemo", id20, model, err, "OpenGL")) << err;
     ASSERT_EQ(model.projects().size(), 1u);
     const fs::path projPath = model.projects()[0].path;
     EXPECT_EQ(model.projects()[0].installId, id20);
     EXPECT_EQ(model.projects()[0].templateName, "3D Platformer Demo");
+    EXPECT_EQ(model.projects()[0].renderBackend, "OpenGL");
+    EXPECT_FALSE(model.projects()[0].enableRayTracing);
+    const std::string projJsonText = readText(projPath / "Exported" / "project.json");
+    EXPECT_NE(projJsonText.find("\"OpenGL\""), std::string::npos) << projJsonText;
     EXPECT_TRUE(fs::is_regular_file(projPath / "Exported" / "scene.json"));
     EXPECT_TRUE(fs::is_regular_file(projPath / "GameScripts.csproj"));
     EXPECT_TRUE(fs::is_regular_file(projPath / "PlatformerDemo.sln"));
 
+    // Also verify importing the same sample with Vulkan sets Vulkan + RT
+    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerVulkan", id20, model, err, "Vulkan")) << err;
+    ASSERT_EQ(model.projects().size(), 2u);
+    EXPECT_EQ(model.projects()[0].renderBackend, "Vulkan");
+    EXPECT_TRUE(model.projects()[0].enableRayTracing);
+
     const std::string props20 = readText(projPath / "CatSplat.SDK.props");
     EXPECT_NE(props20.find("Engine_2.0.0"), std::string::npos) << props20;
 
-    // Switching the project to Engine 2.1.0 must update installId AND refresh CatSplat.SDK.props!
-    ASSERT_TRUE(model.SetProjectInstall(0, id21, err)) << err;
-    EXPECT_EQ(model.projects()[0].installId, id21);
+    // Switching the OpenGL Platformer project (now index 1) to Engine 2.1.0 must
+    // update installId AND refresh CatSplat.SDK.props!
+    ASSERT_TRUE(model.SetProjectInstall(1, id21, err)) << err;
+    EXPECT_EQ(model.projects()[1].installId, id21);
     const std::string props21 = readText(projPath / "CatSplat.SDK.props");
     EXPECT_NE(props21.find("Engine_2.1.0"), std::string::npos) << props21;
     EXPECT_EQ(props21.find("Engine_2.0.0"), std::string::npos) << props21;

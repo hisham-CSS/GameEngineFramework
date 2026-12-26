@@ -718,7 +718,8 @@ namespace hub {
                                       const std::string& projectName,
                                       const std::string& installId,
                                       HubModel& model,
-                                      std::string& outError) {
+                                      std::string& outError,
+                                      const std::string& renderBackend) {
         std::error_code ec;
         if (stagedSampleDir.empty() || !fs::is_directory(stagedSampleDir, ec)) {
             outError = "Staged sample directory does not exist: " + stagedSampleDir.string();
@@ -773,11 +774,19 @@ namespace hub {
             return false;
         }
 
-        // Newly added project sits at index 0. Stamp template label + bind to
-        // requested Engine Install (which also generates .sln / .csproj / CatSplat.SDK.props).
+        // Newly added project sits at index 0. Stamp template label, apply user's
+        // chosen renderer ("Vulkan" or "OpenGL") when provided, and bind to the
+        // requested Engine Install (generating .sln / .csproj / CatSplat.SDK.props).
         if (!model.projects().empty()) {
             model.projects()[0].name         = projectName;
             model.projects()[0].templateName = sampleDisplayName;
+            if (!renderBackend.empty()) {
+                model.projects()[0].renderBackend    = renderBackend;
+                model.projects()[0].enableRayTracing = (renderBackend == "Vulkan");
+                if (!model.SyncProjectSettingsToDisk(0, outError)) {
+                    return false;
+                }
+            }
             if (!model.SetProjectInstall(0, installId, outError)) {
                 return false;
             }

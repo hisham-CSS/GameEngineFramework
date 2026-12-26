@@ -75,6 +75,17 @@ EXCLUDED_EXPORT_FILENAMES = frozenset({
 EXCLUDED_TITLE_TOP_DIRS = frozenset({
     "untitledfighter", "characters",
 })
+# Platformer demo files belong exclusively in CatSplatSample-Platformer-<ver>.zip
+# so default Engine installs always start with a clean blank starter scene on both
+# Vulkan and OpenGL.
+ENGINE_SAMPLE_ONLY_ASSETS = frozenset({
+    "scene.json",
+    "model/platformer_hero.gltf",
+    "model/platformer_enemy.gltf",
+    "scripts/platformerherocontroller.cs",
+    "scripts/platformerenemyai.cs",
+    "scripts/starcrystalspin.cs",
+})
 HUB_ALLOWED_LIB_PREFIXES = (
     "glfw3", "libglfw", "glad", "libglad", "imgui", "libimgui",
 )
@@ -288,6 +299,57 @@ def _is_excluded_export_rel(rel_posix: str, unshipped: Set[str]) -> bool:
     return False
 
 
+def _blank_starter_scene_json() -> dict:
+    return {
+        "version": 1,
+        "entities": [
+            {
+                "name": "Ground",
+                "model": "Exported/Model/plane.obj",
+                "noShadow": True,
+                "transform": {
+                    "position": [0.0, 0.0, 0.0],
+                    "rotation": [0.0, 0.0, 0.0],
+                    "scale": [30.0, 1.0, 30.0],
+                },
+            },
+            {
+                "name": "Main Camera",
+                "transform": {
+                    "position": [0.0, 3.0, 10.0],
+                    "rotation": [-10.0, 0.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0],
+                },
+                "camera": {
+                    "fovDeg": 55.0,
+                    "nearClip": 0.1,
+                    "farClip": 1000.0,
+                    "priority": 0,
+                    "enabled": True,
+                },
+            },
+        ],
+        "settings": {
+            "ao": 1.0,
+            "aoMapEnabled": True,
+            "iblEnabled": True,
+            "iblIntensity": 1.0,
+            "instancingEnabled": True,
+            "lightColor": [1.0, 1.0, 1.0],
+            "lightDir": [0.282, -0.941, 0.188],
+            "lightIntensity": 3.0,
+            "lodDistanceScale": 1.0,
+            "lodEnabled": True,
+            "metallic": 0.0,
+            "metallicMapEnabled": True,
+            "normalMapEnabled": True,
+            "pbrEnabled": True,
+            "roughness": 0.5,
+            "roughnessMapEnabled": True,
+        },
+    }
+
+
 def package_engine(
     *,
     bin_dir: Path,
@@ -367,6 +429,8 @@ def package_engine(
             rel = fpath.relative_to(src_assets).as_posix()
             if _is_excluded_export_rel(rel, unshipped):
                 continue
+            if _norm_rel(rel).lower() in ENGINE_SAMPLE_ONLY_ASSETS:
+                continue
             file_entries[f"Exported/{rel}"] = fpath
 
     has_vulkan = (
@@ -391,6 +455,7 @@ def package_engine(
     }
     bytes_entries = {
         "engine_manifest.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
+        "Exported/scene.json": (json.dumps(_blank_starter_scene_json(), indent=2) + "\n").encode("utf-8"),
     }
 
     out_path = out_dir / f"CatSplatEngine-{version}-{platform}.{ext}"
@@ -709,6 +774,8 @@ def validate_engine_archive(archive_path: Path, platform: str, unshipped: Set[st
             rel = low[len("exported/"):]
             if _is_excluded_export_rel(rel, unshipped):
                 raise PackageError(f"{archive_path.name}: excluded or unlicensed asset leaked: {m}")
+            if rel != "scene.json" and rel in ENGINE_SAMPLE_ONLY_ASSETS:
+                raise PackageError(f"{archive_path.name}: sample-only platformer asset leaked into engine: {m}")
 
 
 def validate_hub_archive(archive_path: Path, platform: str) -> None:
@@ -868,6 +935,14 @@ def run_self_test() -> int:
             assert "Exported/Layouts/DefaultLayout.ini" in eng_members
             assert not any("backpack" in m.lower() for m in eng_members), "unlicensed backpack leaked into engine"
             assert not any("untitledfighter" in m.lower() for m in eng_members), "fighter leaked into engine"
+            assert not any("platformer" in m.lower() or "starcrystal" in m.lower() for m in eng_members), (
+                "platformer sample assets leaked into default engine archive"
+            )
+            eng_scene = _read_archive_json(eng, "Exported/scene.json")
+            eng_entity_names = [e.get("name") for e in eng_scene.get("entities", [])]
+            assert eng_entity_names == ["Ground", "Main Camera"], (
+                f"Engine default scene.json should be a blank starter scene, got {eng_entity_names}"
+            )
             assert not any(m.lower().startswith("launcher") for m in eng_members), "Launcher leaked into engine"
             assert not any(m.lower().endswith((".pdb", ".lib", ".import")) for m in eng_members), "dev file leaked"
             assert not any("lua" in Path(m).name.lower() for m in eng_members), "legacy lua lib leaked"
