@@ -187,4 +187,26 @@ namespace hub {
     // Pure parser for `dotnet --list-sdks` stdout.
     DotnetSdkStatus ParseDotnetListSdks(const std::string& outputText);
 
+    struct HubSelfUpdatePlan {
+        std::uint64_t         waitPid = 0;
+        std::filesystem::path payloadDir;
+        std::filesystem::path targetHubDir;
+        std::filesystem::path relaunchExePath;
+        std::filesystem::path cleanupDir;
+        std::filesystem::path logFilePath;
+    };
+
+    // Resolves the staging root to remove after a Hub self-update: when
+    // `stagedHubDir` is `<temp>/CatSplatHub_selfupdate_<stamp>/extracted`,
+    // returns the parent `CatSplatHub_selfupdate_<stamp>` folder so the
+    // downloaded archive is cleaned up too; otherwise returns `stagedHubDir`.
+    std::filesystem::path ResolveHubSelfUpdateCleanupDir(const std::filesystem::path& stagedHubDir);
+
+    // Builds the Windows batch script (strict CRLF, flat labels, CSV PID wait,
+    // bounded xcopy retry loop, relaunch, staging cleanup, and self-delete).
+    std::string BuildWindowsSelfUpdateScript(const HubSelfUpdatePlan& plan);
+
+    // Builds the POSIX /bin/sh self-update script (strict LF, single-quote safe).
+    std::string BuildPosixSelfUpdateScript(const HubSelfUpdatePlan& plan);
+
 } // namespace hub
