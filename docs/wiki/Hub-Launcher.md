@@ -52,7 +52,7 @@ From the **Installs** tab:
 
 From the **Projects** tab:
 
-- **Import Sample** downloads a standalone sample archive (such as `CatSplatSample-Platformer-<ver>.zip`) or imports a local `.zip`, lets you choose **Vulkan** or **OpenGL** as its renderer (and switch renderers at any time afterward), registers it in Hub, and generates `.sln`, `GameScripts.csproj`, and `CatSplat.SDK.props` automatically against the chosen Engine install.
+- **Import Sample** downloads a standalone sample archive (such as `CatSplatSample-Platformer-<ver>.zip`) once, caches it under `%LOCALAPPDATA%/CatSplatHub/Samples` (`$XDG_DATA_HOME/CatSplatHub/samples` on Linux) so future projects reuse the verified local copy offline without re-downloading, lets you choose **Vulkan** or **OpenGL** as its renderer (and switch renderers at any time afterward), registers it in Hub, and generates `.sln`, `GameScripts.csproj`, and `CatSplat.SDK.props` automatically against the chosen Engine install.
 - Switching a project's **Install** dropdown calls `HubModel::SetProjectInstall`, which refreshes `CatSplat.SDK.props` immediately so Roslyn LSP IntelliSense and `dotnet build` follow the newly selected Engine version.
 
 A folder is described by what files it holds:

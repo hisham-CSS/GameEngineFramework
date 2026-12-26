@@ -248,6 +248,8 @@ namespace {
         fs::path exePath;
         fs::path repoRoot;
         fs::path managedInstallsDir;
+        fs::path sampleCacheDir;
+        std::vector<hub::CachedSampleInfo> cachedSamples;
 
         HubTab activeTab = HubTab::Projects;
         char searchBuf[128] = {};
@@ -348,6 +350,10 @@ namespace {
 
         void saveConfig() {
             model.Save(configPath);
+        }
+
+        void refreshCachedSamples() {
+            cachedSamples = hub::ListCachedSamples(sampleCacheDir);
         }
 
         void joinWorkerIfIdle() {
@@ -519,6 +525,7 @@ namespace {
         }
 
         void startImportSample(const std::string& sourceUrlOrFile,
+                               const std::string& cacheFilename,
                                const std::string& expectedSha256,
                                std::uint64_t expectedBytes,
                                const fs::path& parentDir,
@@ -540,42 +547,65 @@ namespace {
             workerSampleLaunchAfter = launchAfter;
             workerRunning           = true;
             workerCompleted         = false;
-            setWorkerProgress("Fetching sample archive...", 0.0f);
+            setWorkerProgress("Preparing sample template...", 0.0f);
 
-            worker = std::thread([this, sourceUrlOrFile, expectedSha256, expectedBytes]() {
+            const fs::path cacheDirCopy = sampleCacheDir;
+            worker = std::thread([this, sourceUrlOrFile, cacheFilename, expectedSha256, expectedBytes, cacheDirCopy]() {
                 std::error_code ec;
                 const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-                const fs::path workDir     = fs::temp_directory_path(ec) /
-                                             ("CatSplatHub_sample_" + std::to_string(stamp));
-                const fs::path archivePath = workDir / "sample.zip";
-                const fs::path extractDir  = workDir / "extracted";
+                const fs::path workDir    = fs::temp_directory_path(ec) /
+                                            ("CatSplatHub_sample_" + std::to_string(stamp));
+                const fs::path extractDir = workDir / "extracted";
 
                 std::string err;
-                bool ok = hub::DownloadFile(
-                    sourceUrlOrFile, archivePath,
-                    [&](std::uint64_t got, std::uint64_t total) {
-                        const std::uint64_t denom = (total > 0) ? total : expectedBytes;
-                        const float frac = (denom > 0)
-                            ? std::clamp(static_cast<float>(got) / static_cast<float>(denom), 0.0f, 1.0f)
-                            : -1.0f;
-                        setWorkerProgress("Downloading sample project...", frac);
-                    },
-                    err);
+                fs::path archiveToExtract;
+                bool ok = true;
 
-                if (ok && !expectedSha256.empty()) {
-                    setWorkerProgress("Verifying sample SHA-256...", -1.0f);
-                    std::string actualHex;
-                    if (!hub::Sha256FileHex(archivePath, actualHex, err)) {
-                        ok = false;
-                    } else if (actualHex != expectedSha256) {
-                        ok  = false;
-                        err = "Sample SHA-256 checksum mismatch.";
+                // Reuse previously downloaded sample template from persistent cache when valid!
+                const std::string effectiveName = !cacheFilename.empty()
+                    ? cacheFilename
+                    : fs::path(sourceUrlOrFile).filename().string();
+                if (!effectiveName.empty() &&
+                    hub::FindCachedSampleArchive(cacheDirCopy, effectiveName, expectedSha256, archiveToExtract)) {
+                    setWorkerProgress("Using cached sample template (no download needed)...", 0.65f);
+                } else {
+                    const fs::path dlPath = workDir / (effectiveName.empty() ? std::string("sample.zip") : effectiveName);
+                    ok = hub::DownloadFile(
+                        sourceUrlOrFile, dlPath,
+                        [&](std::uint64_t got, std::uint64_t total) {
+                            const std::uint64_t denom = (total > 0) ? total : expectedBytes;
+                            const float frac = (denom > 0)
+                                ? std::clamp(static_cast<float>(got) / static_cast<float>(denom), 0.0f, 1.0f)
+                                : -1.0f;
+                            setWorkerProgress("Downloading sample template (cached for reuse)...", frac);
+                        },
+                        err);
+
+                    if (ok && !expectedSha256.empty()) {
+                        setWorkerProgress("Verifying sample SHA-256...", -1.0f);
+                        std::string actualHex;
+                        if (!hub::Sha256FileHex(dlPath, actualHex, err)) {
+                            ok = false;
+                        } else if (actualHex != expectedSha256) {
+                            ok  = false;
+                            err = "Sample SHA-256 checksum mismatch.";
+                        }
+                    }
+
+                    if (ok) {
+                        fs::path storedPath;
+                        std::string cacheErr;
+                        if (hub::StoreSampleArchiveInCache(dlPath, cacheDirCopy, effectiveName, storedPath, cacheErr)) {
+                            archiveToExtract = storedPath;
+                        } else {
+                            archiveToExtract = dlPath;
+                        }
                     }
                 }
 
                 if (ok) {
                     setWorkerProgress("Extracting sample project...", -1.0f);
-                    ok = hub::ExtractArchive(archivePath, extractDir, err);
+                    ok = hub::ExtractArchive(archiveToExtract, extractDir, err);
                 }
 
                 if (!ok) {
@@ -704,6 +734,7 @@ namespace {
                 }
                 if (!stagedDir.empty()) fs::remove_all(stagedDir.parent_path(), ec);
             } else if (kind == AsyncTaskKind::ImportSample) {
+                refreshCachedSamples();
                 if (ok) {
                     std::string impErr;
                     if (hub::ImportSampleProjectDirectory(
@@ -1237,9 +1268,27 @@ namespace {
             ImGui::OpenPopup("Import Sample Project");
             st.openImportSampleModal = false;
             st.sampleImportError.clear();
+            st.refreshCachedSamples();
             if (st.sampleProjectLocation[0] == '\0') {
                 const std::string defDir = hub::HubModel::DefaultProjectsDirectory().string();
                 std::snprintf(st.sampleProjectLocation, sizeof(st.sampleProjectLocation), "%s", defDir.c_str());
+            }
+            // Auto-suggest an unused project folder name so users can quickly spin up
+            // multiple independent projects from the same cached sample template.
+            {
+                std::error_code ec;
+                const fs::path baseDir(st.sampleProjectLocation);
+                std::string candidate = "PlatformerDemo";
+                if (fs::exists(baseDir / candidate, ec)) {
+                    for (int n = 2; n < 100; ++n) {
+                        std::string next = "PlatformerDemo" + std::to_string(n);
+                        if (!fs::exists(baseDir / next, ec)) {
+                            candidate = std::move(next);
+                            break;
+                        }
+                    }
+                }
+                std::snprintf(st.sampleProjectName, sizeof(st.sampleProjectName), "%s", candidate.c_str());
             }
             if (st.sampleInstallId.empty()) {
                 if (const auto* def = st.model.DefaultInstall()) {
@@ -1252,7 +1301,7 @@ namespace {
         }
 
         const float s = st.dpiScale;
-        ImGui::SetNextWindowSize(ImVec2(660.0f * s, 0.0f), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(680.0f * s, 0.0f), ImGuiCond_Appearing);
         const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
@@ -1266,38 +1315,96 @@ namespace {
         if (st.fonts.heading) ImGui::PushFont(st.fonts.heading);
         ImGui::TextUnformatted("Import Sample Project");
         if (st.fonts.heading) ImGui::PopFont();
-        ImGui::TextColored(kMuted,
-            "Download a standalone Cat Splat sample (such as the 3D Platformer Demo) or import a local sample .zip.\n"
-            "C# IDE / Roslyn IntelliSense files are generated automatically against your chosen Engine Install.");
+        ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+        ImGui::TextWrapped(
+            "Download a standalone sample once (cached locally for instant offline reuse across separate projects) "
+            "or pick a local sample .zip. Choose Vulkan or OpenGL below.");
+        ImGui::PopStyleColor();
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
 
-        struct CatalogSampleEntry {
-            std::string label;
-            hub::ReleaseAsset asset;
+        struct SampleChoice {
+            std::string   label;
+            std::string   filename;
+            std::string   sourceUrlOrPath;
+            std::string   sha256;
+            std::uint64_t sizeBytes = 0;
+            bool          isCached  = false;
         };
-        std::vector<CatalogSampleEntry> samples;
+        std::vector<SampleChoice> samples;
+
+        // 1. Add all locally cached sample templates first (works completely offline!)
+        for (const auto& cs : st.cachedSamples) {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "%s  (%s%.1f MB)  [Cached]",
+                          cs.name.c_str(),
+                          cs.version.empty() ? "" : ("v" + cs.version + ", ").c_str(),
+                          static_cast<double>(cs.sizeBytes) / (1024.0 * 1024.0));
+            samples.push_back({buf, cs.filename, cs.archivePath, cs.sha256, cs.sizeBytes, true});
+        }
+
+        // 2. Merge remote release catalog samples (deduplicating by filename; if a
+        //    remote sample matches a cached file's verified SHA-256, mark it Cached!)
         for (const auto& rel : st.catalog.releases) {
             if (rel.prerelease && !st.includePrereleases) continue;
             for (const auto& a : rel.assets) {
                 if (a.kind != hub::ReleaseAssetKind::Sample) continue;
-                char mb[64];
-                std::snprintf(mb, sizeof(mb), "%s  (v%s, %.1f MB)",
-                              a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
-                              rel.version.c_str(),
-                              static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0));
-                samples.push_back({mb, a});
+                fs::path cachedHit;
+                const bool verifiedCached = hub::FindCachedSampleArchive(
+                    st.sampleCacheDir, a.filename, a.sha256, cachedHit);
+
+                bool updatedExisting = false;
+                for (auto& existing : samples) {
+                    if (existing.filename == a.filename) {
+                        if (!verifiedCached) {
+                            // Cached copy differs from official hash: prefer verified download
+                            existing.isCached        = false;
+                            existing.sourceUrlOrPath = a.url;
+                            existing.sha256          = a.sha256;
+                            existing.sizeBytes       = a.sizeBytes;
+                            char buf[256];
+                            std::snprintf(buf, sizeof(buf), "%s  (v%s, %.1f MB)  [Download once]",
+                                          a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
+                                          rel.version.c_str(),
+                                          static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0));
+                            existing.label = buf;
+                        } else if (!a.sha256.empty()) {
+                            existing.sha256 = a.sha256;
+                        }
+                        updatedExisting = true;
+                        break;
+                    }
+                }
+                if (!updatedExisting) {
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf), "%s  (v%s, %.1f MB)  %s",
+                                  a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
+                                  rel.version.c_str(),
+                                  static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0),
+                                  verifiedCached ? "[Cached]" : "[Download once]");
+                    samples.push_back({
+                        buf,
+                        a.filename,
+                        verifiedCached ? cachedHit.string() : a.url,
+                        a.sha256,
+                        a.sizeBytes,
+                        verifiedCached
+                    });
+                }
             }
         }
 
         if (st.fonts.bold) ImGui::PushFont(st.fonts.bold);
-        ImGui::TextUnformatted("Available Release Samples");
+        ImGui::TextUnformatted("Sample Templates (Cached & Releases)");
         if (st.fonts.bold) ImGui::PopFont();
         if (!samples.empty()) {
             if (st.sampleCatalogIdx >= static_cast<int>(samples.size())) st.sampleCatalogIdx = 0;
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 132.0f * s);
-            if (ImGui::BeginCombo("##SampleReleaseCombo", samples[static_cast<std::size_t>(st.sampleCatalogIdx)].label.c_str())) {
+            const auto& curSample = samples[static_cast<std::size_t>(st.sampleCatalogIdx)];
+            const float refreshW = 104.0f * s;
+            const float cacheW   = 112.0f * s;
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - refreshW - cacheW - 20.0f * s);
+            if (ImGui::BeginCombo("##SampleReleaseCombo", curSample.label.c_str())) {
                 for (int i = 0; i < static_cast<int>(samples.size()); ++i) {
                     const bool sel = (st.sampleCatalogIdx == i);
                     if (ImGui::Selectable(samples[static_cast<std::size_t>(i)].label.c_str(), sel)) {
@@ -1309,14 +1416,24 @@ namespace {
             }
             ImGui::SameLine();
             ImGui::BeginDisabled(st.workerRunning.load());
-            if (SecondaryButton("Refresh##Samp", ImVec2(120.0f * s, 0))) {
+            if (SecondaryButton("Refresh##Samp", ImVec2(refreshW, 0))) {
+                st.refreshCachedSamples();
                 st.startCheckUpdates();
             }
             ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (SecondaryButton("Cache Dir##Samp", ImVec2(cacheW, 0))) {
+                std::error_code ec;
+                fs::create_directories(st.sampleCacheDir, ec);
+                hub::RevealInExplorer(st.sampleCacheDir);
+            }
+            if (curSample.isCached && st.sampleLocalArchive[0] == '\0') {
+                DrawPill("Cached Locally - Reused Without Re-downloading", kGreen, st.fonts, s);
+            }
         } else {
             ImGui::TextColored(kMuted, st.workerRunning.load()
                 ? "Fetching sample catalog..."
-                : "No release samples loaded yet (you can refresh or pick a local .zip below).");
+                : "No cached or remote samples loaded yet (refresh or pick a local .zip below).");
             ImGui::SameLine();
             ImGui::BeginDisabled(st.workerRunning.load());
             if (SecondaryButton("Check Releases##Samp", ImVec2(150.0f * s, 0))) {
@@ -1408,23 +1525,26 @@ namespace {
         ImGui::BeginDisabled(st.workerRunning.load());
         if (AccentButton("Import Sample", st.fonts, ImVec2(165.0f * s, 36.0f * s))) {
             std::string srcUrl;
+            std::string cacheFilename;
             std::string expectedSha;
             std::uint64_t expectedBytes = 0;
             if (st.sampleLocalArchive[0] != '\0') {
-                srcUrl = st.sampleLocalArchive;
+                srcUrl        = st.sampleLocalArchive;
+                cacheFilename = fs::path(st.sampleLocalArchive).filename().string();
             } else if (!samples.empty()) {
-                const auto& chosen = samples[static_cast<std::size_t>(st.sampleCatalogIdx)].asset;
-                srcUrl        = chosen.url;
+                const auto& chosen = samples[static_cast<std::size_t>(st.sampleCatalogIdx)];
+                srcUrl        = chosen.sourceUrlOrPath;
+                cacheFilename = chosen.filename;
                 expectedSha   = chosen.sha256;
                 expectedBytes = chosen.sizeBytes;
             }
 
             if (srcUrl.empty()) {
-                st.sampleImportError = "Select a release sample or browse for a local .zip archive.";
+                st.sampleImportError = "Select a cached/release sample or browse for a local .zip archive.";
             } else if (st.sampleProjectName[0] == '\0') {
                 st.sampleImportError = "Please enter a project name.";
             } else {
-                st.startImportSample(srcUrl, expectedSha, expectedBytes,
+                st.startImportSample(srcUrl, cacheFilename, expectedSha, expectedBytes,
                                      fs::path(st.sampleProjectLocation),
                                      st.sampleProjectName,
                                      st.sampleInstallId,
@@ -2231,11 +2351,13 @@ int main() {
     st.exePath            = hub::CurrentExecutablePath();
     st.configPath         = hub::HubModel::DefaultConfigPath();
     st.managedInstallsDir = hub::DefaultManagedInstallsDirectory();
+    st.sampleCacheDir     = hub::DefaultSampleCacheDirectory();
 #ifdef CSE_BUILD_SOURCE_DIR
     st.repoRoot           = fs::path(CSE_BUILD_SOURCE_DIR);
 #endif
     st.fonts     = LoadHubFonts(io, st.exeDir, dpiScale);
     st.dotnetSdk = hub::DetectDotnetSdk();
+    st.refreshCachedSamples();
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");

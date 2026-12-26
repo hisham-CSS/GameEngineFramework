@@ -362,3 +362,41 @@ TEST(HubUpdater, ParseDotnetListSdksDetectsNet10AndOlderSdks) {
     EXPECT_FALSE(empty.found);
     EXPECT_FALSE(empty.hasNet10);
 }
+
+TEST(HubUpdater, SampleCacheReusesVerifiedArchiveAndRejectsCorruptedCopy) {
+    ScopedTempDir tmp("cse_test_sample_cache");
+    const fs::path cacheDir    = tmp.path / "SamplesCache";
+    const fs::path downloadSrc = tmp.path / "downloaded.zip";
+    const std::string filename = "CatSplatSample-Platformer-2.0.1.zip";
+
+    writeText(downloadSrc, "synthetic-platformer-zip-payload-v201");
+    const std::string expectedHash = hub::Sha256Hex("synthetic-platformer-zip-payload-v201");
+
+    // 1. Fresh cache must miss.
+    fs::path hitPath;
+    EXPECT_FALSE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+
+    // 2. Storing the downloaded archive persists it in cacheDir and enables offline listing.
+    fs::path cachedPath;
+    std::string err;
+    ASSERT_TRUE(hub::StoreSampleArchiveInCache(downloadSrc, cacheDir, filename, cachedPath, err)) << err;
+    EXPECT_TRUE(fs::is_regular_file(cachedPath));
+
+    // 3. Subsequent lookups with matching SHA-256 (or empty hash) return a cache hit.
+    ASSERT_TRUE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+    EXPECT_EQ(fs::weakly_canonical(hitPath), fs::weakly_canonical(cachedPath));
+    EXPECT_TRUE(hub::FindCachedSampleArchive(cacheDir, filename, "", hitPath));
+
+    // 4. Offline listing discovers the cached sample with parsed id, name, version, and hash.
+    const auto cachedList = hub::ListCachedSamples(cacheDir);
+    ASSERT_EQ(cachedList.size(), 1u);
+    EXPECT_EQ(cachedList[0].id, "platformer");
+    EXPECT_EQ(cachedList[0].version, "2.0.1");
+    EXPECT_EQ(cachedList[0].filename, filename);
+    EXPECT_EQ(cachedList[0].sha256, expectedHash);
+
+    // 5. A corrupted cached file MUST miss when expectedSha256 is verified so Hub re-downloads cleanly.
+    writeText(cachedPath, "corrupted-bytes");
+    EXPECT_FALSE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+}
+
