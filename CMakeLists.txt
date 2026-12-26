@@ -69,6 +69,30 @@ set(X_VCPKG_APPLOCAL_DEPS_INSTALL OFF)
 # for concurrent copies into a shared directory is ONE copier, not faster ones.
 set(VCPKG_APPLOCAL_DEPS OFF)
 
+# Auto-select the vcpkg manifest toolchain when invoked without --preset (e.g.
+# VS Code CMake Tools before selecting a preset, or a bare `cmake -B ... -S .`).
+# Prefers CSE_VCPKG_ROOT over VCPKG_ROOT so Visual Studio's bundled vcpkg never
+# overrides the user's manifest-mode checkout.
+if (NOT DEFINED CMAKE_TOOLCHAIN_FILE OR CMAKE_TOOLCHAIN_FILE STREQUAL "")
+    if (DEFINED ENV{CSE_VCPKG_ROOT} AND EXISTS "$ENV{CSE_VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{CSE_VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+            CACHE FILEPATH "vcpkg toolchain file" FORCE)
+        message(STATUS "Auto-selected vcpkg toolchain from CSE_VCPKG_ROOT: ${CMAKE_TOOLCHAIN_FILE}")
+    elseif (DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+            CACHE FILEPATH "vcpkg toolchain file" FORCE)
+        message(STATUS "Auto-selected vcpkg toolchain from VCPKG_ROOT: ${CMAKE_TOOLCHAIN_FILE}")
+    else()
+        message(FATAL_ERROR
+            "vcpkg toolchain file is not configured (CMAKE_TOOLCHAIN_FILE is empty and neither\n"
+            "CSE_VCPKG_ROOT nor VCPKG_ROOT points to a vcpkg checkout).\n"
+            "  Windows: setx CSE_VCPKG_ROOT C:\\path\\to\\vcpkg  (then restart shell/IDE)\n"
+            "           and run: scripts\\win-build.cmd\n"
+            "  VS Code: run 'CMake: Select Configure Preset' -> 'x64 RelWithDebInfo'.\n"
+            "  Manual:  pass -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake.")
+    endif()
+endif()
+
 # Set the project name
 project(GameEngineFramework)
 

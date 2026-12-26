@@ -616,6 +616,170 @@ namespace hub {
         return fs::current_path() / "Installs";
     }
 
+    fs::path DefaultSampleCacheDirectory() {
+#ifdef _WIN32
+        if (const char* localApp = std::getenv("LOCALAPPDATA"); localApp && *localApp) {
+            return fs::path(localApp) / "CatSplatHub" / "Samples";
+        }
+        if (const char* userProfile = std::getenv("USERPROFILE"); userProfile && *userProfile) {
+            return fs::path(userProfile) / "AppData" / "Local" / "CatSplatHub" / "Samples";
+        }
+#else
+        if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) {
+            return fs::path(xdg) / "CatSplatHub" / "samples";
+        }
+        if (const char* home = std::getenv("HOME"); home && *home) {
+            return fs::path(home) / ".local" / "share" / "CatSplatHub" / "samples";
+        }
+#endif
+        return fs::current_path() / "Samples";
+    }
+
+    fs::path SampleCacheArchivePath(const fs::path& sampleCacheDir, const std::string& filename) {
+        std::string safe = fs::path(filename).filename().string();
+        std::string cleaned;
+        cleaned.reserve(safe.size());
+        for (unsigned char c : safe) {
+            if (std::isalnum(c) || c == '-' || c == '_' || c == '.') {
+                cleaned.push_back(static_cast<char>(c));
+            } else {
+                cleaned.push_back('_');
+            }
+        }
+        while (!cleaned.empty() && cleaned.front() == '.') cleaned.erase(0, 1);
+        if (cleaned.empty()) cleaned = "sample.zip";
+        return sampleCacheDir / cleaned;
+    }
+
+    bool FindCachedSampleArchive(const fs::path& sampleCacheDir,
+                                 const std::string& filename,
+                                 const std::string& expectedSha256,
+                                 fs::path& outArchivePath) {
+        if (sampleCacheDir.empty() || filename.empty()) return false;
+        std::error_code ec;
+        const fs::path candidate = SampleCacheArchivePath(sampleCacheDir, filename);
+        if (!fs::is_regular_file(candidate, ec)) return false;
+        const auto sz = fs::file_size(candidate, ec);
+        if (ec || sz == 0) return false;
+
+        if (!expectedSha256.empty()) {
+            std::string actualHex, hashErr;
+            if (!Sha256FileHex(candidate, actualHex, hashErr)) return false;
+            if (toLowerCopy(actualHex) != toLowerCopy(expectedSha256)) return false;
+        }
+
+        const fs::path canon = fs::weakly_canonical(candidate, ec);
+        outArchivePath = ec ? candidate : canon;
+        return true;
+    }
+
+    bool StoreSampleArchiveInCache(const fs::path& sourceArchivePath,
+                                   const fs::path& sampleCacheDir,
+                                   const std::string& filename,
+                                   fs::path& outCachedPath,
+                                   std::string& outError) {
+        std::error_code ec;
+        if (sourceArchivePath.empty() || !fs::is_regular_file(sourceArchivePath, ec)) {
+            outError = "Source sample archive does not exist: " + sourceArchivePath.string();
+            return false;
+        }
+        if (sampleCacheDir.empty()) {
+            outError = "Sample cache directory is empty.";
+            return false;
+        }
+        fs::create_directories(sampleCacheDir, ec);
+        if (ec) {
+            outError = "Could not create sample cache directory: " + sampleCacheDir.string();
+            return false;
+        }
+
+        const std::string targetName = filename.empty() ? sourceArchivePath.filename().string() : filename;
+        const fs::path dstPath = SampleCacheArchivePath(sampleCacheDir, targetName);
+
+        if (fs::exists(dstPath, ec) && fs::equivalent(sourceArchivePath, dstPath, ec)) {
+            const fs::path canon = fs::weakly_canonical(dstPath, ec);
+            outCachedPath = ec ? dstPath : canon;
+            return true;
+        }
+
+        const fs::path tmpPath = dstPath.string() + ".tmp";
+        fs::remove(tmpPath, ec);
+        ec.clear();
+        fs::copy_file(sourceArchivePath, tmpPath, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            outError = "Failed copying sample archive into cache: " + dstPath.string();
+            return false;
+        }
+        fs::remove(dstPath, ec);
+        ec.clear();
+        fs::rename(tmpPath, dstPath, ec);
+        if (ec) {
+            fs::remove(tmpPath, ec);
+            outError = "Failed finalizing cached sample archive: " + dstPath.string();
+            return false;
+        }
+
+        const fs::path canon = fs::weakly_canonical(dstPath, ec);
+        outCachedPath = ec ? dstPath : canon;
+        return true;
+    }
+
+    std::vector<CachedSampleInfo> ListCachedSamples(const fs::path& sampleCacheDir) {
+        std::vector<CachedSampleInfo> out;
+        std::error_code ec;
+        if (sampleCacheDir.empty() || !fs::is_directory(sampleCacheDir, ec)) return out;
+
+        for (const auto& entry : fs::directory_iterator(sampleCacheDir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const fs::path p = entry.path();
+            const std::string ext = toLowerCopy(p.extension().string());
+            if (ext != ".zip") continue;
+
+            const std::uint64_t sz = fs::file_size(p, ec);
+            if (ec || sz == 0) continue;
+
+            CachedSampleInfo info;
+            info.filename    = p.filename().string();
+            const fs::path canon = fs::weakly_canonical(p, ec);
+            info.archivePath = (ec ? p : canon).string();
+            info.sizeBytes   = sz;
+
+            std::string hashErr;
+            (void)Sha256FileHex(p, info.sha256, hashErr);
+
+            // Parse CatSplatSample-<Name>-<Version>.zip when present
+            if (startsWith(info.filename, "CatSplatSample-") && endsWith(info.filename, ".zip")) {
+                const std::string inner = info.filename.substr(
+                    std::strlen("CatSplatSample-"),
+                    info.filename.size() - std::strlen("CatSplatSample-") - 4);
+                const std::size_t dash = inner.find('-');
+                if (dash != std::string::npos) {
+                    const std::string slug = inner.substr(0, dash);
+                    info.id      = toLowerCopy(slug);
+                    info.version = inner.substr(dash + 1);
+                    info.name    = "Cat Splat Sample: " + slug;
+                } else {
+                    info.id   = toLowerCopy(inner);
+                    info.name = "Cat Splat Sample: " + inner;
+                }
+            } else {
+                const std::string stem = p.stem().string();
+                info.id   = toLowerCopy(stem);
+                info.name = stem;
+            }
+            out.push_back(std::move(info));
+        }
+
+        std::sort(out.begin(), out.end(), [](const CachedSampleInfo& a, const CachedSampleInfo& b) {
+            if (a.id != b.id) return a.id < b.id;
+            const SemVer sa = ParseSemVer(a.version);
+            const SemVer sb = ParseSemVer(b.version);
+            if (sa.valid && sb.valid) return CompareSemVer(sa, sb) > 0;
+            return a.filename > b.filename;
+        });
+        return out;
+    }
+
     bool InstallStagedEngineDirectory(const fs::path& stagedDir,
                                       const fs::path& managedInstallsRoot,
                                       const std::string& version,
@@ -718,7 +882,8 @@ namespace hub {
                                       const std::string& projectName,
                                       const std::string& installId,
                                       HubModel& model,
-                                      std::string& outError) {
+                                      std::string& outError,
+                                      const std::string& renderBackend) {
         std::error_code ec;
         if (stagedSampleDir.empty() || !fs::is_directory(stagedSampleDir, ec)) {
             outError = "Staged sample directory does not exist: " + stagedSampleDir.string();
@@ -773,11 +938,19 @@ namespace hub {
             return false;
         }
 
-        // Newly added project sits at index 0. Stamp template label + bind to
-        // requested Engine Install (which also generates .sln / .csproj / CatSplat.SDK.props).
+        // Newly added project sits at index 0. Stamp template label, apply user's
+        // chosen renderer ("Vulkan" or "OpenGL") when provided, and bind to the
+        // requested Engine Install (generating .sln / .csproj / CatSplat.SDK.props).
         if (!model.projects().empty()) {
             model.projects()[0].name         = projectName;
             model.projects()[0].templateName = sampleDisplayName;
+            if (!renderBackend.empty()) {
+                model.projects()[0].renderBackend    = renderBackend;
+                model.projects()[0].enableRayTracing = (renderBackend == "Vulkan");
+                if (!model.SyncProjectSettingsToDisk(0, outError)) {
+                    return false;
+                }
+            }
             if (!model.SetProjectInstall(0, installId, outError)) {
                 return false;
             }

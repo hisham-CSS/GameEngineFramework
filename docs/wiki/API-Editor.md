@@ -607,9 +607,14 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `bool LoadLocalReleaseDirectory(const std::filesystem::path& dir, ReleaseCatalog& outCatalog, std::string& outError)` | Loads a local folder containing `release_manifest.json` and resolves local archive paths |
 | `const ReleaseAsset* FindReleaseAsset(const ReleaseInfo& release, ReleaseAssetKind kind, const std::string& platform, const std::string& sampleId)` | Selects the matching `Engine`, `Hub`, or `Sample` asset |
 | `std::filesystem::path DefaultManagedInstallsDirectory()` | `%LOCALAPPDATA%/CatSplatHub/Installs` on Windows; `$XDG_DATA_HOME/CatSplatHub/installs` on Linux |
+| `std::filesystem::path DefaultSampleCacheDirectory()` | Persistent sample archive cache (`%LOCALAPPDATA%/CatSplatHub/Samples` on Windows; `$XDG_DATA_HOME/CatSplatHub/samples` on Linux) |
+| `std::filesystem::path SampleCacheArchivePath(const std::filesystem::path& sampleCacheDir, const std::string& filename)` | Sanitized archive path inside `sampleCacheDir` |
+| `bool FindCachedSampleArchive(const std::filesystem::path& sampleCacheDir, const std::string& filename, const std::string& expectedSha256, std::filesystem::path& outArchivePath)` | Returns true on a SHA-256-verified cache hit so downloaded sample templates are reused without re-downloading |
+| `bool StoreSampleArchiveInCache(const std::filesystem::path& sourceArchivePath, const std::filesystem::path& sampleCacheDir, const std::string& filename, std::filesystem::path& outCachedPath, std::string& outError)` | Atomically saves a verified sample archive into the local cache for offline/instant reuse |
+| `std::vector<CachedSampleInfo> ListCachedSamples(const std::filesystem::path& sampleCacheDir)` | Lists all cached sample `.zip` archives on disk (newest SemVer first) |
 | `bool InstallStagedEngineDirectory(const std::filesystem::path& stagedDir, const std::filesystem::path& managedInstallsRoot, const std::string& version, HubModel& model, std::string& outInstallId, std::string& outError)` | Installs an extracted Engine folder into `<managedInstallsRoot>/<version>` and registers `managedByHub = true` |
 | `bool UninstallManagedInstall(HubModel& model, const std::string& installId, std::string& outError)` | Deletes a Hub-managed install from disk and unregisters it; refuses non-managed local builds |
-| `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError)` | Copies an extracted sample project, registers it, and generates C# IDE / Roslyn files |
+| `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError, const std::string& renderBackend)` | Copies an extracted sample project, applies optional `"Vulkan"`/`"OpenGL"` renderer choice, registers it, and generates C# IDE / Roslyn files |
 | `DotnetSdkStatus ParseDotnetListSdks(const std::string& outputText)` | Parses `dotnet --list-sdks` stdout and sets `hasNet10` when SDK >= 10.0 is present |
 
 | Type | Fields |
@@ -619,6 +624,7 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `ReleaseAsset` | `kind`, `platform`, `sampleId`, `displayName`, `filename`, `url`, `sha256`, `sizeBytes` |
 | `ReleaseInfo` | `version`, `tag`, `channel`, `commit`, `publishedAt`, `prerelease`, `sha256SumsUrl`, `assets` |
 | `ReleaseCatalog` | `releases` |
+| `CachedSampleInfo` | `id`, `name`, `version`, `filename`, `archivePath`, `sha256`, `sizeBytes` |
 | `DotnetSdkStatus` | `found`, `hasNet10`, `highestVersion`, `rawOutput` |
 
 ## Hub OS functions

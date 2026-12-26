@@ -314,21 +314,32 @@ TEST(HubUpdater, ImportSampleProjectAndSwitchEngineInstallRefreshesSdkProps) {
     const std::string id20 = model.installs()[0].id;
     const std::string id21 = model.installs()[1].id;
 
-    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerDemo", id20, model, err)) << err;
+    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerDemo", id20, model, err, "OpenGL")) << err;
     ASSERT_EQ(model.projects().size(), 1u);
     const fs::path projPath = model.projects()[0].path;
     EXPECT_EQ(model.projects()[0].installId, id20);
     EXPECT_EQ(model.projects()[0].templateName, "3D Platformer Demo");
+    EXPECT_EQ(model.projects()[0].renderBackend, "OpenGL");
+    EXPECT_FALSE(model.projects()[0].enableRayTracing);
+    const std::string projJsonText = readText(projPath / "Exported" / "project.json");
+    EXPECT_NE(projJsonText.find("\"OpenGL\""), std::string::npos) << projJsonText;
     EXPECT_TRUE(fs::is_regular_file(projPath / "Exported" / "scene.json"));
     EXPECT_TRUE(fs::is_regular_file(projPath / "GameScripts.csproj"));
     EXPECT_TRUE(fs::is_regular_file(projPath / "PlatformerDemo.sln"));
 
+    // Also verify importing the same sample with Vulkan sets Vulkan + RT
+    ASSERT_TRUE(hub::ImportSampleProjectDirectory(stagedSample, projectsDir, "PlatformerVulkan", id20, model, err, "Vulkan")) << err;
+    ASSERT_EQ(model.projects().size(), 2u);
+    EXPECT_EQ(model.projects()[0].renderBackend, "Vulkan");
+    EXPECT_TRUE(model.projects()[0].enableRayTracing);
+
     const std::string props20 = readText(projPath / "CatSplat.SDK.props");
     EXPECT_NE(props20.find("Engine_2.0.0"), std::string::npos) << props20;
 
-    // Switching the project to Engine 2.1.0 must update installId AND refresh CatSplat.SDK.props!
-    ASSERT_TRUE(model.SetProjectInstall(0, id21, err)) << err;
-    EXPECT_EQ(model.projects()[0].installId, id21);
+    // Switching the OpenGL Platformer project (now index 1) to Engine 2.1.0 must
+    // update installId AND refresh CatSplat.SDK.props!
+    ASSERT_TRUE(model.SetProjectInstall(1, id21, err)) << err;
+    EXPECT_EQ(model.projects()[1].installId, id21);
     const std::string props21 = readText(projPath / "CatSplat.SDK.props");
     EXPECT_NE(props21.find("Engine_2.1.0"), std::string::npos) << props21;
     EXPECT_EQ(props21.find("Engine_2.0.0"), std::string::npos) << props21;
@@ -351,3 +362,41 @@ TEST(HubUpdater, ParseDotnetListSdksDetectsNet10AndOlderSdks) {
     EXPECT_FALSE(empty.found);
     EXPECT_FALSE(empty.hasNet10);
 }
+
+TEST(HubUpdater, SampleCacheReusesVerifiedArchiveAndRejectsCorruptedCopy) {
+    ScopedTempDir tmp("cse_test_sample_cache");
+    const fs::path cacheDir    = tmp.path / "SamplesCache";
+    const fs::path downloadSrc = tmp.path / "downloaded.zip";
+    const std::string filename = "CatSplatSample-Platformer-2.0.1.zip";
+
+    writeText(downloadSrc, "synthetic-platformer-zip-payload-v201");
+    const std::string expectedHash = hub::Sha256Hex("synthetic-platformer-zip-payload-v201");
+
+    // 1. Fresh cache must miss.
+    fs::path hitPath;
+    EXPECT_FALSE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+
+    // 2. Storing the downloaded archive persists it in cacheDir and enables offline listing.
+    fs::path cachedPath;
+    std::string err;
+    ASSERT_TRUE(hub::StoreSampleArchiveInCache(downloadSrc, cacheDir, filename, cachedPath, err)) << err;
+    EXPECT_TRUE(fs::is_regular_file(cachedPath));
+
+    // 3. Subsequent lookups with matching SHA-256 (or empty hash) return a cache hit.
+    ASSERT_TRUE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+    EXPECT_EQ(fs::weakly_canonical(hitPath), fs::weakly_canonical(cachedPath));
+    EXPECT_TRUE(hub::FindCachedSampleArchive(cacheDir, filename, "", hitPath));
+
+    // 4. Offline listing discovers the cached sample with parsed id, name, version, and hash.
+    const auto cachedList = hub::ListCachedSamples(cacheDir);
+    ASSERT_EQ(cachedList.size(), 1u);
+    EXPECT_EQ(cachedList[0].id, "platformer");
+    EXPECT_EQ(cachedList[0].version, "2.0.1");
+    EXPECT_EQ(cachedList[0].filename, filename);
+    EXPECT_EQ(cachedList[0].sha256, expectedHash);
+
+    // 5. A corrupted cached file MUST miss when expectedSha256 is verified so Hub re-downloads cleanly.
+    writeText(cachedPath, "corrupted-bytes");
+    EXPECT_FALSE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+}
+

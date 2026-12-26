@@ -110,6 +110,46 @@ namespace hub {
     //   Linux:   $XDG_DATA_HOME/CatSplatHub/installs (or ~/.local/share/CatSplatHub/installs)
     std::filesystem::path DefaultManagedInstallsDirectory();
 
+    // Persistent cache directory for downloaded sample project archives so a
+    // sample template (e.g. Platformer) is downloaded once and reused across
+    // multiple independent projects without re-downloading.
+    //   Windows: %LOCALAPPDATA%/CatSplatHub/Samples
+    //   Linux:   $XDG_DATA_HOME/CatSplatHub/samples (or ~/.local/share/CatSplatHub/samples)
+    std::filesystem::path DefaultSampleCacheDirectory();
+
+    struct CachedSampleInfo {
+        std::string   id;
+        std::string   name;
+        std::string   version;
+        std::string   filename;
+        std::string   archivePath;
+        std::string   sha256;
+        std::uint64_t sizeBytes = 0;
+    };
+
+    // Computes the sanitized cache path <sampleCacheDir>/<filename>.
+    std::filesystem::path SampleCacheArchivePath(const std::filesystem::path& sampleCacheDir,
+                                                 const std::string& filename);
+
+    // Checks whether `filename` already exists in `sampleCacheDir` and (when
+    // `expectedSha256` is non-empty) matches its SHA-256 digest. Returns true and
+    // sets `outArchivePath` on a valid cache hit so callers can skip downloading.
+    bool FindCachedSampleArchive(const std::filesystem::path& sampleCacheDir,
+                                 const std::string& filename,
+                                 const std::string& expectedSha256,
+                                 std::filesystem::path& outArchivePath);
+
+    // Atomically stores a downloaded or imported sample archive in `sampleCacheDir`
+    // for future reuse across separate projects.
+    bool StoreSampleArchiveInCache(const std::filesystem::path& sourceArchivePath,
+                                   const std::filesystem::path& sampleCacheDir,
+                                   const std::string& filename,
+                                   std::filesystem::path& outCachedPath,
+                                   std::string& outError);
+
+    // Lists all cached sample archives available on disk for offline/instant reuse.
+    std::vector<CachedSampleInfo> ListCachedSamples(const std::filesystem::path& sampleCacheDir);
+
     // Installs an extracted Engine staging folder into <managedInstallsRoot>/<version>,
     // registers it in `model` with managedByHub = true, and returns its install id.
     bool InstallStagedEngineDirectory(const std::filesystem::path& stagedDir,
@@ -126,14 +166,16 @@ namespace hub {
                                  std::string& outError);
 
     // Copies an extracted standalone sample folder into <parentProjectsDir>/<projectName>,
-    // registers it in `model`, and generates C# IDE/Roslyn workspace files pointing at the
-    // selected (or default) Engine Install's Scripting/ SDK.
+    // registers it in `model`, optionally overrides the sample's renderer ("Vulkan" or
+    // "OpenGL", syncing Exported/project.json), and generates C# IDE/Roslyn workspace files
+    // pointing at the selected (or default) Engine Install's Scripting/ SDK.
     bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir,
                                       const std::filesystem::path& parentProjectsDir,
                                       const std::string& projectName,
                                       const std::string& installId,
                                       HubModel& model,
-                                      std::string& outError);
+                                      std::string& outError,
+                                      const std::string& renderBackend = {});
 
     struct DotnetSdkStatus {
         bool        found    = false;

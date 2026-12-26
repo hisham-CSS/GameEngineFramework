@@ -190,6 +190,19 @@ namespace {
         if (fonts.small) ImGui::PopFont();
     }
 
+    bool FitsOnSameLine(float nextWidth, float spacing = -1.0f) {
+        const float gap = (spacing >= 0.0f) ? spacing : ImGui::GetStyle().ItemSpacing.x;
+        const float curRightScreen = ImGui::GetItemRectMax().x;
+        const float winRightScreen = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        return (curRightScreen + gap + nextWidth) <= (winRightScreen + 1.0f);
+    }
+
+    void SameLineOrWrap(float nextWidth, float spacing = -1.0f) {
+        if (FitsOnSameLine(nextWidth, spacing)) {
+            ImGui::SameLine(0.0f, spacing);
+        }
+    }
+
     bool containsCaseInsensitive(const std::string& haystack, const std::string& needle) {
         if (needle.empty()) return true;
         auto toLower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
@@ -235,6 +248,8 @@ namespace {
         fs::path exePath;
         fs::path repoRoot;
         fs::path managedInstallsDir;
+        fs::path sampleCacheDir;
+        std::vector<hub::CachedSampleInfo> cachedSamples;
 
         HubTab activeTab = HubTab::Projects;
         char searchBuf[128] = {};
@@ -272,6 +287,7 @@ namespace {
         fs::path             workerSampleParentDir;
         std::string          workerSampleProjectName;
         std::string          workerSampleInstallId;
+        std::string          workerSampleRenderer;
         bool                 workerSampleLaunchAfter = false;
 
         ~HubUiState() {
@@ -295,6 +311,7 @@ namespace {
         char sampleProjectLocation[512] = {};
         char sampleLocalArchive[512] = {};
         int  sampleCatalogIdx = 0;
+        int  sampleRendererIdx = 0;
         std::string sampleInstallId;
         bool launchSampleAfterImport = true;
         std::string sampleImportError;
@@ -333,6 +350,10 @@ namespace {
 
         void saveConfig() {
             model.Save(configPath);
+        }
+
+        void refreshCachedSamples() {
+            cachedSamples = hub::ListCachedSamples(sampleCacheDir);
         }
 
         void joinWorkerIfIdle() {
@@ -504,11 +525,13 @@ namespace {
         }
 
         void startImportSample(const std::string& sourceUrlOrFile,
+                               const std::string& cacheFilename,
                                const std::string& expectedSha256,
                                std::uint64_t expectedBytes,
                                const fs::path& parentDir,
                                const std::string& projectName,
                                const std::string& installId,
+                               const std::string& renderBackend,
                                bool launchAfter) {
             if (workerRunning.load()) {
                 setStatus("Another background download or update task is already running.", true);
@@ -520,45 +543,69 @@ namespace {
             workerSampleParentDir   = parentDir;
             workerSampleProjectName = projectName;
             workerSampleInstallId   = installId;
+            workerSampleRenderer    = renderBackend;
             workerSampleLaunchAfter = launchAfter;
             workerRunning           = true;
             workerCompleted         = false;
-            setWorkerProgress("Fetching sample archive...", 0.0f);
+            setWorkerProgress("Preparing sample template...", 0.0f);
 
-            worker = std::thread([this, sourceUrlOrFile, expectedSha256, expectedBytes]() {
+            const fs::path cacheDirCopy = sampleCacheDir;
+            worker = std::thread([this, sourceUrlOrFile, cacheFilename, expectedSha256, expectedBytes, cacheDirCopy]() {
                 std::error_code ec;
                 const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-                const fs::path workDir     = fs::temp_directory_path(ec) /
-                                             ("CatSplatHub_sample_" + std::to_string(stamp));
-                const fs::path archivePath = workDir / "sample.zip";
-                const fs::path extractDir  = workDir / "extracted";
+                const fs::path workDir    = fs::temp_directory_path(ec) /
+                                            ("CatSplatHub_sample_" + std::to_string(stamp));
+                const fs::path extractDir = workDir / "extracted";
 
                 std::string err;
-                bool ok = hub::DownloadFile(
-                    sourceUrlOrFile, archivePath,
-                    [&](std::uint64_t got, std::uint64_t total) {
-                        const std::uint64_t denom = (total > 0) ? total : expectedBytes;
-                        const float frac = (denom > 0)
-                            ? std::clamp(static_cast<float>(got) / static_cast<float>(denom), 0.0f, 1.0f)
-                            : -1.0f;
-                        setWorkerProgress("Downloading sample project...", frac);
-                    },
-                    err);
+                fs::path archiveToExtract;
+                bool ok = true;
 
-                if (ok && !expectedSha256.empty()) {
-                    setWorkerProgress("Verifying sample SHA-256...", -1.0f);
-                    std::string actualHex;
-                    if (!hub::Sha256FileHex(archivePath, actualHex, err)) {
-                        ok = false;
-                    } else if (actualHex != expectedSha256) {
-                        ok  = false;
-                        err = "Sample SHA-256 checksum mismatch.";
+                // Reuse previously downloaded sample template from persistent cache when valid!
+                const std::string effectiveName = !cacheFilename.empty()
+                    ? cacheFilename
+                    : fs::path(sourceUrlOrFile).filename().string();
+                if (!effectiveName.empty() &&
+                    hub::FindCachedSampleArchive(cacheDirCopy, effectiveName, expectedSha256, archiveToExtract)) {
+                    setWorkerProgress("Using cached sample template (no download needed)...", 0.65f);
+                } else {
+                    const fs::path dlPath = workDir / (effectiveName.empty() ? std::string("sample.zip") : effectiveName);
+                    ok = hub::DownloadFile(
+                        sourceUrlOrFile, dlPath,
+                        [&](std::uint64_t got, std::uint64_t total) {
+                            const std::uint64_t denom = (total > 0) ? total : expectedBytes;
+                            const float frac = (denom > 0)
+                                ? std::clamp(static_cast<float>(got) / static_cast<float>(denom), 0.0f, 1.0f)
+                                : -1.0f;
+                            setWorkerProgress("Downloading sample template (cached for reuse)...", frac);
+                        },
+                        err);
+
+                    if (ok && !expectedSha256.empty()) {
+                        setWorkerProgress("Verifying sample SHA-256...", -1.0f);
+                        std::string actualHex;
+                        if (!hub::Sha256FileHex(dlPath, actualHex, err)) {
+                            ok = false;
+                        } else if (actualHex != expectedSha256) {
+                            ok  = false;
+                            err = "Sample SHA-256 checksum mismatch.";
+                        }
+                    }
+
+                    if (ok) {
+                        fs::path storedPath;
+                        std::string cacheErr;
+                        if (hub::StoreSampleArchiveInCache(dlPath, cacheDirCopy, effectiveName, storedPath, cacheErr)) {
+                            archiveToExtract = storedPath;
+                        } else {
+                            archiveToExtract = dlPath;
+                        }
                     }
                 }
 
                 if (ok) {
                     setWorkerProgress("Extracting sample project...", -1.0f);
-                    ok = hub::ExtractArchive(archivePath, extractDir, err);
+                    ok = hub::ExtractArchive(archiveToExtract, extractDir, err);
                 }
 
                 if (!ok) {
@@ -687,14 +734,16 @@ namespace {
                 }
                 if (!stagedDir.empty()) fs::remove_all(stagedDir.parent_path(), ec);
             } else if (kind == AsyncTaskKind::ImportSample) {
+                refreshCachedSamples();
                 if (ok) {
                     std::string impErr;
                     if (hub::ImportSampleProjectDirectory(
                             stagedDir, workerSampleParentDir, workerSampleProjectName,
-                            workerSampleInstallId, model, impErr)) {
+                            workerSampleInstallId, model, impErr, workerSampleRenderer)) {
                         saveConfig();
                         setStatus("Imported sample project '" + workerSampleProjectName +
-                                  "' with C# IDE workspace files.");
+                                  "' (" + (workerSampleRenderer.empty() ? std::string("Default") : workerSampleRenderer) +
+                                  ") with C# IDE workspace files.");
                         if (workerSampleLaunchAfter && !model.projects().empty()) {
                             hub::LaunchCommand cmd;
                             if (model.BuildLaunchCommand(0, /*launchPlayer=*/false, cmd, impErr) &&
@@ -1219,9 +1268,27 @@ namespace {
             ImGui::OpenPopup("Import Sample Project");
             st.openImportSampleModal = false;
             st.sampleImportError.clear();
+            st.refreshCachedSamples();
             if (st.sampleProjectLocation[0] == '\0') {
                 const std::string defDir = hub::HubModel::DefaultProjectsDirectory().string();
                 std::snprintf(st.sampleProjectLocation, sizeof(st.sampleProjectLocation), "%s", defDir.c_str());
+            }
+            // Auto-suggest an unused project folder name so users can quickly spin up
+            // multiple independent projects from the same cached sample template.
+            {
+                std::error_code ec;
+                const fs::path baseDir(st.sampleProjectLocation);
+                std::string candidate = "PlatformerDemo";
+                if (fs::exists(baseDir / candidate, ec)) {
+                    for (int n = 2; n < 100; ++n) {
+                        std::string next = "PlatformerDemo" + std::to_string(n);
+                        if (!fs::exists(baseDir / next, ec)) {
+                            candidate = std::move(next);
+                            break;
+                        }
+                    }
+                }
+                std::snprintf(st.sampleProjectName, sizeof(st.sampleProjectName), "%s", candidate.c_str());
             }
             if (st.sampleInstallId.empty()) {
                 if (const auto* def = st.model.DefaultInstall()) {
@@ -1234,7 +1301,7 @@ namespace {
         }
 
         const float s = st.dpiScale;
-        ImGui::SetNextWindowSize(ImVec2(660.0f * s, 0.0f), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(680.0f * s, 0.0f), ImGuiCond_Appearing);
         const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
@@ -1248,38 +1315,96 @@ namespace {
         if (st.fonts.heading) ImGui::PushFont(st.fonts.heading);
         ImGui::TextUnformatted("Import Sample Project");
         if (st.fonts.heading) ImGui::PopFont();
-        ImGui::TextColored(kMuted,
-            "Download a standalone Cat Splat sample (such as the 3D Platformer Demo) or import a local sample .zip.\n"
-            "C# IDE / Roslyn IntelliSense files are generated automatically against your chosen Engine Install.");
+        ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+        ImGui::TextWrapped(
+            "Download a standalone sample once (cached locally for instant offline reuse across separate projects) "
+            "or pick a local sample .zip. Choose Vulkan or OpenGL below.");
+        ImGui::PopStyleColor();
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
 
-        struct CatalogSampleEntry {
-            std::string label;
-            hub::ReleaseAsset asset;
+        struct SampleChoice {
+            std::string   label;
+            std::string   filename;
+            std::string   sourceUrlOrPath;
+            std::string   sha256;
+            std::uint64_t sizeBytes = 0;
+            bool          isCached  = false;
         };
-        std::vector<CatalogSampleEntry> samples;
+        std::vector<SampleChoice> samples;
+
+        // 1. Add all locally cached sample templates first (works completely offline!)
+        for (const auto& cs : st.cachedSamples) {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "%s  (%s%.1f MB)  [Cached]",
+                          cs.name.c_str(),
+                          cs.version.empty() ? "" : ("v" + cs.version + ", ").c_str(),
+                          static_cast<double>(cs.sizeBytes) / (1024.0 * 1024.0));
+            samples.push_back({buf, cs.filename, cs.archivePath, cs.sha256, cs.sizeBytes, true});
+        }
+
+        // 2. Merge remote release catalog samples (deduplicating by filename; if a
+        //    remote sample matches a cached file's verified SHA-256, mark it Cached!)
         for (const auto& rel : st.catalog.releases) {
             if (rel.prerelease && !st.includePrereleases) continue;
             for (const auto& a : rel.assets) {
                 if (a.kind != hub::ReleaseAssetKind::Sample) continue;
-                char mb[64];
-                std::snprintf(mb, sizeof(mb), "%s  (v%s, %.1f MB)",
-                              a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
-                              rel.version.c_str(),
-                              static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0));
-                samples.push_back({mb, a});
+                fs::path cachedHit;
+                const bool verifiedCached = hub::FindCachedSampleArchive(
+                    st.sampleCacheDir, a.filename, a.sha256, cachedHit);
+
+                bool updatedExisting = false;
+                for (auto& existing : samples) {
+                    if (existing.filename == a.filename) {
+                        if (!verifiedCached) {
+                            // Cached copy differs from official hash: prefer verified download
+                            existing.isCached        = false;
+                            existing.sourceUrlOrPath = a.url;
+                            existing.sha256          = a.sha256;
+                            existing.sizeBytes       = a.sizeBytes;
+                            char buf[256];
+                            std::snprintf(buf, sizeof(buf), "%s  (v%s, %.1f MB)  [Download once]",
+                                          a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
+                                          rel.version.c_str(),
+                                          static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0));
+                            existing.label = buf;
+                        } else if (!a.sha256.empty()) {
+                            existing.sha256 = a.sha256;
+                        }
+                        updatedExisting = true;
+                        break;
+                    }
+                }
+                if (!updatedExisting) {
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf), "%s  (v%s, %.1f MB)  %s",
+                                  a.displayName.empty() ? a.filename.c_str() : a.displayName.c_str(),
+                                  rel.version.c_str(),
+                                  static_cast<double>(a.sizeBytes) / (1024.0 * 1024.0),
+                                  verifiedCached ? "[Cached]" : "[Download once]");
+                    samples.push_back({
+                        buf,
+                        a.filename,
+                        verifiedCached ? cachedHit.string() : a.url,
+                        a.sha256,
+                        a.sizeBytes,
+                        verifiedCached
+                    });
+                }
             }
         }
 
         if (st.fonts.bold) ImGui::PushFont(st.fonts.bold);
-        ImGui::TextUnformatted("Available Release Samples");
+        ImGui::TextUnformatted("Sample Templates (Cached & Releases)");
         if (st.fonts.bold) ImGui::PopFont();
         if (!samples.empty()) {
             if (st.sampleCatalogIdx >= static_cast<int>(samples.size())) st.sampleCatalogIdx = 0;
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 132.0f * s);
-            if (ImGui::BeginCombo("##SampleReleaseCombo", samples[static_cast<std::size_t>(st.sampleCatalogIdx)].label.c_str())) {
+            const auto& curSample = samples[static_cast<std::size_t>(st.sampleCatalogIdx)];
+            const float refreshW = 104.0f * s;
+            const float cacheW   = 112.0f * s;
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - refreshW - cacheW - 20.0f * s);
+            if (ImGui::BeginCombo("##SampleReleaseCombo", curSample.label.c_str())) {
                 for (int i = 0; i < static_cast<int>(samples.size()); ++i) {
                     const bool sel = (st.sampleCatalogIdx == i);
                     if (ImGui::Selectable(samples[static_cast<std::size_t>(i)].label.c_str(), sel)) {
@@ -1291,14 +1416,24 @@ namespace {
             }
             ImGui::SameLine();
             ImGui::BeginDisabled(st.workerRunning.load());
-            if (SecondaryButton("Refresh##Samp", ImVec2(120.0f * s, 0))) {
+            if (SecondaryButton("Refresh##Samp", ImVec2(refreshW, 0))) {
+                st.refreshCachedSamples();
                 st.startCheckUpdates();
             }
             ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (SecondaryButton("Cache Dir##Samp", ImVec2(cacheW, 0))) {
+                std::error_code ec;
+                fs::create_directories(st.sampleCacheDir, ec);
+                hub::RevealInExplorer(st.sampleCacheDir);
+            }
+            if (curSample.isCached && st.sampleLocalArchive[0] == '\0') {
+                DrawPill("Cached Locally - Reused Without Re-downloading", kGreen, st.fonts, s);
+            }
         } else {
             ImGui::TextColored(kMuted, st.workerRunning.load()
                 ? "Fetching sample catalog..."
-                : "No release samples loaded yet (you can refresh or pick a local .zip below).");
+                : "No cached or remote samples loaded yet (refresh or pick a local .zip below).");
             ImGui::SameLine();
             ImGui::BeginDisabled(st.workerRunning.load());
             if (SecondaryButton("Check Releases##Samp", ImVec2(150.0f * s, 0))) {
@@ -1346,8 +1481,17 @@ namespace {
         }
 
         ImGui::Spacing();
+        const float halfColW = (ImGui::GetContentRegionAvail().x - 12.0f * s) * 0.5f;
+        ImGui::BeginGroup();
+        ImGui::TextColored(kMuted, "Renderer");
+        ImGui::SetNextItemWidth(halfColW);
+        ImGui::Combo("##SampRenderer", &st.sampleRendererIdx, kRenderers, IM_ARRAYSIZE(kRenderers));
+        ImGui::EndGroup();
+
+        ImGui::SameLine(0.0f, 12.0f * s);
+        ImGui::BeginGroup();
         ImGui::TextColored(kMuted, "Engine Install");
-        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SetNextItemWidth(halfColW);
         const auto* curInst = st.model.FindInstall(st.sampleInstallId);
         if (!curInst) curInst = st.model.DefaultInstall();
         if (ImGui::BeginCombo("##SampInstall", curInst ? curInst->name.c_str() : "(No install found)")) {
@@ -1359,6 +1503,7 @@ namespace {
             }
             ImGui::EndCombo();
         }
+        ImGui::EndGroup();
 
         ImGui::Spacing();
         ImGui::Checkbox("Launch in Editor immediately after importing", &st.launchSampleAfterImport);
@@ -1380,26 +1525,30 @@ namespace {
         ImGui::BeginDisabled(st.workerRunning.load());
         if (AccentButton("Import Sample", st.fonts, ImVec2(165.0f * s, 36.0f * s))) {
             std::string srcUrl;
+            std::string cacheFilename;
             std::string expectedSha;
             std::uint64_t expectedBytes = 0;
             if (st.sampleLocalArchive[0] != '\0') {
-                srcUrl = st.sampleLocalArchive;
+                srcUrl        = st.sampleLocalArchive;
+                cacheFilename = fs::path(st.sampleLocalArchive).filename().string();
             } else if (!samples.empty()) {
-                const auto& chosen = samples[static_cast<std::size_t>(st.sampleCatalogIdx)].asset;
-                srcUrl        = chosen.url;
+                const auto& chosen = samples[static_cast<std::size_t>(st.sampleCatalogIdx)];
+                srcUrl        = chosen.sourceUrlOrPath;
+                cacheFilename = chosen.filename;
                 expectedSha   = chosen.sha256;
                 expectedBytes = chosen.sizeBytes;
             }
 
             if (srcUrl.empty()) {
-                st.sampleImportError = "Select a release sample or browse for a local .zip archive.";
+                st.sampleImportError = "Select a cached/release sample or browse for a local .zip archive.";
             } else if (st.sampleProjectName[0] == '\0') {
                 st.sampleImportError = "Please enter a project name.";
             } else {
-                st.startImportSample(srcUrl, expectedSha, expectedBytes,
+                st.startImportSample(srcUrl, cacheFilename, expectedSha, expectedBytes,
                                      fs::path(st.sampleProjectLocation),
                                      st.sampleProjectName,
                                      st.sampleInstallId,
+                                     kRenderers[st.sampleRendererIdx],
                                      st.launchSampleAfterImport);
                 ImGui::CloseCurrentPopup();
             }
@@ -1412,32 +1561,49 @@ namespace {
     void DrawProjectsTab(HubUiState& st) {
         const float s = st.dpiScale;
 
-        // ---- Page Header Row ----
+        // ---- Page Header Row (responsive: adapts search width or wraps cleanly) ----
         if (st.fonts.heading) ImGui::PushFont(st.fonts.heading);
         ImGui::TextUnformatted("Projects");
         if (st.fonts.heading) ImGui::PopFont();
 
-        ImGui::SameLine();
-        const float controlsW = 240.0f * s + 132.0f * s + 86.0f * s + 136.0f * s + 30.0f * s;
+        const float importBtnW  = 128.0f * s;
+        const float refreshBtnW = 82.0f * s;
+        const float newBtnW     = 134.0f * s;
+        const float gap         = ImGui::GetStyle().ItemSpacing.x;
+        const float fixedBtnsW  = importBtnW + refreshBtnW + newBtnW + gap * 3.0f;
         const float headerRight = ImGui::GetWindowContentRegionMax().x;
-        if (ImGui::GetCursorPosX() + controlsW < headerRight) {
-            ImGui::SetCursorPosX(headerRight - controlsW);
+        const float afterTitleW = (ImGui::GetWindowPos().x + headerRight) - ImGui::GetItemRectMax().x - gap;
+
+        float searchW = 240.0f * s;
+        if (afterTitleW >= fixedBtnsW + 150.0f * s) {
+            searchW = std::clamp(afterTitleW - fixedBtnsW - 12.0f * s, 150.0f * s, 240.0f * s);
+            ImGui::SameLine();
+            const float totalW = searchW + fixedBtnsW;
+            if (ImGui::GetCursorPosX() + totalW < headerRight) {
+                ImGui::SetCursorPosX(headerRight - totalW);
+            }
+        } else {
+            ImGui::Spacing();
+            const float availLineW = ImGui::GetContentRegionAvail().x;
+            searchW = (availLineW >= fixedBtnsW + 150.0f * s)
+                ? std::clamp(availLineW - fixedBtnsW, 150.0f * s, 260.0f * s)
+                : availLineW;
         }
-        ImGui::SetNextItemWidth(240.0f * s);
+        ImGui::SetNextItemWidth(searchW);
         ImGui::InputTextWithHint("##ProjectSearch", "Search projects by name or path...",
                                  st.searchBuf, sizeof(st.searchBuf));
-        ImGui::SameLine();
-        if (SecondaryButton("Import Sample", ImVec2(132.0f * s, 0))) {
+        SameLineOrWrap(importBtnW);
+        if (SecondaryButton("Import Sample", ImVec2(importBtnW, 0))) {
             st.openImportSampleModal = true;
         }
-        ImGui::SameLine();
-        if (SecondaryButton("Refresh", ImVec2(86.0f * s, 0))) {
+        SameLineOrWrap(refreshBtnW);
+        if (SecondaryButton("Refresh", ImVec2(refreshBtnW, 0))) {
             st.model.RefreshProjectStatus();
             st.saveConfig();
             st.setStatus("Refreshed project list and settings.");
         }
-        ImGui::SameLine();
-        if (AccentButton("+ New Project", st.fonts, ImVec2(136.0f * s, 0))) {
+        SameLineOrWrap(newBtnW);
+        if (AccentButton("+ New Project", st.fonts, ImVec2(newBtnW, 0))) {
             st.openNewProjectModal = true;
         }
 
@@ -1467,20 +1633,22 @@ namespace {
             ImGui::TextUnformatted("Welcome to Cat Splat Hub");
             if (st.fonts.heading) ImGui::PopFont();
             ImGui::Spacing();
-            ImGui::TextColored(kMuted,
-                "Manage isolated Cat Splat Engine projects, switch renderers (Vulkan 1.3 RT / OpenGL) and scripting runtimes per project,\n"
-                "or jump straight into the engine's default staged workspace.");
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            ImGui::TextWrapped(
+                "Manage isolated Cat Splat Engine projects, switch renderers (Vulkan 1.3 RT / OpenGL) and scripting runtimes per project, "
+                "or import standalone sample demos.");
+            ImGui::PopStyleColor();
             ImGui::Spacing();
             ImGui::Spacing();
 
             if (AccentButton("+ New Project from Template", st.fonts, ImVec2(248.0f * s, 38.0f * s))) {
                 st.openNewProjectModal = true;
             }
-            ImGui::SameLine();
+            SameLineOrWrap(198.0f * s);
             if (SecondaryButton("Import Sample Demo...", ImVec2(198.0f * s, 38.0f * s))) {
                 st.openImportSampleModal = true;
             }
-            ImGui::SameLine();
+            SameLineOrWrap(198.0f * s);
             if (SecondaryButton("Add Existing Folder...", ImVec2(198.0f * s, 38.0f * s))) {
                 fs::path picked;
                 if (hub::BrowseForFolder("Select Existing Cat Splat Project Folder", picked)) {
@@ -1513,15 +1681,19 @@ namespace {
                 hub::ProjectTemplate::Fighting2D,
                 hub::ProjectTemplate::Blank
             };
-            const float tplW = (ImGui::GetContentRegionAvail().x - 24.0f * s) / 3.0f;
+            const float stripAvailW = ImGui::GetContentRegionAvail().x;
+            const bool stackTemplates = (stripAvailW < 680.0f * s);
+            const float tplW = stackTemplates ? 0.0f : (stripAvailW - 24.0f * s) / 3.0f;
             for (int i = 0; i < 3; ++i) {
-                if (i > 0) ImGui::SameLine(0.0f, 12.0f * s);
+                if (i > 0 && !stackTemplates) ImGui::SameLine(0.0f, 12.0f * s);
                 const hub::ProjectTemplate tmpl = quickTemplates[i];
                 ImGui::PushID(100 + i);
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * s, 16.0f * s));
-                ImGui::BeginChild("QuickTemplateCard", ImVec2(tplW, 186.0f * s),
-                                  ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding,
+                ImGui::BeginChild("QuickTemplateCard",
+                                  stackTemplates ? ImVec2(0.0f, 0.0f) : ImVec2(tplW, 186.0f * s),
+                                  ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding |
+                                      (stackTemplates ? ImGuiChildFlags_AutoResizeY : ImGuiChildFlags_None),
                                   ImGuiWindowFlags_NoScrollbar);
                 const bool hovered = ImGui::IsWindowHovered();
                 if (hovered) {
@@ -1541,7 +1713,11 @@ namespace {
                 ImGui::PopStyleColor();
                 if (st.fonts.small) ImGui::PopFont();
 
-                ImGui::SetCursorPosY(144.0f * s);
+                if (stackTemplates) {
+                    ImGui::Spacing();
+                } else {
+                    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + 6.0f * s, 144.0f * s));
+                }
                 const char* defR = hub::TemplateDefaultRenderer(tmpl);
                 DrawPill(defR, std::strcmp(defR, "Vulkan") == 0 ? kAccent : kBlue, st.fonts, s);
                 ImGui::SameLine();
@@ -1554,6 +1730,7 @@ namespace {
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
                 ImGui::PopID();
+                if (stackTemplates) ImGui::Spacing();
             }
 
             // ---- Section 3: Default Engine Workspace Card ----
@@ -1585,18 +1762,18 @@ namespace {
                 if (st.fonts.small) ImGui::PopFont();
 
                 ImGui::Spacing();
-                if (AccentButton("Vulkan RT Showcase", st.fonts, ImVec2(204.0f * s, 36.0f * s))) {
+                if (AccentButton("Vulkan RT Showcase", st.fonts, ImVec2(196.0f * s, 36.0f * s))) {
                     st.launchDemoWorkspace(*def, "--vulkan", "Exported/vulkan_showcase.json");
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Default Scene (Vulkan)", ImVec2(194.0f * s, 36.0f * s))) {
+                SameLineOrWrap(186.0f * s);
+                if (SecondaryButton("Blank Scene (Vulkan)", ImVec2(186.0f * s, 36.0f * s))) {
                     st.launchDemoWorkspace(*def, "--vulkan");
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Default Scene (OpenGL)", ImVec2(194.0f * s, 36.0f * s))) {
+                SameLineOrWrap(186.0f * s);
+                if (SecondaryButton("Blank Scene (OpenGL)", ImVec2(186.0f * s, 36.0f * s))) {
                     st.launchDemoWorkspace(*def, "--opengl");
                 }
-                ImGui::SameLine();
+                SameLineOrWrap(92.0f * s);
                 if (SecondaryButton("Folder", ImVec2(92.0f * s, 36.0f * s))) {
                     hub::RevealInExplorer(fs::path(def->binDir));
                 }
@@ -1643,26 +1820,31 @@ namespace {
                 if (st.fonts.small) ImGui::PushFont(st.fonts.small);
                 const float openedW   = ImGui::CalcTextSize(openedText.c_str()).x;
                 const float rightEdge = ImGui::GetWindowContentRegionMax().x;
-                ImGui::SameLine();
-                if (ImGui::GetCursorPosX() + openedW + 12.0f * s < rightEdge) {
-                    ImGui::SetCursorPosX(rightEdge - openedW);
+                if (FitsOnSameLine(openedW + 12.0f * s)) {
+                    ImGui::SameLine();
+                    if (ImGui::GetCursorPosX() + openedW < rightEdge) {
+                        ImGui::SetCursorPosX(rightEdge - openedW);
+                    }
                 }
                 ImGui::TextColored(kMuted, "%s", openedText.c_str());
 
                 // Row 2: Full path
-                ImGui::TextColored(kMuted, "%s", proj.path.c_str());
+                ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+                ImGui::TextWrapped("%s", proj.path.c_str());
+                ImGui::PopStyleColor();
                 if (st.fonts.small) ImGui::PopFont();
 
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                // Row 3: Per-project settings + Launch buttons
+                // Row 3: Per-project settings (with responsive wrapping so action
+                // buttons NEVER clip when the Hub window is unmaximized or narrow).
                 int rIdx = rendererIndexFromName(proj.renderBackend);
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(kMuted, "Renderer");
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(104.0f * s);
+                ImGui::SetNextItemWidth(100.0f * s);
                 if (ImGui::Combo("##ProjRenderer", &rIdx, kRenderers, IM_ARRAYSIZE(kRenderers))) {
                     proj.renderBackend    = kRenderers[rIdx];
                     proj.enableRayTracing = (proj.renderBackend == "Vulkan");
@@ -1675,11 +1857,12 @@ namespace {
                     }
                 }
 
-                ImGui::SameLine(0.0f, 14.0f * s);
+                SameLineOrWrap(156.0f * s, 14.0f * s);
                 int sIdx = scriptIndexFromName(proj.scriptBackend);
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(kMuted, "Scripts");
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(100.0f * s);
+                ImGui::SetNextItemWidth(96.0f * s);
                 if (ImGui::Combo("##ProjScripts", &sIdx, kScripts, IM_ARRAYSIZE(kScripts))) {
                     proj.scriptBackend = kScripts[sIdx];
                     std::string err;
@@ -1691,10 +1874,11 @@ namespace {
                     }
                 }
 
-                ImGui::SameLine(0.0f, 14.0f * s);
+                SameLineOrWrap(220.0f * s, 14.0f * s);
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(kMuted, "Install");
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(175.0f * s);
+                ImGui::SetNextItemWidth(160.0f * s);
                 const auto* assigned  = st.model.FindInstall(proj.installId);
                 const auto* effective = assigned ? assigned : st.model.DefaultInstall();
                 const std::string instLabel = assigned
@@ -1726,34 +1910,45 @@ namespace {
                     ImGui::EndCombo();
                 }
 
-                const float buttonsW = (122.0f + 66.0f + 76.0f + 74.0f + 78.0f + 40.0f) * s;
+                const float openW   = 118.0f * s;
+                const float playW   = 64.0f * s;
+                const float exportW = 72.0f * s;
+                const float folderW = 72.0f * s;
+                const float removeW = 76.0f * s;
+                const float btnGap  = ImGui::GetStyle().ItemSpacing.x;
+                const float buttonsW = openW + playW + exportW + folderW + removeW + btnGap * 4.0f;
                 const float cardRight = ImGui::GetWindowContentRegionMax().x;
-                ImGui::SameLine();
-                if (ImGui::GetCursorPosX() + buttonsW < cardRight) {
-                    ImGui::SetCursorPosX(cardRight - buttonsW);
+
+                if (FitsOnSameLine(buttonsW + 16.0f * s)) {
+                    ImGui::SameLine();
+                    if (ImGui::GetCursorPosX() + buttonsW < cardRight) {
+                        ImGui::SetCursorPosX(cardRight - buttonsW);
+                    }
+                } else {
+                    ImGui::Spacing();
                 }
 
                 ImGui::BeginDisabled(proj.missingOnDisk);
-                if (AccentButton("Open Editor", st.fonts, ImVec2(122.0f * s, 0))) {
+                if (AccentButton("Open Editor", st.fonts, ImVec2(openW, 0))) {
                     launchEditorIdx = static_cast<int>(i);
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Play", ImVec2(66.0f * s, 0))) {
+                SameLineOrWrap(playW);
+                if (SecondaryButton("Play", ImVec2(playW, 0))) {
                     launchPlayerIdx = static_cast<int>(i);
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Export", ImVec2(76.0f * s, 0))) {
+                SameLineOrWrap(exportW);
+                if (SecondaryButton("Export", ImVec2(exportW, 0))) {
                     st.exportProjectIdx = static_cast<int>(i);
                     st.openExportModal  = true;
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Folder", ImVec2(74.0f * s, 0))) {
+                SameLineOrWrap(folderW);
+                if (SecondaryButton("Folder", ImVec2(folderW, 0))) {
                     hub::RevealInExplorer(fs::path(proj.path));
                 }
                 ImGui::EndDisabled();
 
-                ImGui::SameLine();
-                if (SecondaryButton("Remove", ImVec2(78.0f * s, 0))) {
+                SameLineOrWrap(removeW);
+                if (SecondaryButton("Remove", ImVec2(removeW, 0))) {
                     removeIdx = static_cast<int>(i);
                 }
 
@@ -1815,25 +2010,33 @@ namespace {
         ImGui::TextUnformatted("Engine Installs");
         if (st.fonts.heading) ImGui::PopFont();
 
-        ImGui::SameLine();
-        const float actionsW = (155.0f + 170.0f + 150.0f + 24.0f) * s;
-        const float rightEdge = ImGui::GetWindowContentRegionMax().x;
-        if (ImGui::GetCursorPosX() + actionsW < rightEdge) {
-            ImGui::SetCursorPosX(rightEdge - actionsW);
+        const float checkBtnW  = 148.0f * s;
+        const float rescanBtnW = 164.0f * s;
+        const float addInstW   = 144.0f * s;
+        const float gap        = ImGui::GetStyle().ItemSpacing.x;
+        const float actionsW   = checkBtnW + rescanBtnW + addInstW + gap * 2.0f;
+        const float rightEdge  = ImGui::GetWindowContentRegionMax().x;
+        if (FitsOnSameLine(actionsW + 16.0f * s)) {
+            ImGui::SameLine();
+            if (ImGui::GetCursorPosX() + actionsW < rightEdge) {
+                ImGui::SetCursorPosX(rightEdge - actionsW);
+            }
+        } else {
+            ImGui::Spacing();
         }
         ImGui::BeginDisabled(st.workerRunning.load());
-        if (SecondaryButton("Check Updates", ImVec2(155.0f * s, 0))) {
+        if (SecondaryButton("Check Updates", ImVec2(checkBtnW, 0))) {
             st.startCheckUpdates();
         }
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (SecondaryButton("Rescan Local Builds", ImVec2(170.0f * s, 0))) {
+        SameLineOrWrap(rescanBtnW);
+        if (SecondaryButton("Rescan Local Builds", ImVec2(rescanBtnW, 0))) {
             const int n = st.model.DiscoverLocalInstalls(st.exeDir, st.repoRoot, st.managedInstallsDir);
             st.saveConfig();
             st.setStatus("Discovered " + std::to_string(n) + " engine install(s).");
         }
-        ImGui::SameLine();
-        if (AccentButton("+ Add Install...", st.fonts, ImVec2(150.0f * s, 0))) {
+        SameLineOrWrap(addInstW);
+        if (AccentButton("+ Add Install...", st.fonts, ImVec2(addInstW, 0))) {
             st.openAddInstallModal = true;
         }
 
@@ -1896,36 +2099,46 @@ namespace {
                          !inst.playerExe.empty() ? kGreen : kMuted, st.fonts, s);
 
                 const float cardRight = ImGui::GetWindowContentRegionMax().x;
-                const float btnsW = (112.0f + 132.0f + 78.0f + 92.0f + 30.0f) * s;
-                ImGui::SameLine();
-                if (ImGui::GetCursorPosX() + btnsW < cardRight) {
-                    ImGui::SetCursorPosX(cardRight - btnsW);
+                const float defBtnW   = 110.0f * s;
+                const float openBtnW  = 128.0f * s;
+                const float fldBtnW   = 76.0f * s;
+                const float remBtnW   = 90.0f * s;
+                const float iGap      = ImGui::GetStyle().ItemSpacing.x;
+                const float btnsW     = defBtnW + openBtnW + fldBtnW + remBtnW + iGap * 3.0f;
+
+                if (FitsOnSameLine(btnsW + 16.0f * s)) {
+                    ImGui::SameLine();
+                    if (ImGui::GetCursorPosX() + btnsW < cardRight) {
+                        ImGui::SetCursorPosX(cardRight - btnsW);
+                    }
+                } else {
+                    ImGui::Spacing();
                 }
 
                 if (!inst.isDefault) {
-                    if (SecondaryButton("Set Default", ImVec2(112.0f * s, 0))) {
+                    if (SecondaryButton("Set Default", ImVec2(defBtnW, 0))) {
                         defaultId = inst.id;
                     }
                 } else {
                     ImGui::BeginDisabled(true);
-                    SecondaryButton("Default", ImVec2(112.0f * s, 0));
+                    SecondaryButton("Default", ImVec2(defBtnW, 0));
                     ImGui::EndDisabled();
                 }
-                ImGui::SameLine();
-                if (AccentButton("Open Demo", st.fonts, ImVec2(132.0f * s, 0))) {
+                SameLineOrWrap(openBtnW);
+                if (AccentButton("Open Blank", st.fonts, ImVec2(openBtnW, 0))) {
                     st.launchDemoWorkspace(inst, inst.hasVulkan ? "--vulkan" : "--opengl");
                 }
-                ImGui::SameLine();
-                if (SecondaryButton("Folder", ImVec2(78.0f * s, 0))) {
+                SameLineOrWrap(fldBtnW);
+                if (SecondaryButton("Folder", ImVec2(fldBtnW, 0))) {
                     hub::RevealInExplorer(fs::path(inst.binDir));
                 }
-                ImGui::SameLine();
+                SameLineOrWrap(remBtnW);
                 if (inst.managedByHub) {
-                    if (SecondaryButton("Uninstall", ImVec2(92.0f * s, 0))) {
+                    if (SecondaryButton("Uninstall", ImVec2(remBtnW, 0))) {
                         uninstallId = inst.id;
                     }
                 } else {
-                    if (SecondaryButton("Remove", ImVec2(92.0f * s, 0))) {
+                    if (SecondaryButton("Remove", ImVec2(remBtnW, 0))) {
                         removeId = inst.id;
                     }
                 }
@@ -1980,11 +2193,19 @@ namespace {
 
         const float browseW = 112.0f * s;
         const float checkW  = 148.0f * s;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseW - checkW - 20.0f * s);
-        ImGui::InputTextWithHint("##UpdateSource",
-                                 hub::DefaultGitHubReleasesApiUrl(),
-                                 st.updateSourceBuf, sizeof(st.updateSourceBuf));
-        ImGui::SameLine();
+        const float relAvailW = ImGui::GetContentRegionAvail().x;
+        if (relAvailW >= browseW + checkW + 220.0f * s) {
+            ImGui::SetNextItemWidth(relAvailW - browseW - checkW - 20.0f * s);
+            ImGui::InputTextWithHint("##UpdateSource",
+                                     hub::DefaultGitHubReleasesApiUrl(),
+                                     st.updateSourceBuf, sizeof(st.updateSourceBuf));
+            ImGui::SameLine();
+        } else {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##UpdateSource",
+                                     hub::DefaultGitHubReleasesApiUrl(),
+                                     st.updateSourceBuf, sizeof(st.updateSourceBuf));
+        }
         if (SecondaryButton("Local Folder...", ImVec2(browseW, 0))) {
             fs::path picked;
             if (hub::BrowseForFolder("Select Local Release Folder (with release_manifest.json)", picked)) {
@@ -1992,7 +2213,7 @@ namespace {
                 st.startCheckUpdates();
             }
         }
-        ImGui::SameLine();
+        SameLineOrWrap(checkW);
         ImGui::BeginDisabled(st.workerRunning.load());
         if (AccentButton("Check Releases", st.fonts, ImVec2(checkW, 0))) {
             st.startCheckUpdates();
@@ -2048,9 +2269,11 @@ namespace {
                 const bool alreadyInstalled = st.isVersionInstalled(rel.version);
                 const float rowRight = ImGui::GetWindowContentRegionMax().x;
                 const float btnW = 162.0f * s;
-                ImGui::SameLine();
-                if (ImGui::GetCursorPosX() + btnW < rowRight) {
-                    ImGui::SetCursorPosX(rowRight - btnW);
+                if (FitsOnSameLine(btnW + 12.0f * s)) {
+                    ImGui::SameLine();
+                    if (ImGui::GetCursorPosX() + btnW < rowRight) {
+                        ImGui::SetCursorPosX(rowRight - btnW);
+                    }
                 }
                 if (alreadyInstalled) {
                     DrawPill("Installed", kGreen, st.fonts, s);
@@ -2092,12 +2315,13 @@ int main() {
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
 
-    GLFWwindow* window = glfwCreateWindow(1220, 760, "Cat Splat Hub", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1280, 780, "Cat Splat Hub", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         std::cerr << "Cat Splat Hub: glfwCreateWindow() failed\n";
         return 1;
     }
+    glfwSetWindowSizeLimits(window, 880, 580, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
@@ -2127,11 +2351,13 @@ int main() {
     st.exePath            = hub::CurrentExecutablePath();
     st.configPath         = hub::HubModel::DefaultConfigPath();
     st.managedInstallsDir = hub::DefaultManagedInstallsDirectory();
+    st.sampleCacheDir     = hub::DefaultSampleCacheDirectory();
 #ifdef CSE_BUILD_SOURCE_DIR
     st.repoRoot           = fs::path(CSE_BUILD_SOURCE_DIR);
 #endif
     st.fonts     = LoadHubFonts(io, st.exeDir, dpiScale);
     st.dotnetSdk = hub::DetectDotnetSdk();
+    st.refreshCachedSamples();
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -2181,15 +2407,15 @@ int main() {
         const float s          = st.dpiScale;
         const float statusBarH = 38.0f * s;
         const float bodyH      = std::max(100.0f, vp->WorkSize.y - statusBarH);
-        const float sidebarW   = 256.0f * s;
+        const float sidebarW   = (vp->WorkSize.x < 1060.0f * s) ? (224.0f * s) : (256.0f * s);
+        const float mainPadX   = (vp->WorkSize.x < 1060.0f * s) ? (18.0f * s) : (28.0f * s);
 
-        // ---- Left Navigation Rail ----
+        // ---- Left Navigation Rail (scrollable if resized very short — never clips!) ----
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kSidebar);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * s, 20.0f * s));
         ImGui::BeginChild("Sidebar", ImVec2(sidebarW, bodyH),
-                          ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding,
-                          ImGuiWindowFlags_NoScrollbar);
+                          ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding);
 
         if (st.fonts.heading) ImGui::PushFont(st.fonts.heading);
         ImGui::TextColored(kAccent, "CAT SPLAT");
@@ -2273,8 +2499,8 @@ int main() {
         ImGui::Spacing();
         navButton("Installs", HubTab::Installs, st.model.installs().size());
 
-        // Bottom quick-launch default workspace
-        const float bottomBlockH = 172.0f * s;
+        // Bottom quick-launch default workspace (sized accurately with bottom padding)
+        const float bottomBlockH = 204.0f * s;
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + 18.0f * s, bodyH - bottomBlockH));
         ImGui::Separator();
         ImGui::Spacing();
@@ -2287,11 +2513,11 @@ int main() {
                 st.launchDemoWorkspace(*def, "--vulkan", "Exported/vulkan_showcase.json");
             }
             ImGui::Spacing();
-            if (SecondaryButton("Launch Vulkan RT", ImVec2(-1, 32.0f * s))) {
+            if (SecondaryButton("Blank Scene (Vulkan)", ImVec2(-1, 32.0f * s))) {
                 st.launchDemoWorkspace(*def, "--vulkan");
             }
             ImGui::Spacing();
-            if (SecondaryButton("Launch OpenGL", ImVec2(-1, 32.0f * s))) {
+            if (SecondaryButton("Blank Scene (OpenGL)", ImVec2(-1, 32.0f * s))) {
                 st.launchDemoWorkspace(*def, "--opengl");
             }
         } else {
@@ -2306,7 +2532,7 @@ int main() {
         ImGui::SameLine(0.0f, 0.0f);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kBg);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * s, 22.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(mainPadX, 22.0f * s));
         ImGui::BeginChild("MainContent", ImVec2(0, bodyH),
                           ImGuiChildFlags_AlwaysUseWindowPadding,
                           ImGuiWindowFlags_NoScrollbar);
@@ -2327,9 +2553,11 @@ int main() {
             ImGui::TextColored(kMuted, "(current v%s)", HubUiState::currentHubVersionString().c_str());
             const float updBtnW = 188.0f * s;
             const float bannerRight = ImGui::GetWindowContentRegionMax().x;
-            ImGui::SameLine();
-            if (ImGui::GetCursorPosX() + updBtnW < bannerRight) {
-                ImGui::SetCursorPosX(bannerRight - updBtnW);
+            if (FitsOnSameLine(updBtnW + 12.0f * s)) {
+                ImGui::SameLine();
+                if (ImGui::GetCursorPosX() + updBtnW < bannerRight) {
+                    ImGui::SetCursorPosX(bannerRight - updBtnW);
+                }
             }
             ImGui::BeginDisabled(st.workerRunning.load());
             if (AccentButton("Update Hub & Restart", st.fonts, ImVec2(updBtnW, 0))) {

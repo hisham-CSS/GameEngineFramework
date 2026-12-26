@@ -52,7 +52,7 @@ From the **Installs** tab:
 
 From the **Projects** tab:
 
-- **Import Sample** downloads a standalone sample archive (such as `CatSplatSample-Platformer-<ver>.zip`) or imports a local `.zip`, registers it in Hub, and generates `.sln`, `GameScripts.csproj`, and `CatSplat.SDK.props` automatically against the chosen Engine install.
+- **Import Sample** downloads a standalone sample archive (such as `CatSplatSample-Platformer-<ver>.zip`) once, caches it under `%LOCALAPPDATA%/CatSplatHub/Samples` (`$XDG_DATA_HOME/CatSplatHub/samples` on Linux) so future projects reuse the verified local copy offline without re-downloading, lets you choose **Vulkan** or **OpenGL** as its renderer (and switch renderers at any time afterward), registers it in Hub, and generates `.sln`, `GameScripts.csproj`, and `CatSplat.SDK.props` automatically against the chosen Engine install.
 - Switching a project's **Install** dropdown calls `HubModel::SetProjectInstall`, which refreshes `CatSplat.SDK.props` immediately so Roslyn LSP IntelliSense and `dotnet build` follow the newly selected Engine version.
 
 A folder is described by what files it holds:
@@ -110,9 +110,9 @@ A project with an empty or unknown `installId` uses the default install. Removin
 
 | Template | Id | Renderer | Scripts | Scene |
 |---|---|---|---|---|
-| 3D Vulkan PBR + Ray Tracing | `vulkan-3d-pbr` | Vulkan | CSharp | The platformer demo when the install has its files, otherwise a generated scene |
+| 3D Vulkan PBR + Ray Tracing | `vulkan-3d-pbr` | Vulkan | CSharp | Clean blank starter scene (Ground plane, Main Camera, PBR/IBL lighting) |
 | 2D / Fighting Game | `fighting-2d` | OpenGL | CSharp | Side-view camera and two fighter anchors |
-| Blank Project | `blank` | Vulkan | CSharp | A camera and a ground plane |
+| Blank Project | `blank` | Vulkan | CSharp | Clean blank starter scene (Ground plane and Main Camera; works on Vulkan or OpenGL) |
 
 The renderer and script choices are defaults. The dialog lets you change both.
 

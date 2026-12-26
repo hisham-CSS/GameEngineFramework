@@ -146,6 +146,13 @@ TEST(HubModelTest, CreateProjectsFromAllTemplatesStageAssetsAndSyncSettings) {
     writeDummyFile(binDir / "Exported" / "Model" / "plane.obj", "o plane\n");
     writeDummyFile(binDir / "Exported" / "Model" / "white.png", "png");
     writeDummyFile(binDir / "Exported" / "Model" / "backpack.obj", "o backpack\n");
+    writeDummyFile(binDir / "Exported" / "Model" / "platformer_hero.gltf", "{}");
+    writeDummyFile(binDir / "Exported" / "Model" / "platformer_enemy.gltf", "{}");
+    writeDummyFile(binDir / "Exported" / "Scripts" / "PlatformerHeroController.cs", "class PlatformerHeroController {}");
+    writeDummyFile(binDir / "Exported" / "Scripts" / "PlatformerEnemyAI.cs", "class PlatformerEnemyAI {}");
+    writeDummyFile(binDir / "Exported" / "Scripts" / "StarCrystalSpin.cs", "class StarCrystalSpin {}");
+    writeDummyFile(binDir / "Exported" / "scene.json",
+                   "{\"version\":1,\"entities\":[{\"name\":\"PatrolEnemy\"}]}\n");
 
     hub::HubModel model;
     ASSERT_EQ(model.DiscoverLocalInstalls(binDir), 1);
@@ -162,18 +169,46 @@ TEST(HubModelTest, CreateProjectsFromAllTemplatesStageAssetsAndSyncSettings) {
         "OpenGL", "CSharp", installId, err)) << err;
     ASSERT_TRUE(model.CreateProjectFromTemplate(
         workspaceRoot, "CleanSandbox", hub::ProjectTemplate::Blank,
-        "Vulkan", "Null", installId, err)) << err;
+        "OpenGL", "Null", installId, err)) << err;
 
     ASSERT_EQ(model.projects().size(), 3u);
 
-    // Verify staged files for Vulkan3DPBR project
+    // Verify CleanSandbox (OpenGL Blank) also starts with a clean blank scene
+    // and zero Platformer files.
+    const fs::path glProj = workspaceRoot / "CleanSandbox";
+    EXPECT_FALSE(fs::exists(glProj / "Exported" / "Model" / "platformer_hero.gltf"));
+    EXPECT_FALSE(fs::exists(glProj / "Exported" / "Scripts" / "PlatformerHeroController.cs"));
+    {
+        std::ifstream in(glProj / "Exported" / "scene.json");
+        ASSERT_TRUE(in.is_open());
+        const nlohmann::json glScene = nlohmann::json::parse(in);
+        ASSERT_TRUE(glScene.contains("entities"));
+        EXPECT_EQ(glScene["entities"].size(), 2u);
+    }
+
+    // Verify staged files for Vulkan3DPBR project: must be a clean blank 3D PBR
+    // starter project (never silently copying the Platformer demo or unlicensed backpack).
     const fs::path vkProj = workspaceRoot / "VulkanShowcase";
     EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "Shaders" / "rt_scene_v2.slang"));
     EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "Model" / "plane.obj"));
-    EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "Model" / "backpack.obj"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Model" / "backpack.obj"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Model" / "platformer_hero.gltf"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Model" / "platformer_enemy.gltf"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Scripts" / "PlatformerHeroController.cs"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Scripts" / "PlatformerEnemyAI.cs"));
+    EXPECT_FALSE(fs::exists(vkProj / "Exported" / "Scripts" / "StarCrystalSpin.cs"));
     EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "Scripts" / "StarterBehaviour.cs"));
     EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "scene.json"));
     EXPECT_TRUE(fs::is_regular_file(vkProj / "Exported" / "project.json"));
+
+    {
+        std::ifstream in(vkProj / "Exported" / "scene.json");
+        ASSERT_TRUE(in.is_open());
+        const nlohmann::json vkScene = nlohmann::json::parse(in);
+        ASSERT_TRUE(vkScene.contains("entities"));
+        EXPECT_EQ(vkScene["entities"].size(), 2u)
+            << "Vulkan3DPBR template must start with a clean blank Ground + Main Camera scene";
+    }
 
     // Verify Engine's ProjectSettings parses the generated project.json cleanly
     MyCoreEngine::ProjectSettings ps;
