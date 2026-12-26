@@ -58,6 +58,11 @@ namespace hub {
     // Runs `dotnet --list-sdks` without flashing a console and parses .NET 10 availability.
     DotnetSdkStatus DetectDotnetSdk();
 
+    // Launches a detached OS helper script executing `plan` (used by
+    // LaunchHubSelfUpdateAndExit and directly tested in test_hub_updater).
+    bool LaunchHubSelfUpdatePlan(const HubSelfUpdatePlan& plan,
+                                 std::string& outError);
+
     // Launches a detached OS helper script that waits for the current Hub PID to exit,
     // swaps files from `stagedHubDir` into `currentHubDir`, and relaunches `currentExePath`.
     bool LaunchHubSelfUpdateAndExit(const std::filesystem::path& stagedHubDir,

@@ -616,6 +616,9 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `bool UninstallManagedInstall(HubModel& model, const std::string& installId, std::string& outError)` | Deletes a Hub-managed install from disk and unregisters it; refuses non-managed local builds |
 | `bool ImportSampleProjectDirectory(const std::filesystem::path& stagedSampleDir, const std::filesystem::path& parentProjectsDir, const std::string& projectName, const std::string& installId, HubModel& model, std::string& outError, const std::string& renderBackend)` | Copies an extracted sample project, applies optional `"Vulkan"`/`"OpenGL"` renderer choice, registers it, and generates C# IDE / Roslyn files |
 | `DotnetSdkStatus ParseDotnetListSdks(const std::string& outputText)` | Parses `dotnet --list-sdks` stdout and sets `hasNet10` when SDK >= 10.0 is present |
+| `std::filesystem::path ResolveHubSelfUpdateCleanupDir(const std::filesystem::path& stagedHubDir)` | Returns the parent `CatSplatHub_selfupdate_*` staging folder when `stagedHubDir` is its `extracted` child, otherwise `stagedHubDir` |
+| `std::string BuildWindowsSelfUpdateScript(const HubSelfUpdatePlan& plan)` | Generates the strict-CRLF Windows self-update batch script (CSV PID wait, bounded `xcopy` retry loop, relaunch, cleanup, and self-delete) |
+| `std::string BuildPosixSelfUpdateScript(const HubSelfUpdatePlan& plan)` | Generates the strict-LF POSIX `/bin/sh` self-update script with single-quote path escaping |
 
 | Type | Fields |
 |---|---|
@@ -626,6 +629,7 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `ReleaseCatalog` | `releases` |
 | `CachedSampleInfo` | `id`, `name`, `version`, `filename`, `archivePath`, `sha256`, `sizeBytes` |
 | `DotnetSdkStatus` | `found`, `hasNet10`, `highestVersion`, `rawOutput` |
+| `HubSelfUpdatePlan` | `waitPid`, `payloadDir`, `targetHubDir`, `relaunchExePath`, `cleanupDir`, `logFilePath` |
 
 ## Hub OS functions
 
@@ -642,9 +646,10 @@ Pure, UI-free release catalog, SemVer, SHA-256, managed-install, sample-import, 
 | `bool OpenUrlInBrowser(const std::string& url)` | Opens an HTTPS URL in the user's default browser |
 | `bool HttpGetText(const std::string& url, std::string& outBody, std::string& outError)` | Fetches text via WinHTTP (Windows), `curl` (Linux), or local file path |
 | `bool DownloadFile(const std::string& url, const std::filesystem::path& dstPath, const DownloadProgressCallback& onProgress, std::string& outError)` | Streams an archive to disk with progress callbacks (`DownloadProgressCallback`) |
-| `bool ExtractArchive(const std::filesystem::path& archivePath, const std::filesystem::path& destDir, std::string& outError)` | Extracts `.zip` or `.tar.gz` using inbox `tar` (Windows) or `tar`/`unzip`/`python3` (Linux) |
+| `bool ExtractArchive(const std::string& archivePath, const std::filesystem::path& destDir, std::string& outError)` | Extracts `.zip` or `.tar.gz` using inbox `tar` (Windows) or `tar`/`unzip`/`python3` (Linux) |
 | `DotnetSdkStatus DetectDotnetSdk()` | Runs `dotnet --list-sdks` without flashing a console |
-| `bool LaunchHubSelfUpdateAndExit(const std::filesystem::path& stagedHubDir, const std::filesystem::path& currentHubDir, const std::filesystem::path& currentExePath, std::string& outError)` | Spawns a detached PID-waiting swap-and-relaunch script to update Cat Splat Hub in place |
+| `bool LaunchHubSelfUpdatePlan(const HubSelfUpdatePlan& plan, std::string& outError)` | Writes and launches a detached OS self-update script for `plan` (using `CREATE_NO_WINDOW \| CREATE_NEW_PROCESS_GROUP` on Windows) |
+| `bool LaunchHubSelfUpdateAndExit(const std::filesystem::path& stagedHubDir, const std::filesystem::path& currentHubDir, const std::filesystem::path& currentExePath, std::string& outError)` | Resolves the staged payload and invokes `LaunchHubSelfUpdatePlan` for the current Hub PID |
 
 ## Related pages
 

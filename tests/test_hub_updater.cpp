@@ -2,12 +2,26 @@
 
 #include "HubModel.h"
 #include "HubUpdater.h"
+#include "LauncherOs.h"
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -398,5 +412,159 @@ TEST(HubUpdater, SampleCacheReusesVerifiedArchiveAndRejectsCorruptedCopy) {
     // 5. A corrupted cached file MUST miss when expectedSha256 is verified so Hub re-downloads cleanly.
     writeText(cachedPath, "corrupted-bytes");
     EXPECT_FALSE(hub::FindCachedSampleArchive(cacheDir, filename, expectedHash, hitPath));
+}
+
+TEST(HubUpdater, SelfUpdateScriptsAreWellFormedAndEscapeSpecialPaths) {
+    // Cleanup directory resolution removes the parent CatSplatHub_selfupdate_<stamp>
+    // folder (including the downloaded .zip), but never deletes unrelated parent folders.
+    const fs::path selfUpdateExtracted = fs::path("C:/Temp/CatSplatHub_selfupdate_12345/extracted");
+    EXPECT_EQ(hub::ResolveHubSelfUpdateCleanupDir(selfUpdateExtracted),
+              fs::path("C:/Temp/CatSplatHub_selfupdate_12345"));
+
+    const fs::path unrelatedExtracted = fs::path("C:/Downloads/CustomStage/extracted");
+    EXPECT_EQ(hub::ResolveHubSelfUpdateCleanupDir(unrelatedExtracted), unrelatedExtracted);
+
+    hub::HubSelfUpdatePlan winPlan;
+    winPlan.waitPid         = 42424;
+    winPlan.payloadDir      = fs::path("C:\\Temp\\CatSplatHub_selfupdate_1\\extracted\\");
+    winPlan.targetHubDir    = fs::path("C:\\Users\\Alice (Dev)!\\Downloads\\CatSplat Hub\\");
+    winPlan.relaunchExePath = fs::path("C:\\Users\\Alice (Dev)!\\Downloads\\CatSplat Hub\\Launcher.exe");
+    winPlan.cleanupDir      = fs::path("C:\\Temp\\CatSplatHub_selfupdate_1");
+    winPlan.logFilePath     = fs::path("C:\\Temp\\CatSplatHub_update.log");
+
+    const std::string winScript = hub::BuildWindowsSelfUpdateScript(winPlan);
+    ASSERT_FALSE(winScript.empty());
+    // Regression guard: text-mode ofstream + "\r\n" previously emitted "\r\r\n".
+    EXPECT_EQ(winScript.find("\r\r"), std::string::npos) << "Windows script must not contain double CRs";
+    EXPECT_NE(winScript.find("\r\n"), std::string::npos);
+    // Locale-independent CSV PID wait and bounded retry copy loop.
+    EXPECT_NE(winScript.find("tasklist /FI \"PID eq 42424\" /FO CSV /NH"), std::string::npos);
+    EXPECT_NE(winScript.find("xcopy /E /Y /I /R /Q"), std::string::npos);
+    // Trailing backslashes stripped so xcopy accepts the directory quotes cleanly.
+    EXPECT_EQ(winScript.find("extracted\\\""), std::string::npos);
+    EXPECT_EQ(winScript.find("CatSplat Hub\\\""), std::string::npos);
+    // Clean relaunch with working directory, staging cleanup, and clean self-delete.
+    EXPECT_NE(winScript.find("start \"\" /D \"C:\\Users\\Alice (Dev)!\\Downloads\\CatSplat Hub\""), std::string::npos);
+    EXPECT_NE(winScript.find("rmdir /S /Q \"C:\\Temp\\CatSplatHub_selfupdate_1\""), std::string::npos);
+    EXPECT_NE(winScript.find("del /F /Q \"%~f0\""), std::string::npos);
+    EXPECT_NE(winScript.find("CatSplatHub_update.log"), std::string::npos);
+
+    hub::HubSelfUpdatePlan posixPlan;
+    posixPlan.waitPid         = 9876;
+    posixPlan.payloadDir      = fs::path("/tmp/it's staged/extracted");
+    posixPlan.targetHubDir    = fs::path("/home/alice/O'Brien Hub");
+    posixPlan.relaunchExePath = fs::path("/home/alice/O'Brien Hub/Launcher");
+    posixPlan.cleanupDir      = fs::path("/tmp/it's staged");
+
+    const std::string posixScript = hub::BuildPosixSelfUpdateScript(posixPlan);
+    ASSERT_FALSE(posixScript.empty());
+    EXPECT_EQ(posixScript.find('\r'), std::string::npos);
+    EXPECT_NE(posixScript.find("kill -0 9876"), std::string::npos);
+    // Embedded single quotes must be POSIX-escaped as '\''.
+    EXPECT_NE(posixScript.find("O'\\''Brien Hub"), std::string::npos);
+    EXPECT_NE(posixScript.find("it'\\''s staged"), std::string::npos);
+    EXPECT_NE(posixScript.find("rm -rf"), std::string::npos);
+}
+
+TEST(HubUpdater, LaunchHubSelfUpdatePlanSwapsFilesRetriesBriefLockAndCleansStaging) {
+    // End-to-end OS execution test (proves Windows CreateProcessW flags do not
+    // deadlock cmd.exe on `tasklist | find`, binary-written script runs cleanly
+    // with spaces in paths, brief file locks are retried, relaunch executes the
+    // new payload, and the staging parent directory + archive are cleaned up).
+    ScopedTempDir tmp("cse hub selfupdate e2e");
+    const fs::path stageRoot  = tmp.path / "CatSplatHub_selfupdate_99999";
+    const fs::path payloadDir = stageRoot / "extracted";
+    const fs::path targetDir  = tmp.path / "Cat Splat Hub Portable";
+    const fs::path logPath    = tmp.path / "selfupdate_error.log";
+
+#ifdef _WIN32
+    constexpr const char* kBinName   = "Launcher.exe";
+    const fs::path probeSrc          = payloadDir / "relaunch_probe.cmd";
+    const fs::path probeTarget       = targetDir / "relaunch_probe.cmd";
+    const fs::path relaunchMarker    = targetDir / "relaunch_ok.txt";
+    writeText(probeSrc,
+              "@echo off\r\n"
+              "echo RELAUNCHED-V202> \"" + relaunchMarker.string() + "\"\r\n"
+              "exit\r\n");
+#else
+    constexpr const char* kBinName   = "Launcher";
+    const fs::path probeSrc          = payloadDir / "relaunch_probe.sh";
+    const fs::path probeTarget       = targetDir / "relaunch_probe.sh";
+    const fs::path relaunchMarker    = targetDir / "relaunch_ok.txt";
+    writeText(probeSrc,
+              "#!/bin/sh\n"
+              "printf 'RELAUNCHED-V202' > '" + relaunchMarker.string() + "'\n");
+    ::chmod(probeSrc.c_str(), 0700);
+#endif
+
+    writeText(stageRoot / "CatSplatHub-2.0.2.zip", "leftover-zip-payload");
+    writeText(payloadDir / kBinName, "new-hub-binary-2.0.2");
+    writeText(payloadDir / "hub_version.json", "{\"version\":\"2.0.2\"}\n");
+    writeText(payloadDir / "Exported" / "Fonts" / "Roboto.ttf", "font-v2");
+
+    writeText(targetDir / kBinName, "old-hub-binary-2.0.0");
+    writeText(targetDir / "hub_version.json", "{\"version\":\"2.0.0\"}\n");
+
+#ifdef _WIN32
+    // Hold an exclusive lock on the target Launcher.exe for 450 ms to prove the
+    // updater retries temporary AV / process-exit sharing violations cleanly.
+    HANDLE hLock = ::CreateFileW(
+        (targetDir / kBinName).c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        0, // exclusive — forces xcopy to hit sharing violation until closed
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    ASSERT_NE(hLock, INVALID_HANDLE_VALUE);
+    std::thread unlockThread([hLock]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(450));
+        ::CloseHandle(hLock);
+    });
+#endif
+
+    hub::HubSelfUpdatePlan plan;
+    plan.waitPid         = 9999999; // exercises the full PID wait check without blocking forever
+    plan.payloadDir      = payloadDir;
+    plan.targetHubDir    = targetDir;
+    plan.relaunchExePath = probeTarget;
+    plan.cleanupDir      = hub::ResolveHubSelfUpdateCleanupDir(payloadDir);
+    plan.logFilePath     = logPath;
+
+    std::string err;
+    const bool launched = hub::LaunchHubSelfUpdatePlan(plan, err);
+#ifdef _WIN32
+    if (!launched && unlockThread.joinable()) unlockThread.join();
+#endif
+    ASSERT_TRUE(launched) << err;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    bool updated = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::error_code ec;
+        if (fs::is_regular_file(relaunchMarker, ec) &&
+            !fs::exists(stageRoot, ec) &&
+            readText(targetDir / "hub_version.json").find("2.0.2") != std::string::npos) {
+            updated = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+#ifdef _WIN32
+    if (unlockThread.joinable()) unlockThread.join();
+#endif
+
+    EXPECT_TRUE(updated)
+        << "Self-update did not finish in time. hub_version="
+        << readText(targetDir / "hub_version.json")
+        << " markerExists=" << fs::exists(relaunchMarker)
+        << " stageRootExists=" << fs::exists(stageRoot)
+        << " log=" << (fs::exists(logPath) ? readText(logPath) : std::string("<none>"));
+    EXPECT_EQ(readText(targetDir / kBinName), "new-hub-binary-2.0.2");
+    EXPECT_EQ(readText(targetDir / "Exported" / "Fonts" / "Roboto.ttf"), "font-v2");
+    EXPECT_NE(readText(relaunchMarker).find("RELAUNCHED-V202"), std::string::npos);
+    EXPECT_FALSE(fs::exists(stageRoot));
+    EXPECT_FALSE(fs::exists(logPath));
 }
 
