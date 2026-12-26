@@ -1,6 +1,6 @@
 # Cat Splat Engine
 
-Verified: 2026-12-21 @ 5a3a55d
+Verified: 2026-12-26 @ 5928e67
 
 A C++17 **game engine, editor and runtime** with C# scripting, on a CMake + vcpkg build.
 It ships an **Engine** shared library, a dockable ImGui **Editor**, a standalone **Player**,
@@ -95,42 +95,80 @@ SDK** must be installed for C# scripting.
 The physics, scripting and Vulkan backends are optional libraries. Each is left out if its
 dependency is absent, so a minimal build still runs.
 
-## Building the Project
+## Using Prebuilt Binaries (No C++ Build Needed)
+
+If you just want to create games or try sample projects without cloning or compiling the C++
+engine:
+
+1. Download **`CatSplatHub-<version>-<platform>.{zip,tar.gz}`** from
+   [GitHub Releases](https://github.com/hisham-CSS/GameEngineFramework/releases), extract it,
+   and run `Launcher.exe` (`./Launcher` on Linux).
+2. Install the **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** for C#
+   scripting and Roslyn IntelliSense (Hub shows a green `.NET 10 Ready` pill once detected).
+3. Inside Hub, open **Installs → Check Releases** to download & install a prebuilt Engine
+   version, then use **+ New Project** (clean blank Vulkan or OpenGL project) or
+   **Import Sample** (downloads and caches the 3D Platformer demo for reuse across projects).
+
+## Building and Launching from Source
+
+Use the steps below when developing the engine or **testing a pull request locally before
+merging**.
 
 ### Prerequisites
 
 - **CMake** 3.21+, **Ninja**
 - **vcpkg** (manifest mode)
-- A **C++17 compiler** — MSVC 2022 (Windows) or gcc ≥ 11 / clang ≥ 14 (Linux)
-- **`CSE_VCPKG_ROOT`** set to your vcpkg checkout. The committed CMake presets read it — this
-  is **per machine** (it is not, and can't be, stored in the repo).
+- A **C++17 compiler** — **Visual Studio 2022** with the C++ desktop workload (Windows) or
+  gcc ≥ 11 / clang ≥ 14 (Linux)
+- **.NET 10 SDK** (for C# CoreCLR scripting and Roslyn source generators)
+- **`CSE_VCPKG_ROOT`** set to your vcpkg checkout (per machine — not stored in the repo):
+  ```bat
+  setx CSE_VCPKG_ROOT C:\path\to\vcpkg
+  ```
+  Restart your terminal / IDE after running `setx`.
 
-### Windows
+### Windows (Quickest — Plain PowerShell or cmd)
 
-Set `CSE_VCPKG_ROOT` once (then restart the shell / Visual Studio so it's picked up):
+Clone with **`--recursive`** (`ThirdParty/GekkoNet` and `ThirdParty/nvrhi` are pinned
+submodules; if you already cloned without it, run `git submodule update --init --recursive`):
 
-```bash
-setx CSE_VCPKG_ROOT C:\path\to\vcpkg
-```
-
-Then build with the committed presets:
-
-```bash
+```powershell
 git clone --recursive https://github.com/hisham-CSS/GameEngineFramework
 cd GameEngineFramework
+scripts\win-build.cmd
+```
+
+`scripts\win-build.cmd` works from any plain PowerShell or `cmd` window: it loads the
+Visual Studio 2022 x64 compiler environment (`vcvars64.bat`), builds the C# SDK and Roslyn
+generators, configures `CMakePresets.json`, and builds `Engine`, `Editor`, `Launcher` (Hub),
+`Player`, and `AssetCooker`:
+
+```powershell
+scripts\win-build.cmd                              # x64-relwithdebinfo (everyday Editor/Hub build)
+scripts\win-build.cmd x64-release                  # x64-release (optimized shipping build)
+scripts\win-build.cmd x64-relwithdebinfo-tests --test  # build + run full CTest suite
+```
+
+**Manual CMake preset commands** require a **Visual Studio 2022 x64 Native Tools Command
+Prompt** (plain PowerShell does not have `cl.exe` / MSVC headers on `PATH`):
+
+```bat
+dotnet build Scripting\CatSplat.SDK\CatSplat.SDK.csproj -c Release
+dotnet build Scripting\CatSplat.Generators\CatSplat.Generators.csproj -c Release
 cmake --preset x64-relwithdebinfo
 cmake --build --preset x64-relwithdebinfo
 ```
 
-**`--recursive` matters.** `ThirdParty/GekkoNet` and `ThirdParty/nvrhi` are pinned submodules.
-Without GekkoNet, configure stops with a message telling you to run
-`git submodule update --init --recursive` — which is the fix if you already cloned.
+### VS Code / Visual Studio
 
-Visual Studio users can open the folder directly and pick a preset from the configuration
-dropdown — `CMakePresets.json` provides `x64-debug` / `x64-release` / `x64-relwithdebinfo`
-(tests off) plus `x64-relwithdebinfo-tests`. Without setting `CSE_VCPKG_ROOT` first, configure
-fails with `Could not find toolchain file`. (To skip the variable, pass the toolchain by hand
-instead: `cmake -B build -S . -G Ninja -DCMAKE_TOOLCHAIN_FILE=[vcpkg]/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo`.)
+- **VS Code (CMake Tools):** Open the Command Palette (`Ctrl+Shift+P`) and run
+  **`CMake: Select Configure Preset`** → **`x64 RelWithDebInfo`** (or `x64 RelWithDebInfo (Tests)`).
+  Without a preset selected (and without `CSE_VCPKG_ROOT` in your environment), CMake cannot
+  find vcpkg packages such as `nlohmann_json`. Root `CMakeLists.txt` also auto-detects
+  `CSE_VCPKG_ROOT` / `VCPKG_ROOT` when invoked without `--preset`.
+- **Visual Studio 2022:** Open the repository folder directly and select `x64 RelWithDebInfo`
+  from the configuration dropdown (`CMakePresets.json` exposes `x64-debug`, `x64-release`,
+  `x64-relwithdebinfo`, and `x64-relwithdebinfo-tests`).
 
 ### Linux
 
@@ -141,36 +179,44 @@ packages, export `VCPKG_ROOT`, and run:
 scripts/linux-build.sh
 ```
 
-### Running
+### Testing a Pull Request Locally
+
+```powershell
+gh pr checkout <PR_NUMBER>
+scripts\win-build.cmd
+.\out\build\x64-relwithdebinfo\build\bin\RelWithDebInfo\Launcher.exe
+```
+
+Or launch the Editor directly:
+
+```powershell
+.\out\build\x64-relwithdebinfo\build\bin\RelWithDebInfo\Editor.exe --vulkan
+.\out\build\x64-relwithdebinfo\build\bin\RelWithDebInfo\Editor.exe --opengl
+```
+
+### Running Binaries
 
 Executables share one output directory, so a scene saved in the Editor is immediately
-runnable in the Player. `<build>` is your configure output dir — `out/build/<preset>` for a
-preset build (e.g. `out/build/x64-relwithdebinfo`), or `build` for the manual/Linux commands
-above:
+runnable in the Player. `<build>` is `out/build/<preset>` for preset builds (e.g.
+`out/build/x64-relwithdebinfo`), or `out/build/linux-<Config>` on Linux:
 
-- `<build>/build/bin/<Config>/Launcher.exe` — Cat Splat Hub
+- `<build>/build/bin/<Config>/Launcher.exe` — **Cat Splat Hub** (projects, Engine installs, sample importer, updates)
 - `<build>/build/bin/<Config>/Editor.exe [--project <dir>] [--vulkan | --opengl]`
-- `<build>/build/bin/<Config>/Player.exe [scene.json] [--vulkan | --opengl] [--key value ...]` (with no scene it boots the linked title's menu; the `--key value` pairs are a linked title's — the fighter's Versus lobby reads `--slot`, `--port` and `--peer`)
+- `<build>/build/bin/<Config>/Player.exe [--project <dir>] [scene.json] [--vulkan | --opengl] [--key value ...]`
 - `<build>/build/bin/<Config>/AssetCooker.exe validate Exported`
 
-Tests: `ctest --preset x64-relwithdebinfo-tests` (or `ctest --test-dir <build>`, or run the
-`test_*` executables directly).
+Tests: `scripts\win-build.cmd x64-relwithdebinfo-tests --test` (or `ctest --preset x64-relwithdebinfo-tests`).
 
-### Shipping a build
+### Shipping a Game & Packaging Engine Releases
 
-**The editor produces the player**: *File > Build Settings > Build*, in the same
-configuration you authored in. It is the only entry point, and it refuses a build
-whose scene list is empty, whose startup scene fails validation, or whose
-configuration is not the one this tree was generated for
-([ADR-008](docs/adr/ADR-008-editor-produces-the-player.md)). There is no `cpack`
-and no `package` target; both existed, both skipped those checks, and `cpack` on a
-tree the editor had never saved in shipped the wrong content and exited 0.
-
-A headless release job is one line, because it is what the Build action runs:
-
-```bash
-cmake --install out/build/x64-release --config Release --prefix dist/
-```
+- **Shipping a game from the Editor or Hub:** Use *File > Build Settings > Build* in the Editor
+  (for C++ title builds, [ADR-008](docs/adr/ADR-008-editor-produces-the-player.md)) or **Export**
+  on any project card in Cat Splat Hub (for source-free projects). A headless CMake install is
+  `cmake --install out/build/x64-release --config Release --prefix dist/`.
+- **Packaging redistributable Hub, Engine, and sample releases:** Configure with
+  `-DCSE_TITLE=NONE -DCSE_REDISTRIBUTABLE=ON` and run `scripts/package_dist.py` (automated for
+  Windows + Linux x64 in `.github/workflows/release.yml`; see
+  [ADR-027](docs/adr/ADR-027-standalone-hub-engine-distribution.md)).
 
 ## Contributing
 
