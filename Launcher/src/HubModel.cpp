@@ -522,12 +522,16 @@ namespace hub {
                         const std::string mv = mj.value("version", "");
                         const std::string mn = mj.value("name", "");
                         const std::string mc = mj.value("channel", "");
+                        if (!mc.empty()) inst.channel = mc;
                         if (!mv.empty()) {
                             inst.version = mv;
-                            inst.id = sanitizeSlug("engine-" + mv);
+                            // Preserve preset/config-derived IDs for local source
+                            // builds so side-by-side presets keep distinct IDs.
+                            if (inst.channel != "local") {
+                                inst.id = sanitizeSlug("engine-" + mv);
+                            }
                         }
                         if (!mn.empty()) inst.name = mn;
-                        if (!mc.empty()) inst.channel = mc;
                     }
                 } catch (...) {
                     // Malformed manifest falls back to directory-derived metadata.

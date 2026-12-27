@@ -162,6 +162,13 @@ target_compile_definitions(Editor PRIVATE
     CSE_ENGINE_VERSION="${CSE_EFFECTIVE_ENGINE_VERSION}"
 )
 
+# Write a local engine_manifest.json beside Editor so Cat Splat Hub displays
+# the real git-derived version for source builds instead of a hardcoded "2.0".
+file(GENERATE
+    OUTPUT "${CMAKE_BINARY_DIR}/build/bin/$<CONFIG>/engine_manifest.json"
+    CONTENT "{\n  \"schemaVersion\": 1,\n  \"version\": \"${CSE_EFFECTIVE_ENGINE_VERSION}\",\n  \"channel\": \"local\"\n}\n"
+)
+
 if (NOT CSE_REDISTRIBUTABLE)
     get_property(_cse_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     target_compile_definitions(Editor PRIVATE
