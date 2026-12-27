@@ -227,7 +227,7 @@ This table comes from reading the code paths. The packages themselves were not s
 | Target | Can a package be made? | Will it run? |
 |---|---|---|
 | Windows, OpenGL | yes, by all three routes | Yes, if the title's front end scene is in the bundle |
-| Windows, Vulkan | yes, by both exporters, or by Build when `renderBackend` is Vulkan | The 3D scene renders. The in-game UI, menus and game modes do not draw, so the fighting game's menu is unusable |
+| Windows, Vulkan | yes, by both exporters, or by Build when `renderBackend` is Vulkan | Renders the 3D ray-traced scene, in-game UI documents, menus, and `IGameMode` overlays via `Renderer2D::InitRHI` |
 | Linux, Steam Deck | only from a folder that holds a Linux `Player` and `libEngine.so` | Not established. Engine and player land in different folders in the build tree, so the template must be assembled by hand. `play.sh` is written without the executable bit |
 | Web | no | No. The template needs `Player.js` and `Player.wasm`, and no build in this repository makes them |
 
@@ -239,7 +239,7 @@ C# scripts need the .NET runtime installed on the player's machine. `CoreClrScri
 
 A bundle fails at startup when the title's front end is linked but its scene was removed as unlisted. Preflight cannot warn about it, because the editor does not know the title's front end. Do one of these:
 
-- **Shipping the fighting game:** put `Exported/UntitledFighter/menu.json` first in the build list. Set the project's renderer to OpenGL as well, or use the OpenGL target. The bundle inherits `renderBackend` from `project.json`, which is `Vulkan` in this repository, and the menu does not draw there.
+- **Shipping the fighting game:** put `Exported/UntitledFighter/menu.json` first in the build list. Both OpenGL and Vulkan targets now render the menu, HUD, and fight mode overlays.
 - **Shipping another project:** start the player with the scene as an argument, for example by adding `Exported/scene.json` to the last line of `Play.bat`. Or build a player without linking `UntitledFighterFrontEnd`.
 
 ## What a Windows bundle contains

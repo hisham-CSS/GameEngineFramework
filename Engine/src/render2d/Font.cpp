@@ -2,6 +2,7 @@
 
 #include "Font.h"
 #include "../core/Application.h"
+#include "../rhi/IRHIBackend.h"
 
 #include "stb_truetype.h" // implementation lives in thirdparty/stb_impl.cpp
 
@@ -29,14 +30,24 @@ Font::Font() = default;
 Font::~Font() { Release(); }
 
 void Font::Release() {
-    if (atlasTex_) { glDeleteTextures(1, &atlasTex_); atlasTex_ = 0; }
+    if (rhi_) {
+        if (rhiAtlasTex_.IsValid() && rhi_->IsInitialized()) {
+            rhi_->DestroyTexture(rhiAtlasTex_);
+        }
+        rhiAtlasTex_ = {};
+        rhi_ = nullptr;
+        atlasTex_ = 0;
+    } else if (atlasTex_) {
+        glDeleteTextures(1, &atlasTex_);
+        atlasTex_ = 0;
+    }
     glyphs_.clear();
     atlasW_ = atlasH_ = 0;
     ascent_ = descent_ = lineHeight_ = pixelHeight_ = 0.0f;
 }
 
-bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
-    Release();
+bool Font::bakeFromFile_(const std::string& ttfPath, float pixelHeight,
+                         std::vector<unsigned char>& bitmap) {
     if (pixelHeight <= 0.0f) return false;
 
     const std::string resolvedPath = Application::ResolveAssetPath(ttfPath);
@@ -63,7 +74,6 @@ bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
     }
 
     std::vector<stbtt_packedchar> packed(kCharCount);
-    std::vector<unsigned char> bitmap;
     int chosen = 0;
     for (const int dim : kAtlasSizes) {
         bitmap.assign(size_t(dim) * size_t(dim), 0);
@@ -111,6 +121,13 @@ bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
         g.advance = pcRec.xadvance;
         glyphs_[std::uint32_t(kFirstChar + i)] = g;
     }
+    return true;
+}
+
+bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
+    Release();
+    std::vector<unsigned char> bitmap;
+    if (!bakeFromFile_(ttfPath, pixelHeight, bitmap)) return false;
 
     // R8 coverage, swizzled to read as (1,1,1,coverage). That makes a glyph
     // behave exactly like a white sprite with an alpha mask, so text batches
@@ -130,6 +147,37 @@ bool Font::LoadFromFile(const std::string& ttfPath, float pixelHeight) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
 
+    return true;
+}
+
+bool Font::LoadFromFileRHI(IRHIBackend* rhi, const std::string& ttfPath, float pixelHeight) {
+    Release();
+    if (!rhi || !rhi->IsInitialized()) return false;
+    std::vector<unsigned char> bitmap;
+    if (!bakeFromFile_(ttfPath, pixelHeight, bitmap)) return false;
+
+    // Expand R8 coverage into RGBA8 (255, 255, 255, coverage) so the Vulkan/RHI
+    // sprite shader samples glyphs identically to OpenGL's swizzled R8 atlas
+    // with zero shader branching.
+    std::vector<uint8_t> rgba(size_t(atlasW_) * size_t(atlasH_) * 4u, 255u);
+    for (size_t i = 0; i < bitmap.size(); ++i) {
+        rgba[i * 4u + 3u] = bitmap[i];
+    }
+
+    RHITextureDesc td;
+    td.width = static_cast<uint32_t>(atlasW_);
+    td.height = static_cast<uint32_t>(atlasH_);
+    td.format = TextureFormat::RGBA8_UNORM;
+    td.initialData = rgba.data();
+    td.debugName = "UI2D_FontAtlas";
+    const RHITextureHandle tex = rhi->CreateTexture(td);
+    if (!tex.IsValid()) {
+        Release();
+        return false;
+    }
+    rhi_ = rhi;
+    rhiAtlasTex_ = tex;
+    atlasTex_ = static_cast<unsigned>(tex.id);
     return true;
 }
 

@@ -22,6 +22,7 @@
 // is applied as a stable sort before flushing, so a caller can emit in any
 // order and still get correct back-to-front painting.
 #include "../core/Core.h"
+#include "../rhi/RHITypes.h"
 
 #include <glm/glm.hpp>
 
@@ -34,6 +35,7 @@ namespace MyCoreEngine {
 
     class Shader;
     class Font; // U1b
+    class IRHIBackend;
 
     // A 2D camera for world-space rendering (2D games). Screen-space UI does
     // not use one.
@@ -59,8 +61,23 @@ namespace MyCoreEngine {
         // Creates GL objects (VAO/VBO/IBO, shader, 1x1 white texture). Safe to
         // call twice; the second call is a no-op. Needs a current GL context.
         bool Init();
+        // Initializes a backend-agnostic RHI/Vulkan 2D pass (no OpenGL context
+        // required). Compiles `slangPath` to SPIR-V and allocates a 1x1 white
+        // RHI texture. Caller retains ownership of `rhi`, which must outlive
+        // Shutdown().
+        bool InitRHI(IRHIBackend* rhi,
+                     const std::string& slangPath = "Exported/Shaders/sprite2d_vk.slang");
+        // Selects the target RHI texture (must have renderTarget = true) for
+        // subsequent BeginScreen/BeginWorld..End frames when initialized via
+        // InitRHI(). If `clearOnFirstFlush` is true, the target is cleared once
+        // on the first flush of the frame so multi-pass modes (BeginScreen ->
+        // BeginWorld -> BeginScreen) composite cleanly on top of each other.
+        void SetRHITarget(RHITextureHandle target,
+                          bool clearOnFirstFlush = false,
+                          const glm::vec4& clearColor = glm::vec4(0.f, 0.f, 0.f, 1.f));
         void Shutdown();
         bool IsReady() const { return ready_; }
+        bool IsRHIMode() const { return rhi_ != nullptr; }
 
         // ---- frame ----
         // Screen space: pixels, origin top-left, +y down.
@@ -221,6 +238,7 @@ namespace MyCoreEngine {
 
         void beginCommon_(const glm::mat4& viewProj, int vpW, int vpH);
         void flush_();
+        void flushRHI_();
         void pushQuad_(const Vertex v[4], unsigned texture, int layer);
         void pushBoxQuad_(const BoxVertex v[4], unsigned texture, int layer);
 
@@ -230,6 +248,17 @@ namespace MyCoreEngine {
         unsigned boxVao_ = 0, boxVbo_ = 0;
         std::unique_ptr<Shader> shader_;
         std::unique_ptr<Shader> boxShader_;
+
+        // Optional RHI/Vulkan backend state (active when initialized via InitRHI)
+        IRHIBackend*     rhi_ = nullptr;
+        RHIShaderHandle  rhiPlainVS_{};
+        RHIShaderHandle  rhiPlainFS_{};
+        RHIShaderHandle  rhiBoxVS_{};
+        RHIShaderHandle  rhiBoxFS_{};
+        RHITextureHandle rhiWhiteTex_{};
+        RHITextureHandle rhiTargetTex_{};
+        bool             rhiClearNextFlush_ = false;
+        glm::vec4        rhiClearColor_{ 0.f, 0.f, 0.f, 1.f };
 
         std::vector<Cmd>    cmds_;
         std::vector<Vertex> verts_;   // scratch, reused across frames

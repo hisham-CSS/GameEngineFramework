@@ -108,6 +108,9 @@ void EditorApplication::Run() {
             if (gameVkRtRenderer_.Initialize(rhiProbe_.get(), "Exported/Shaders/rt_scene_v2.slang")) {
                 gameVulkanRtViewport_ = true;
             }
+            if (!gameVkUiRenderer_.InitRHI(rhiProbe_.get())) {
+                CSE_LOG_WARN("Editor", "Vulkan Game View 2D UI overlay renderer failed to initialize");
+            }
             CSE_LOG_INFO("Editor", "Booted Native Vulkan 1.3 Swapchain Editor (Zero OpenGL Context)");
         } else {
             // GL context + GLAD are ready here
@@ -1188,14 +1191,20 @@ void EditorApplication::Run() {
         // the scene you were testing.
         // The atlas size is the unit `font-scale` multiplies, so it is a shared
         // constant rather than a literal here -- see Font.h.
-        if (!nativeVulkanMode_) {
+        if (nativeVulkanMode_) {
+            if (!uiFont_.LoadFromFileRHI(rhiProbe_.get(), "Exported/Fonts/Roboto.ttf",
+                                         MyCoreEngine::kUIFontAtlasPixels)) {
+                std::cout << "EDITOR: Vulkan UI font missing - drawing without text" << std::endl;
+            }
+            uiTextures_.SetRHIBackend(rhiProbe_.get());
+        } else {
             if (!uiFont_.LoadFromFile("Exported/Fonts/Roboto.ttf",
                                       MyCoreEngine::kUIFontAtlasPixels)) {
                 std::cout << "EDITOR: UI font missing - drawing without text" << std::endl;
             }
-            uiWorld_.SetFont(&uiFont_);
-            uiWorld_.SetTextureCache(&uiTextures_);
         }
+        uiWorld_.SetFont(&uiFont_);
+        uiWorld_.SetTextureCache(&uiTextures_);
         // ImGui's clipboard rather than GLFW's: it is already wired to the
         // platform backend and is what the rest of the editor uses.
         uiWorld_.SetClipboardHandlers(
@@ -1404,8 +1413,8 @@ void EditorApplication::Run() {
             return {};
         };
         MyCoreEngine::InstallMenuUIContent(uiWorld_, menuHooks_);
-        gameRenderer_.SetUIDraw([this, &scene](MyCoreEngine::Renderer2D& r2d,
-                                              int w, int h, float dt) {
+        gameUiDraw_ = [this, &scene](MyCoreEngine::Renderer2D& r2d,
+                                     int w, int h, float dt) {
             // The Inspector reports what the scale settings resolve to, and this
             // is the only place that knows the real UI surface. FIRST, above the
             // mode branch below, because it is a fact about the SURFACE rather
@@ -1501,7 +1510,8 @@ void EditorApplication::Run() {
             // is the kind of hole that is only found by the first mode to need it.
             if (MyCoreEngine::IGameMode* mode = modes_.active())
                 mode->Draw(r2d, w, h, dt);
-        });
+        };
+        gameRenderer_.SetUIDraw(gameUiDraw_);
 
         // Audio: per-frame listener/source update installed for the app's life;
         // voices are populated by audio_.Start() on Play. Boots at the saved
@@ -1544,6 +1554,7 @@ void EditorApplication::Run() {
     // the last moment that is true. Idempotent, so the ordinary case (Stop was
     // pressed, or a mode was never entered) costs one branch.
     modes_.Leave();
+    gameUiDraw_ = {};
 }
 
 void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)

@@ -192,8 +192,8 @@ The Vulkan loop hands the frame to one callback. The engine does not present for
 | Scene draw | `Renderer::RenderFrame` | Whatever the callback does |
 | `SetSceneRenderTarget` | Honoured, then the backbuffer is cleared | Ignored |
 | `SetSkipDefaultSceneRender` | Skips the draw into the scene target | Ignored |
-| `Application::SetUIDraw` | Called after the scene | Never called |
-| `Renderer::SetUIDraw` | Called by the UI pass | Never called, because `RenderFrame` never runs |
+| `Application::SetUIDraw` | Called after the scene | Never called (Editor draws ImGui inside its `RunLoopVulkan` callback) |
+| `Renderer::SetUIDraw` | Called by the OpenGL `UIPass` | Host runs the same callback via `Renderer2D::InitRHI` onto the Vulkan output texture |
 | Present | `glfwSwapBuffers` | The callback |
 | `setVSync` | Sets the swap interval | Stores the flag only |
 | `frameSceneRenderMs` | Time in `RenderFrame` | 0 |
@@ -202,7 +202,7 @@ The Vulkan loop hands the frame to one callback. The engine does not present for
 
 `SetSkipDefaultSceneRender` only matters when a scene render target is set. With no target, the scene is always drawn to the window.
 
-The editor's callback calls its own `drawEditorUi`, which records the panels and presents. The player's callback renders the scene and presents it, nothing more. See [Vulkan ray tracing](Vulkan-Ray-Tracing.md).
+The editor's callback calls its own `drawEditorUi`, which records the panels (including compositing in-game UI and active game modes onto the Vulkan Game View texture) and presents. The player's callback renders the 3D scene via `VulkanRayTracingRenderer`, composites in-game UI documents and active game modes onto `OutputTexture()` through `Renderer2D::InitRHI`, and presents it. See [Vulkan ray tracing](Vulkan-Ray-Tracing.md).
 
 ## Shutdown
 
@@ -210,7 +210,6 @@ When the window closes, the loop waits for the job pool and pumps completions un
 
 ## Limits and gotchas
 
-- **The Vulkan player draws no in-game UI.** Its UI, its mode drawing and the check that lets a mode leave all live in the `Renderer::SetUIDraw` callback, which that loop never reaches.
 - **A Vulkan player does not fall back once it starts.** OpenGL is chosen up front if the backend or the shader compiler is missing. If device creation fails later, the player exits with an error.
 - **Long hitches lose game time.** At most 8 fixed steps run per frame and the rest of the backlog is dropped.
 - **`SetFixedUpdate` and `SetUpdate` overwrite silently.**

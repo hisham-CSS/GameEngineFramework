@@ -225,7 +225,7 @@ Every row was read from the shader or renderer code.
 | Outline | depth edges | depth and normal edges |
 | Colour grade, vignette | yes | yes, with slightly different maths |
 | Anti-aliasing | FXAA | none, apart from temporal smoothing |
-| 2D and UI overlay (`SetUIDraw`) | yes | **no** |
+| 2D and UI overlay (`SetUIDraw`) | yes (`UIPass`) | yes (`Renderer2D::InitRHI` + `sprite2d_vk.slang`) |
 | Cascade debug views | yes | no |
 | Quality tiers | yes | only the tier's bloom setting has an effect |
 
@@ -279,7 +279,7 @@ Shut the renderer down before the backend. `RenderScene` returns top-down RGBA8 
 
 ## Limits and gotchas
 
-- **No in-game UI.** The UI is drawn by a pass of the OpenGL `Renderer`. The native Vulkan player runs `RunLoopVulkan`, which never calls it, so UI documents are neither drawn nor updated. The editor's Game view has the same gap when ray tracing owns it.
+- **OpenGL-hosted Editor with "Vulkan RT" ticked in Game view.** In an OpenGL Editor window, ticking **Vulkan RT** in the Game panel replaces the OpenGL `gameRenderer_.RenderFrame` pass, so HUDs pause until you either switch to Native Vulkan (`Editor --vulkan`) or untick Vulkan RT; modes that own the screen fall back to OpenGL automatically. Both `Player --vulkan` and `Editor --vulkan` composite in-game UI and game modes directly onto the Vulkan RT output texture.
 - **The sun cannot be dimmed below 1.** `rt_scene_v2.slang` uses `max(sunDir.w, 1.0)`. A sun below the horizon is flipped to shine from above.
 - **Sky and environment light have a floor of 0.1**, so an intensity of 0 is not black.
 - **Masked and blended objects cast solid shadows.** Shadow rays do not test alpha.

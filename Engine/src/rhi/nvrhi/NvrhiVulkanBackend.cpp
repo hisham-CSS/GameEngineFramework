@@ -258,6 +258,30 @@ namespace MyCoreEngine {
         size_t                       rqCacheNextEvict = 0;
         CachedComputeState           computeCache[8];
         size_t                       computeCacheNextEvict = 0;
+
+        // Cached hardware 2D/UI overlay pass state (EV2.1)
+        struct Cached2DPipeline {
+            uint64_t                      vsId = 0;
+            uint64_t                      fsId = 0;
+            nvrhi::Format                 targetFmt = nvrhi::Format::UNKNOWN;
+            nvrhi::GraphicsPipelineHandle pso;
+            void reset() { pso = nullptr; vsId = fsId = 0; targetFmt = nvrhi::Format::UNKNOWN; }
+        };
+        nvrhi::BindingLayoutHandle   ui2dBindingLayout;
+        nvrhi::InputLayoutHandle     ui2dPlainInputLayout;
+        nvrhi::InputLayoutHandle     ui2dBoxInputLayout;
+        Cached2DPipeline             ui2dPlainPso;
+        Cached2DPipeline             ui2dBoxPso;
+        nvrhi::BufferHandle          ui2dUbo;
+        nvrhi::BufferHandle          ui2dPlainVb;
+        size_t                       ui2dPlainVbCapBytes = 0;
+        nvrhi::BufferHandle          ui2dBoxVb;
+        size_t                       ui2dBoxVbCapBytes = 0;
+        nvrhi::BufferHandle          ui2dIb;
+        uint32_t                     ui2dIbQuadCap = 0;
+        std::unordered_map<uint64_t, nvrhi::FramebufferHandle> ui2dFramebuffers;
+        std::unordered_map<uint64_t, nvrhi::BindingSetHandle>  ui2dBindingSets;
+
         nvrhi::StagingTextureHandle  readbackStaging;
         uint32_t                     readbackW = 0;
         uint32_t                     readbackH = 0;
@@ -293,6 +317,32 @@ namespace MyCoreEngine {
         }
         void resetComputeCacheForShader(uint64_t id) {
             for (auto& c : computeCache) if (id && c.shaderId == id) c.reset();
+        }
+        void reset2DCacheForTexture(uint64_t id) {
+            if (!id) return;
+            ui2dFramebuffers.erase(id);
+            ui2dBindingSets.erase(id);
+        }
+        void reset2DCacheForShader(uint64_t id) {
+            if (!id) return;
+            if (ui2dPlainPso.vsId == id || ui2dPlainPso.fsId == id) ui2dPlainPso.reset();
+            if (ui2dBoxPso.vsId == id || ui2dBoxPso.fsId == id) ui2dBoxPso.reset();
+        }
+        void reset2DCacheAll() {
+            ui2dFramebuffers.clear();
+            ui2dBindingSets.clear();
+            ui2dPlainPso.reset();
+            ui2dBoxPso.reset();
+            ui2dPlainInputLayout = nullptr;
+            ui2dBoxInputLayout = nullptr;
+            ui2dBindingLayout = nullptr;
+            ui2dUbo = nullptr;
+            ui2dPlainVb = nullptr;
+            ui2dPlainVbCapBytes = 0;
+            ui2dBoxVb = nullptr;
+            ui2dBoxVbCapBytes = 0;
+            ui2dIb = nullptr;
+            ui2dIbQuadCap = 0;
         }
     };
 
@@ -627,6 +677,7 @@ namespace MyCoreEngine {
         impl_->renderTargets.clear();
         impl_->shaders.clear();
         impl_->textures.clear();
+        impl_->reset2DCacheAll();
         for (auto& [id, ext] : impl_->externalTextures) {
             if (ext.image != VK_NULL_HANDLE) vkDestroyImage(impl_->vkDevice, ext.image, nullptr);
             if (ext.memory != VK_NULL_HANDLE) vkFreeMemory(impl_->vkDevice, ext.memory, nullptr);
@@ -726,12 +777,16 @@ namespace MyCoreEngine {
         td.isRenderTarget = desc.renderTarget;
         td.isUAV = desc.storage;
         td.debugName = desc.debugName;
-        td.initialState = desc.renderTarget
-            ? ((desc.format == TextureFormat::DEPTH24 || desc.format == TextureFormat::DEPTH32F)
-                   ? nvrhi::ResourceStates::DepthWrite
-                   : nvrhi::ResourceStates::RenderTarget)
-            : (desc.storage ? nvrhi::ResourceStates::UnorderedAccess
-                            : nvrhi::ResourceStates::ShaderResource);
+        // Keep UnorderedAccess as initialState whenever storage == true so dual
+        // UAV + RenderTarget outputs (e.g. RT output with 2D UI composited on top)
+        // always rest in VK_IMAGE_LAYOUT_GENERAL for swapchain blit & ImGui sampling.
+        td.initialState = desc.storage
+            ? nvrhi::ResourceStates::UnorderedAccess
+            : (desc.renderTarget
+                   ? ((desc.format == TextureFormat::DEPTH24 || desc.format == TextureFormat::DEPTH32F)
+                          ? nvrhi::ResourceStates::DepthWrite
+                          : nvrhi::ResourceStates::RenderTarget)
+                   : nvrhi::ResourceStates::ShaderResource);
         td.keepInitialState = true;
         if (desc.dimension == TextureDimension::TexCube) {
             td.dimension = nvrhi::TextureDimension::TextureCube;
@@ -762,7 +817,8 @@ namespace MyCoreEngine {
             ici.samples = VK_SAMPLE_COUNT_1_BIT;
             ici.tiling = VK_IMAGE_TILING_OPTIMAL;
             ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                        (desc.renderTarget ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0u);
             ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -868,6 +924,7 @@ namespace MyCoreEngine {
         }
         impl_->resetRqCacheForTexture(handle.id);
         impl_->resetComputeCacheForTexture(handle.id);
+        impl_->reset2DCacheForTexture(handle.id);
         auto extIt = impl_->externalTextures.find(handle.id);
         if (extIt != impl_->externalTextures.end()) {
             if (impl_->nvrhiDevice) impl_->nvrhiDevice->waitForIdle();
@@ -903,6 +960,7 @@ namespace MyCoreEngine {
     void NvrhiVulkanBackend::DestroyShader(RHIShaderHandle handle) {
         impl_->resetRqCacheForShader(handle.id);
         impl_->resetComputeCacheForShader(handle.id);
+        impl_->reset2DCacheForShader(handle.id);
         impl_->shaders.erase(handle.id);
     }
 
@@ -1356,6 +1414,328 @@ namespace MyCoreEngine {
         const auto t1 = std::chrono::steady_clock::now();
         impl_->lastGpuFrameMs += std::chrono::duration<float, std::milli>(t1 - t0).count();
         return true;
+    }
+
+    bool NvrhiVulkanBackend::Execute2DOverlayPass(const RHI2DOverlayPassDesc& desc) {
+        if (!impl_->initialized || impl_->deviceLost.load() || !impl_->uploadCmd) return false;
+        if (!desc.targetTexture.IsValid() || desc.viewportW == 0 || desc.viewportH == 0) return false;
+
+        auto targetIt = impl_->textures.find(desc.targetTexture.id);
+        if (targetIt == impl_->textures.end()) return false;
+        nvrhi::ITexture* targetTex = targetIt->second.Get();
+        const auto& targetDesc = targetTex->getDesc();
+        if (!targetDesc.isRenderTarget) return false;
+
+        if (desc.runCount == 0 && !desc.clearTarget) return true;
+
+        // 1. Framebuffer cached per target texture handle (invalidated on DestroyTexture)
+        nvrhi::IFramebuffer* fb = nullptr;
+        {
+            auto fbIt = impl_->ui2dFramebuffers.find(desc.targetTexture.id);
+            if (fbIt != impl_->ui2dFramebuffers.end() && fbIt->second) {
+                fb = fbIt->second.Get();
+            } else {
+                nvrhi::FramebufferDesc fbd;
+                fbd.addColorAttachment(targetTex);
+                nvrhi::FramebufferHandle created = impl_->nvrhiDevice->createFramebuffer(fbd);
+                if (!created) return false;
+                fb = created.Get();
+                impl_->ui2dFramebuffers.emplace(desc.targetTexture.id, std::move(created));
+            }
+        }
+
+        // Clear-only early path (e.g. OwnsScreen mode with no quads emitted)
+        if (desc.runCount == 0) {
+            impl_->uploadCmd->open();
+            impl_->uploadCmd->clearTextureFloat(
+                targetTex, nvrhi::AllSubresources,
+                nvrhi::Color(desc.clearColor[0], desc.clearColor[1],
+                             desc.clearColor[2], desc.clearColor[3]));
+            impl_->uploadCmd->close();
+            impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+            return !impl_->deviceLost.load();
+        }
+        if (!desc.runs) return false;
+
+        // 2. Shared binding layout, input layouts, and constant buffer (created once)
+        if (!impl_->ui2dBindingLayout) {
+            nvrhi::VulkanBindingOffsets zeroOffsets{};
+            zeroOffsets.shaderResource = 0;
+            zeroOffsets.sampler = 0;
+            zeroOffsets.constantBuffer = 0;
+            zeroOffsets.unorderedAccess = 0;
+            nvrhi::BindingLayoutDesc ld;
+            ld.visibility = nvrhi::ShaderType::AllGraphics;
+            ld.bindingOffsets = zeroOffsets;
+            ld.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(0));
+            ld.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));
+            ld.addItem(nvrhi::BindingLayoutItem::Sampler(2));
+            impl_->ui2dBindingLayout = impl_->nvrhiDevice->createBindingLayout(ld);
+            if (!impl_->ui2dBindingLayout) return false;
+        }
+        if (!impl_->ui2dUbo) {
+            nvrhi::BufferDesc bd;
+            bd.byteSize = sizeof(float) * 16;
+            bd.isConstantBuffer = true;
+            bd.initialState = nvrhi::ResourceStates::ConstantBuffer;
+            bd.keepInitialState = true;
+            bd.debugName = "UI2D_ViewProjUBO";
+            impl_->ui2dUbo = impl_->nvrhiDevice->createBuffer(bd);
+            if (!impl_->ui2dUbo) return false;
+        }
+        if (!impl_->ui2dPlainInputLayout) {
+            const nvrhi::VertexAttributeDesc attrs[] = {
+                nvrhi::VertexAttributeDesc()
+                    .setName("POSITION").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DPlainVertex, pos)))
+                    .setElementStride(sizeof(RHI2DPlainVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("TEXCOORD").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DPlainVertex, uv)))
+                    .setElementStride(sizeof(RHI2DPlainVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("COLOR").setFormat(nvrhi::Format::RGBA32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DPlainVertex, color)))
+                    .setElementStride(sizeof(RHI2DPlainVertex)),
+            };
+            impl_->ui2dPlainInputLayout = impl_->nvrhiDevice->createInputLayout(attrs, 3);
+            if (!impl_->ui2dPlainInputLayout) return false;
+        }
+        if (!impl_->ui2dBoxInputLayout) {
+            const nvrhi::VertexAttributeDesc attrs[] = {
+                nvrhi::VertexAttributeDesc()
+                    .setName("POSITION").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, pos)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("TEXCOORD0").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, uv)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("COLOR0").setFormat(nvrhi::Format::RGBA32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, color)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("TEXCOORD1").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, local)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("TEXCOORD2").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, half)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("COLOR1").setFormat(nvrhi::Format::RGBA32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, border)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+                nvrhi::VertexAttributeDesc()
+                    .setName("TEXCOORD3").setFormat(nvrhi::Format::RG32_FLOAT)
+                    .setOffset(static_cast<uint32_t>(offsetof(RHI2DBoxVertex, shape)))
+                    .setElementStride(sizeof(RHI2DBoxVertex)),
+            };
+            impl_->ui2dBoxInputLayout = impl_->nvrhiDevice->createInputLayout(attrs, 7);
+            if (!impl_->ui2dBoxInputLayout) return false;
+        }
+
+        // 3. Pipelines (plain & box) cached per (VS, FS, target format)
+        auto ensurePipeline = [&](Impl::Cached2DPipeline& cache,
+                                  RHIShaderHandle vsH, RHIShaderHandle fsH,
+                                  nvrhi::IInputLayout* inputLayout) -> nvrhi::IGraphicsPipeline* {
+            if (!vsH.IsValid() || !fsH.IsValid()) return nullptr;
+            if (cache.pso && cache.vsId == vsH.id && cache.fsId == fsH.id &&
+                cache.targetFmt == targetDesc.format) {
+                return cache.pso.Get();
+            }
+            auto vsIt = impl_->shaders.find(vsH.id);
+            auto fsIt = impl_->shaders.find(fsH.id);
+            if (vsIt == impl_->shaders.end() || fsIt == impl_->shaders.end()) return nullptr;
+
+            nvrhi::BlendState::RenderTarget rtBlend;
+            rtBlend.enableBlend()
+                   .setSrcBlend(nvrhi::BlendFactor::SrcAlpha)
+                   .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+                   .setBlendOp(nvrhi::BlendOp::Add)
+                   .setSrcBlendAlpha(nvrhi::BlendFactor::One)
+                   .setDestBlendAlpha(nvrhi::BlendFactor::InvSrcAlpha)
+                   .setBlendOpAlpha(nvrhi::BlendOp::Add);
+
+            nvrhi::RenderState rs;
+            rs.blendState.setRenderTarget(0, rtBlend);
+            rs.depthStencilState.disableDepthTest().disableDepthWrite();
+            rs.rasterState.setCullNone().enableScissor().disableDepthClip();
+
+            nvrhi::GraphicsPipelineDesc pd;
+            pd.setPrimType(nvrhi::PrimitiveType::TriangleList)
+              .setInputLayout(inputLayout)
+              .setVertexShader(vsIt->second)
+              .setPixelShader(fsIt->second)
+              .setRenderState(rs)
+              .addBindingLayout(impl_->ui2dBindingLayout);
+
+            cache.pso = impl_->nvrhiDevice->createGraphicsPipeline(pd, fb->getFramebufferInfo());
+            if (!cache.pso) return nullptr;
+            cache.vsId = vsH.id;
+            cache.fsId = fsH.id;
+            cache.targetFmt = targetDesc.format;
+            return cache.pso.Get();
+        };
+
+        nvrhi::IGraphicsPipeline* plainPso =
+            (desc.plainVertexCount > 0)
+                ? ensurePipeline(impl_->ui2dPlainPso, desc.plainVS, desc.plainFS, impl_->ui2dPlainInputLayout)
+                : nullptr;
+        nvrhi::IGraphicsPipeline* boxPso =
+            (desc.boxVertexCount > 0)
+                ? ensurePipeline(impl_->ui2dBoxPso, desc.boxVS, desc.boxFS, impl_->ui2dBoxInputLayout)
+                : nullptr;
+
+        // 4. Growable vertex & index buffers
+        uint32_t maxRunQuads = 0;
+        for (uint32_t i = 0; i < desc.runCount; ++i) {
+            maxRunQuads = std::max(maxRunQuads, desc.runs[i].quadCount);
+        }
+        if (maxRunQuads == 0 && !desc.clearTarget) return true;
+
+        if (maxRunQuads > impl_->ui2dIbQuadCap) {
+            const uint32_t newCap = std::max<uint32_t>(4096u, maxRunQuads * 2u);
+            std::vector<uint32_t> idx;
+            idx.reserve(size_t(newCap) * 6u);
+            for (uint32_t q = 0; q < newCap; ++q) {
+                const uint32_t b = q * 4u;
+                idx.push_back(b + 0); idx.push_back(b + 1); idx.push_back(b + 2);
+                idx.push_back(b + 2); idx.push_back(b + 3); idx.push_back(b + 0);
+            }
+            nvrhi::BufferDesc ibd;
+            ibd.byteSize = idx.size() * sizeof(uint32_t);
+            ibd.isIndexBuffer = true;
+            ibd.initialState = nvrhi::ResourceStates::IndexBuffer;
+            ibd.keepInitialState = true;
+            ibd.debugName = "UI2D_QuadIB";
+            impl_->ui2dIb = impl_->nvrhiDevice->createBuffer(ibd);
+            if (!impl_->ui2dIb) return false;
+            impl_->uploadCmd->open();
+            impl_->uploadCmd->writeBuffer(impl_->ui2dIb, idx.data(), ibd.byteSize, 0);
+            impl_->uploadCmd->close();
+            impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+            impl_->ui2dIbQuadCap = newCap;
+        }
+
+        const size_t plainBytes = size_t(desc.plainVertexCount) * sizeof(RHI2DPlainVertex);
+        if (plainBytes > impl_->ui2dPlainVbCapBytes) {
+            const size_t newBytes = std::max<size_t>(plainBytes * 2u, 65536u);
+            nvrhi::BufferDesc vbd;
+            vbd.byteSize = newBytes;
+            vbd.isVertexBuffer = true;
+            vbd.initialState = nvrhi::ResourceStates::VertexBuffer;
+            vbd.keepInitialState = true;
+            vbd.debugName = "UI2D_PlainVB";
+            impl_->ui2dPlainVb = impl_->nvrhiDevice->createBuffer(vbd);
+            if (!impl_->ui2dPlainVb) return false;
+            impl_->ui2dPlainVbCapBytes = newBytes;
+        }
+
+        const size_t boxBytes = size_t(desc.boxVertexCount) * sizeof(RHI2DBoxVertex);
+        if (boxBytes > impl_->ui2dBoxVbCapBytes) {
+            const size_t newBytes = std::max<size_t>(boxBytes * 2u, 32768u);
+            nvrhi::BufferDesc vbd;
+            vbd.byteSize = newBytes;
+            vbd.isVertexBuffer = true;
+            vbd.initialState = nvrhi::ResourceStates::VertexBuffer;
+            vbd.keepInitialState = true;
+            vbd.debugName = "UI2D_BoxVB";
+            impl_->ui2dBoxVb = impl_->nvrhiDevice->createBuffer(vbd);
+            if (!impl_->ui2dBoxVb) return false;
+            impl_->ui2dBoxVbCapBytes = newBytes;
+        }
+
+        // 5. Resolve per-texture binding sets before opening the command list
+        auto getBindingSet = [&](RHITextureHandle texH) -> nvrhi::IBindingSet* {
+            auto bsIt = impl_->ui2dBindingSets.find(texH.id);
+            if (bsIt != impl_->ui2dBindingSets.end() && bsIt->second) {
+                return bsIt->second.Get();
+            }
+            auto txIt = impl_->textures.find(texH.id);
+            if (txIt == impl_->textures.end()) return nullptr;
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->ui2dUbo));
+            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(1, txIt->second));
+            sd.addItem(nvrhi::BindingSetItem::Sampler(2, impl_->linearSampler));
+            nvrhi::BindingSetHandle created =
+                impl_->nvrhiDevice->createBindingSet(sd, impl_->ui2dBindingLayout);
+            if (!created) return nullptr;
+            nvrhi::IBindingSet* raw = created.Get();
+            impl_->ui2dBindingSets.emplace(texH.id, std::move(created));
+            return raw;
+        };
+
+        std::vector<nvrhi::IBindingSet*> runBindings(desc.runCount, nullptr);
+        for (uint32_t i = 0; i < desc.runCount; ++i) {
+            runBindings[i] = getBindingSet(desc.runs[i].texture);
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        impl_->uploadCmd->open();
+        if (desc.clearTarget) {
+            impl_->uploadCmd->clearTextureFloat(
+                targetTex, nvrhi::AllSubresources,
+                nvrhi::Color(desc.clearColor[0], desc.clearColor[1],
+                             desc.clearColor[2], desc.clearColor[3]));
+        }
+        impl_->uploadCmd->writeBuffer(impl_->ui2dUbo, desc.viewProj, sizeof(float) * 16, 0);
+        if (plainBytes > 0 && desc.plainVertices) {
+            impl_->uploadCmd->writeBuffer(impl_->ui2dPlainVb, desc.plainVertices, plainBytes, 0);
+        }
+        if (boxBytes > 0 && desc.boxVertices) {
+            impl_->uploadCmd->writeBuffer(impl_->ui2dBoxVb, desc.boxVertices, boxBytes, 0);
+        }
+
+        const nvrhi::Viewport fullVp(0.0f, float(desc.viewportW),
+                                     0.0f, float(desc.viewportH),
+                                     0.0f, 1.0f);
+        const nvrhi::Rect fullScissor(0, int(desc.viewportW), 0, int(desc.viewportH));
+
+        for (uint32_t i = 0; i < desc.runCount; ++i) {
+            const RHI2DDrawRun& run = desc.runs[i];
+            if (run.quadCount == 0 || !runBindings[i]) continue;
+            nvrhi::IGraphicsPipeline* pso = run.isBox ? boxPso : plainPso;
+            nvrhi::IBuffer* vb = run.isBox ? impl_->ui2dBoxVb.Get() : impl_->ui2dPlainVb.Get();
+            const size_t stride = run.isBox ? sizeof(RHI2DBoxVertex) : sizeof(RHI2DPlainVertex);
+            if (!pso || !vb) continue;
+
+            nvrhi::Rect scissor = fullScissor;
+            if (run.hasScissor) {
+                const int minX = std::clamp<int>(run.scissorMinX, 0, int(desc.viewportW));
+                const int minY = std::clamp<int>(run.scissorMinY, 0, int(desc.viewportH));
+                const int maxX = std::clamp<int>(run.scissorMaxX, 0, int(desc.viewportW));
+                const int maxY = std::clamp<int>(run.scissorMaxY, 0, int(desc.viewportH));
+                if (maxX <= minX || maxY <= minY) continue;
+                scissor = nvrhi::Rect(minX, maxX, minY, maxY);
+            }
+
+            nvrhi::GraphicsState gs;
+            gs.setPipeline(pso)
+              .setFramebuffer(fb)
+              .setViewport(nvrhi::ViewportState().addViewport(fullVp).addScissorRect(scissor))
+              .addBindingSet(runBindings[i])
+              .addVertexBuffer(nvrhi::VertexBufferBinding()
+                                   .setBuffer(vb)
+                                   .setSlot(0)
+                                   .setOffset(static_cast<uint64_t>(run.vertexOffset) * stride))
+              .setIndexBuffer(nvrhi::IndexBufferBinding()
+                                  .setBuffer(impl_->ui2dIb)
+                                  .setFormat(nvrhi::Format::R32_UINT)
+                                  .setOffset(0));
+            impl_->uploadCmd->setGraphicsState(gs);
+
+            nvrhi::DrawArguments da;
+            da.setVertexCount(run.quadCount * 6u);
+            impl_->uploadCmd->drawIndexed(da);
+        }
+
+        impl_->uploadCmd->close();
+        impl_->nvrhiDevice->executeCommandList(impl_->uploadCmd);
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->lastGpuFrameMs += std::chrono::duration<float, std::milli>(t1 - t0).count();
+        return !impl_->deviceLost.load();
     }
 
     bool NvrhiVulkanBackend::ExportTextureSharedHandle(RHITextureHandle tex,
@@ -1860,9 +2240,10 @@ namespace MyCoreEngine {
         VkImage dstImg = impl_->swapImages[imgIdx];
 
         VkImageMemoryBarrier preBarriers[2]{};
-        // Ensure compute writes to srcImg are visible to transfer blit
+        // Ensure both compute RT writes and color-attachment 2D UI overlay writes
+        // to srcImg are visible to the swapchain transfer blit.
         preBarriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        preBarriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        preBarriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         preBarriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         preBarriers[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
         preBarriers[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -1883,7 +2264,7 @@ namespace MyCoreEngine {
         preBarriers[1].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
         vkCmdPipelineBarrier(cmd,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 2, preBarriers);
 

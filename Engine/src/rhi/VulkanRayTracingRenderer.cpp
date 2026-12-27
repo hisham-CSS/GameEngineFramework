@@ -1072,6 +1072,7 @@ namespace MyCoreEngine {
             od.height = h;
             od.format = TextureFormat::RGBA8_UNORM;
             od.storage = true;
+            od.renderTarget = true; // allows 2D UI & game-mode hardware overlay pass directly on outputTex
             od.exportSharedHandle = true; // zero-copy Vulkan -> OpenGL Win32 shared texture!
             od.debugName = "RT_FinalOutput_Shared";
             outputTex = rhi->CreateTexture(od);

@@ -3,6 +3,7 @@
 #include "UITextureCache.h"
 
 #include "UIAssetPath.h"
+#include "../rhi/IRHIBackend.h"
 
 #include "stb_image.h"
 
@@ -10,9 +11,22 @@ namespace MyCoreEngine::ui {
 
 UITextureCache::~UITextureCache() { Clear(); }
 
+void UITextureCache::SetRHIBackend(IRHIBackend* rhi) {
+    if (rhi_ == rhi) return;
+    Clear();
+    rhi_ = rhi;
+}
+
 void UITextureCache::Clear() {
     for (auto& [id, e] : entries_) {
-        if (e.texture) glDeleteTextures(1, &e.texture);
+        if (!e.texture) continue;
+        if (rhi_) {
+            if (rhi_->IsInitialized()) {
+                rhi_->DestroyTexture(RHITextureHandle{ static_cast<uint64_t>(e.texture) });
+            }
+        } else {
+            glDeleteTextures(1, &e.texture);
+        }
     }
     entries_.clear();
 }
@@ -48,6 +62,24 @@ const UITextureCache::Entry& UITextureCache::Get(int assetPathId) {
         errors_.push_back("background-image: cannot load '" + path + "'" +
                           (why ? std::string(" (") + why + ")" : std::string()));
         if (pixels) stbi_image_free(pixels);
+        return entries_.emplace(assetPathId, e).first->second;
+    }
+
+    if (rhi_) {
+        if (rhi_->IsInitialized()) {
+            RHITextureDesc td;
+            td.width = static_cast<uint32_t>(w);
+            td.height = static_cast<uint32_t>(h);
+            td.format = TextureFormat::RGBA8_UNORM;
+            td.initialData = pixels;
+            td.debugName = "UITex:" + path;
+            const RHITextureHandle tex = rhi_->CreateTexture(td);
+            if (tex.IsValid()) {
+                e.texture = static_cast<unsigned>(tex.id);
+                e.size = { w, h };
+            }
+        }
+        stbi_image_free(pixels);
         return entries_.emplace(assetPathId, e).first->second;
     }
 

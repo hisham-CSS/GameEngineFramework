@@ -2,12 +2,17 @@
 
 #include "Renderer2D.h"
 #include "Font.h"
+#include "../core/Application.h"
 #include "../core/Shader.h"
+#include "../rhi/IRHIBackend.h"
+#include "../rhi/ShaderCompiler.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 
 namespace MyCoreEngine {
@@ -135,7 +140,91 @@ bool Renderer2D::Init() {
     return true;
 }
 
+bool Renderer2D::InitRHI(IRHIBackend* rhi, const std::string& slangPath) {
+    if (ready_ && rhi_ == rhi) return true;
+    if (!rhi || !rhi->IsInitialized() || !ShaderCompiler::IsAvailable()) return false;
+    Shutdown();
+
+    const std::string resolvedPath = Application::ResolveAssetPath(slangPath);
+    auto compileAndCreate = [&](const char* entry, ShaderStage stage) -> RHIShaderHandle {
+        const ShaderCompileResult res = ShaderCompiler::CompileFile(
+            resolvedPath, entry, stage, ShaderBytecodeFormat::SPIRV);
+        if (!res.ok || res.bytecode.empty()) {
+            std::cerr << "WARN::RENDERER2D RHI shader compile failed (" << entry
+                      << " in '" << resolvedPath << "'): " << res.diagnostics << "\n";
+            return {};
+        }
+        RHIShaderDesc sd;
+        sd.stage = stage;
+        sd.format = ShaderBytecodeFormat::SPIRV;
+        sd.entryPoint = entry;
+        sd.bytecode = res.bytecode;
+        sd.debugName = std::string("UI2D_") + entry;
+        return rhi->CreateShader(sd);
+    };
+
+    rhi_ = rhi;
+    rhiPlainVS_ = compileAndCreate("plainVert", ShaderStage::Vertex);
+    rhiPlainFS_ = compileAndCreate("plainFrag", ShaderStage::Fragment);
+    if (!rhiPlainVS_.IsValid() || !rhiPlainFS_.IsValid()) {
+        Shutdown();
+        return false;
+    }
+
+    rhiBoxVS_ = compileAndCreate("boxVert", ShaderStage::Vertex);
+    rhiBoxFS_ = compileAndCreate("boxFrag", ShaderStage::Fragment);
+    roundedReady_ = (rhiBoxVS_.IsValid() && rhiBoxFS_.IsValid());
+
+    const uint8_t white[4] = { 255, 255, 255, 255 };
+    RHITextureDesc wd;
+    wd.width = 1;
+    wd.height = 1;
+    wd.format = TextureFormat::RGBA8_UNORM;
+    wd.initialData = white;
+    wd.debugName = "UI2D_White1x1";
+    rhiWhiteTex_ = rhi_->CreateTexture(wd);
+    if (!rhiWhiteTex_.IsValid()) {
+        Shutdown();
+        return false;
+    }
+    whiteTex_ = static_cast<unsigned>(rhiWhiteTex_.id);
+    cmds_.reserve(1024);
+    verts_.reserve(4 * kMaxQuadsPerFlush);
+    boxVerts_.reserve(4 * 64);
+    ready_ = true;
+    return true;
+}
+
+void Renderer2D::SetRHITarget(RHITextureHandle target,
+                              bool clearOnFirstFlush,
+                              const glm::vec4& clearColor) {
+    rhiTargetTex_ = target;
+    rhiClearNextFlush_ = clearOnFirstFlush;
+    rhiClearColor_ = clearColor;
+}
+
 void Renderer2D::Shutdown() {
+    if (rhi_) {
+        if (rhi_->IsInitialized()) {
+            if (rhiPlainVS_.IsValid())  rhi_->DestroyShader(rhiPlainVS_);
+            if (rhiPlainFS_.IsValid())  rhi_->DestroyShader(rhiPlainFS_);
+            if (rhiBoxVS_.IsValid())    rhi_->DestroyShader(rhiBoxVS_);
+            if (rhiBoxFS_.IsValid())    rhi_->DestroyShader(rhiBoxFS_);
+            if (rhiWhiteTex_.IsValid()) rhi_->DestroyTexture(rhiWhiteTex_);
+        }
+        rhiPlainVS_ = {};
+        rhiPlainFS_ = {};
+        rhiBoxVS_ = {};
+        rhiBoxFS_ = {};
+        rhiWhiteTex_ = {};
+        rhiTargetTex_ = {};
+        rhiClearNextFlush_ = false;
+        rhi_ = nullptr;
+        whiteTex_ = 0;
+        roundedReady_ = false;
+        ready_ = false;
+        return;
+    }
     if (vbo_)      { glDeleteBuffers(1, &vbo_);            vbo_ = 0; }
     if (ibo_)      { glDeleteBuffers(1, &ibo_);            ibo_ = 0; }
     if (vao_)      { glDeleteVertexArrays(1, &vao_);       vao_ = 0; }
@@ -160,6 +249,9 @@ void Renderer2D::beginCommon_(const glm::mat4& viewProj, int vpW, int vpH) {
     seq_ = 0;
     stats_ = Stats{};
     inFrame_ = true;
+
+    // RHI/Vulkan mode owns no OpenGL context; state is explicit per pipeline.
+    if (rhi_) return;
 
     // Snapshot every bit of state we are about to change. The 3D pipeline has
     // no inter-pass reset, so anything left modified corrupts the next pass.
@@ -214,6 +306,11 @@ void Renderer2D::BeginWorld(const Camera2D& cam, int viewportW, int viewportH) {
 void Renderer2D::End() {
     if (!inFrame_) return;
     flush_();
+
+    if (rhi_) {
+        inFrame_ = false;
+        return;
+    }
 
     // Restore exactly what Begin captured.
     if (saved_.blend)     glEnable(GL_BLEND); else glDisable(GL_BLEND);
@@ -431,7 +528,121 @@ void Renderer2D::DrawText(const Font& font, const std::string& utf8,
     }
 }
 
+void Renderer2D::flushRHI_() {
+    if (!rhi_ || !rhiTargetTex_.IsValid() || vpW_ <= 0 || vpH_ <= 0) {
+        cmds_.clear();
+        return;
+    }
+    const bool doClear = rhiClearNextFlush_;
+    rhiClearNextFlush_ = false;
+
+    if (cmds_.empty() && !doClear) return;
+
+    std::stable_sort(cmds_.begin(), cmds_.end(),
+                     [](const Cmd& a, const Cmd& b) {
+                         if (a.layer != b.layer) return a.layer < b.layer;
+                         return a.seq < b.seq;
+                     });
+
+    std::vector<RHI2DPlainVertex> plainVerts;
+    std::vector<RHI2DBoxVertex>   boxVerts;
+    std::vector<RHI2DDrawRun>     runs;
+    plainVerts.reserve(cmds_.size() * 4u);
+
+    size_t i = 0;
+    while (i < cmds_.size()) {
+        const unsigned tex = cmds_[i].texture;
+        const int clip = cmds_[i].clip;
+        const QuadKind kind = cmds_[i].kind;
+
+        RHI2DDrawRun run{};
+        run.isBox = (kind == QuadKind::Box);
+        run.texture = RHITextureHandle{ tex ? static_cast<uint64_t>(tex) : rhiWhiteTex_.id };
+        run.vertexOffset = run.isBox
+            ? static_cast<uint32_t>(boxVerts.size())
+            : static_cast<uint32_t>(plainVerts.size());
+
+        if (clip >= 0 && clip < int(clipHistory_.size())) {
+            const ClipRect& r = clipHistory_[size_t(clip)];
+            run.hasScissor = true;
+            // Vulkan scissor is already top-left origin matching PushClipRect.
+            run.scissorMinX = int32_t(std::lround(r.pos.x));
+            run.scissorMinY = int32_t(std::lround(r.pos.y));
+            run.scissorMaxX = int32_t(std::lround(r.pos.x + r.size.x));
+            run.scissorMaxY = int32_t(std::lround(r.pos.y + r.size.y));
+        }
+
+        uint32_t n = 0;
+        while (i + n < cmds_.size() &&
+               cmds_[i + n].texture == tex &&
+               cmds_[i + n].clip == clip &&
+               cmds_[i + n].kind == kind) {
+            const Cmd& c = cmds_[i + n];
+            if (kind == QuadKind::Box) {
+                for (int k = 0; k < 4; ++k) {
+                    const BoxVertex& bv = boxVerts_[size_t(c.box + k)];
+                    RHI2DBoxVertex out{};
+                    out.pos[0] = bv.pos.x;       out.pos[1] = bv.pos.y;
+                    out.uv[0] = bv.uv.x;         out.uv[1] = bv.uv.y;
+                    out.color[0] = bv.color.r;   out.color[1] = bv.color.g;
+                    out.color[2] = bv.color.b;   out.color[3] = bv.color.a;
+                    out.local[0] = bv.local.x;   out.local[1] = bv.local.y;
+                    out.half[0] = bv.half.x;     out.half[1] = bv.half.y;
+                    out.border[0] = bv.border.r; out.border[1] = bv.border.g;
+                    out.border[2] = bv.border.b; out.border[3] = bv.border.a;
+                    out.shape[0] = bv.shape.x;   out.shape[1] = bv.shape.y;
+                    boxVerts.push_back(out);
+                }
+            } else {
+                for (int k = 0; k < 4; ++k) {
+                    const Vertex& pv = c.v[k];
+                    RHI2DPlainVertex out{};
+                    out.pos[0] = pv.pos.x;     out.pos[1] = pv.pos.y;
+                    out.uv[0] = pv.uv.x;       out.uv[1] = pv.uv.y;
+                    out.color[0] = pv.color.r; out.color[1] = pv.color.g;
+                    out.color[2] = pv.color.b; out.color[3] = pv.color.a;
+                    plainVerts.push_back(out);
+                }
+            }
+            ++n;
+        }
+        run.quadCount = n;
+        runs.push_back(run);
+        ++stats_.drawCalls;
+        ++stats_.flushes;
+        i += n;
+    }
+
+    RHI2DOverlayPassDesc pass{};
+    pass.targetTexture    = rhiTargetTex_;
+    pass.viewportW        = static_cast<uint32_t>(vpW_);
+    pass.viewportH        = static_cast<uint32_t>(vpH_);
+    std::memcpy(pass.viewProj, glm::value_ptr(viewProj_), sizeof(pass.viewProj));
+    pass.clearTarget      = doClear;
+    pass.clearColor[0]    = rhiClearColor_.r;
+    pass.clearColor[1]    = rhiClearColor_.g;
+    pass.clearColor[2]    = rhiClearColor_.b;
+    pass.clearColor[3]    = rhiClearColor_.a;
+    pass.plainVS          = rhiPlainVS_;
+    pass.plainFS          = rhiPlainFS_;
+    pass.boxVS            = rhiBoxVS_;
+    pass.boxFS            = rhiBoxFS_;
+    pass.plainVertices    = plainVerts.empty() ? nullptr : plainVerts.data();
+    pass.plainVertexCount = static_cast<uint32_t>(plainVerts.size());
+    pass.boxVertices      = boxVerts.empty() ? nullptr : boxVerts.data();
+    pass.boxVertexCount   = static_cast<uint32_t>(boxVerts.size());
+    pass.runs             = runs.empty() ? nullptr : runs.data();
+    pass.runCount         = static_cast<uint32_t>(runs.size());
+
+    rhi_->Execute2DOverlayPass(pass);
+    cmds_.clear();
+}
+
 void Renderer2D::flush_() {
+    if (rhi_) {
+        flushRHI_();
+        return;
+    }
     if (cmds_.empty() || !shader_) return;
 
     // Stable by (layer, submission order): callers may emit in any order and

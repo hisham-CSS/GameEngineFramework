@@ -205,6 +205,18 @@ Compute dispatch with an acceleration structure. Binding numbers are fixed.
 | `srv0`, `srv1`, `srv2`, `srv3` | 3 to 6 | Textures. The sampler is at 7 |
 | `groupsX`, `groupsY`, `groupsZ` | | Thread group counts. Default 1 |
 
+### RHI2DPlainVertex, RHI2DBoxVertex, RHI2DDrawRun, and RHI2DOverlayPassDesc
+
+Hardware-accelerated 2D overlay pass descriptors used by `Renderer2D::InitRHI` to composite UI
+documents and `IGameMode::Draw` directly onto an RGBA8 render-target texture on Vulkan.
+
+| Type | Fields |
+|---|---|
+| `RHI2DPlainVertex` | `pos[2]`, `uv[2]`, `color[4]` |
+| `RHI2DBoxVertex` | `pos[2]`, `uv[2]`, `color[4]`, `local[2]`, `half[2]`, `border[4]`, `shape[2]` |
+| `RHI2DDrawRun` | `isBox`, `texture`, `vertexOffset`, `quadCount`, `hasScissor`, `scissorMinX`, `scissorMinY`, `scissorMaxX`, `scissorMaxY` |
+| `RHI2DOverlayPassDesc` | `targetTexture`, `viewportW`, `viewportH`, `viewProj[16]`, `clearTarget`, `clearColor[4]`, `plainVS`, `plainFS`, `boxVS`, `boxFS`, `plainVertices`, `plainVertexCount`, `boxVertices`, `boxVertexCount`, `runs`, `runCount` |
+
 ## Device information
 
 **Header:** `Engine/src/rhi/RHITypes.h`
@@ -279,6 +291,7 @@ The default bodies return failure. Only the Vulkan backend overrides them.
 | `bool BuildTopLevelAS(RHIAccelStructHandle, const std::vector<RHIRayTracingInstance>&)` | |
 | `bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc&)` | Submits work. Does not wait |
 | `bool DispatchCompute(const RHIComputeDispatchDesc&)` | Submits work. Does not wait |
+| `bool Execute2DOverlayPass(const RHI2DOverlayPassDesc&)` | Composites batched 2D UI and game-mode quads onto `targetTexture` with hardware alpha blending and top-left scissor rects |
 | `bool ReadbackTextureRGBA8(RHITextureHandle, uint32_t, uint32_t, std::vector<uint8_t>&)` | Blocks until the pixels are on the CPU |
 | `bool ExportTextureSharedHandle(RHITextureHandle, uint64_t&, uint64_t&) const` | OS handle and allocation size. The caller owns the OS handle |
 | `void WaitIdle()` | Blocks until the GPU is idle |

@@ -527,11 +527,14 @@ engine_test(test_scene_runtime)
 engine_test(test_prefab)
 engine_test(test_cooked_assets)
 engine_test(test_rhi)
+target_compile_definitions(test_rhi PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_rhi_vulkan)
 engine_test(test_vulkan_rayquery)
 target_compile_definitions(test_vulkan_rayquery PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_vulkan_rt_scene)
 target_compile_definitions(test_vulkan_rt_scene PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+engine_test(test_vulkan_ui)
+target_compile_definitions(test_vulkan_ui PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_vulkan_swapchain)
 target_compile_definitions(test_vulkan_swapchain PRIVATE CSE_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 engine_test(test_render_graph)
@@ -616,6 +619,7 @@ set_tests_properties(
     test_rhi_vulkan
     test_vulkan_rayquery
     test_vulkan_rt_scene
+    test_vulkan_ui
     test_vulkan_swapchain
     test_scene_details
     test_skinned_draw
