@@ -32,10 +32,10 @@ Base class of every host. It owns the window, input, camera, jobs, renderer and 
 | `static const std::vector<std::string>& StartupCommandLine()` | Reads them back, for example to choose a window type |
 | `void SetCommandLine(int argc, char** argv)` | Stores the arguments on the instance |
 | `const std::vector<std::string>& commandLine() const` | Arguments, program name first |
-| `static std::string ResolveWorkingDirectoryPath(const std::vector<std::string>& args, const std::string& currentDir, const std::string& exeDir)` | Decides which directory holds `Exported`. Returns an empty string to stay put |
+| `static std::string ResolveWorkingDirectoryPath(const std::vector<std::string>& args, const std::string& currentDir, const std::string& exeDir)` | Decides which directory holds `Exported/` or `game.pak`. Returns an empty string to stay put |
 | `static std::string ResolveStartupWorkingDirectory(int argc, char** argv)` | Applies that decision to the process |
 | `static std::string CurrentExecutableDirectory()` | Directory of the running program |
-| `static std::string ResolveAssetPath(const std::string& relativePath, const std::string& projectDir = {}, const std::string& engineDir = {})` | Checks the project directory first, then falls back to the running Engine install's `Exported/` directory so standalone projects need not duplicate default shaders, fonts, or layouts |
+| `static std::string ResolveAssetPath(const std::string& relativePath, const std::string& projectDir = {}, const std::string& engineDir = {})` | Checks the project directory first, then falls back to the running Engine install's `Exported/` directory, and finally materializes from `VirtualFileSystem::Global()` when a `game.pak` is mounted |
 
 ### Owned objects
 

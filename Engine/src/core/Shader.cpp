@@ -2,6 +2,7 @@
 #include "Shader.h"
 #include "Application.h"
 #include "Core.h"
+#include "../assets/VFS.h"
 
 #include <string>
 #include <fstream>
@@ -49,37 +50,38 @@ namespace MyCoreEngine
         // 1. retrieve the vertex/fragment source code from filePath
         std::string vertexCode;
         std::string fragmentCode;
-        std::ifstream vShaderFile;
-        std::ifstream fShaderFile;
-        // ensure ifstream objects can throw exceptions:
-        vShaderFile.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-        fShaderFile.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-        try
+        auto readShaderSource = [](const char* rawPath, std::string& out) -> bool {
+            if (!rawPath || !*rawPath) return false;
+            std::ifstream direct(rawPath);
+            if (direct) {
+                std::stringstream ss;
+                ss << direct.rdbuf();
+                out = ss.str();
+                return true;
+            }
+            if (VirtualFileSystem::Global().ReadText(rawPath, out)) {
+                return true;
+            }
+            const std::string resolved = Application::ResolveAssetPath(rawPath);
+            std::ifstream fallback(resolved);
+            if (!fallback) return false;
+            std::stringstream ss;
+            ss << fallback.rdbuf();
+            out = ss.str();
+            return true;
+        };
+
+        std::string rawVert, rawFrag;
+        if (!readShaderSource(vertexPath, rawVert) || !readShaderSource(fragmentPath, rawFrag))
         {
-            // open files (project directory first, falling back to Engine install Exported/)
-            const std::string resolvedVert = Application::ResolveAssetPath(vertexPath ? vertexPath : "");
-            const std::string resolvedFrag = Application::ResolveAssetPath(fragmentPath ? fragmentPath : "");
-            vShaderFile.open(resolvedVert);
-            fShaderFile.open(resolvedFrag);
-            std::stringstream vShaderStream, fShaderStream;
-            // read file's buffer contents into streams
-            vShaderStream << vShaderFile.rdbuf();
-            fShaderStream << fShaderFile.rdbuf();
-            // close file handlers
-            vShaderFile.close();
-            fShaderFile.close();
-            // convert stream into string
-            vertexCode = injectDefines(vShaderStream.str(), defines);
-            fragmentCode = injectDefines(fShaderStream.str(), defines);
-        }
-        catch (std::ifstream::failure& e)
-        {
-            std::cerr << "ERROR::SHADER::FILE_NOT_SUCCESSFULLY_READ: " << e.what() << "\n"
-                      << "Vertex shader path: " << vertexPath << "\n"
-                      << "Fragment shader path: " << fragmentPath << std::endl;
+            std::cerr << "ERROR::SHADER::FILE_NOT_SUCCESSFULLY_READ\n"
+                      << "Vertex shader path: " << (vertexPath ? vertexPath : "") << "\n"
+                      << "Fragment shader path: " << (fragmentPath ? fragmentPath : "") << std::endl;
             valid_ = false;
             return; // nothing to compile; ID stays 0
         }
+        vertexCode = injectDefines(rawVert, defines);
+        fragmentCode = injectDefines(rawFrag, defines);
         const char* vShaderCode = vertexCode.c_str();
         const char* fShaderCode = fragmentCode.c_str();
         // 2. compile shaders

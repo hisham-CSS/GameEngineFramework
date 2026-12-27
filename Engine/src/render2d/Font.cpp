@@ -1,6 +1,7 @@
 #include <glad/glad.h>
 
 #include "Font.h"
+#include "../assets/VFS.h"
 #include "../core/Application.h"
 #include "../rhi/IRHIBackend.h"
 
@@ -50,14 +51,20 @@ bool Font::bakeFromFile_(const std::string& ttfPath, float pixelHeight,
                          std::vector<unsigned char>& bitmap) {
     if (pixelHeight <= 0.0f) return false;
 
-    const std::string resolvedPath = Application::ResolveAssetPath(ttfPath);
-    std::ifstream in(resolvedPath, std::ios::binary);
-    if (!in) {
-        std::cerr << "[Font] cannot open '" << ttfPath << "'\n";
-        return false;
+    std::vector<unsigned char> ttf;
+    if (std::ifstream direct(ttfPath, std::ios::binary); direct) {
+        ttf.assign((std::istreambuf_iterator<char>(direct)),
+                   std::istreambuf_iterator<char>());
+    } else if (!VirtualFileSystem::Global().ReadBytes(ttfPath, ttf)) {
+        const std::string resolvedPath = Application::ResolveAssetPath(ttfPath);
+        std::ifstream fallback(resolvedPath, std::ios::binary);
+        if (!fallback) {
+            std::cerr << "[Font] cannot open '" << ttfPath << "'\n";
+            return false;
+        }
+        ttf.assign((std::istreambuf_iterator<char>(fallback)),
+                   std::istreambuf_iterator<char>());
     }
-    std::vector<unsigned char> ttf((std::istreambuf_iterator<char>(in)),
-                                    std::istreambuf_iterator<char>());
     if (ttf.empty()) {
         std::cerr << "[Font] '" << ttfPath << "' is empty\n";
         return false;

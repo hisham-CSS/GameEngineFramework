@@ -88,7 +88,7 @@ namespace MyCoreEngine {
         std::string              startupScene;           // Override startup scene (empty = keep project.json)
         std::vector<std::string> includedScenes;         // Optional scene allowlist (empty = keep all scenes)
         std::string              scriptWasmPath;         // Optional compiled .wasm module to pack
-        bool                     includeLooseAssets = true; // Ship runnable Exported/ beside optional game.pak
+        bool                     includeLooseAssets = true; // Also ship loose Exported/ beside game.pak (optional when packAssetsIntoPak is true)
         bool                     writeLaunchScript  = true; // Emit Play.bat / play.sh helper
     };
 

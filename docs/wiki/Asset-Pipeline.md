@@ -2,7 +2,7 @@
 
 Verified: 2026-12-21 @ 5a3a55d
 
-How a file becomes something on screen, and what each stage between the two really does today. There are two paths. The **live path** stages source files next to the executables and decodes them with Assimp and stb at load time; the editor, the Player and both exporters use it. The **cooked path** (binary meshes and textures, GUIDs, `.pak` archives, a virtual file system) is implemented as a library and command-line tool, and no running application reads its output.
+How a file becomes something on screen, and what each stage between the two really does today. There are two paths. The **live path** stages source files next to the executables (or packs them into `game.pak`, which the `Player` mounts through `VirtualFileSystem::Global()`) and decodes them with Assimp and stb at load time; the editor, the Player and both exporters use it. The **cooked binary formats** (`.cmesh`, `.ctex`, `asset_manifest.json`) are implemented in the library and `AssetCooker`, while runtime `.pak` mounting and VFS loading are active in shipped `Player` builds.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
@@ -10,7 +10,7 @@ flowchart LR
     subgraph live["Live path: what runs"]
         src["Source assets<br/>Editor/src/Exported<br/>Games/UntitledFighter/Assets"]
         stage["runtime_assets target"]
-        run["Exported/ beside the exe"]
+        run["Exported/ or game.pak<br/>beside the exe"]
         index["AssetIndex<br/>what exists"]
         am["AssetManager"]
         decode["Model::Decode<br/>Assimp, stb, meshoptimizer"]
@@ -19,34 +19,34 @@ flowchart LR
         run --> index
         run --> am --> decode --> model
     end
-    subgraph cooked["Cooked path: tool and tests only"]
+    subgraph cooked["Cooked & pak pipeline"]
         db["AssetDatabase<br/>GUIDs"]
         cook["CookAssetTree"]
         files[".cmesh .ctex<br/>asset_manifest.json"]
-        pak[".pak"]
-        vfs["VirtualFileSystem"]
+        pak["game.pak"]
+        vfs["VirtualFileSystem::Global"]
         db --> cook --> files --> pak --> vfs
     end
-    run -. "AssetCooker cook" .-> db
-    vfs -. "no caller" .-> model
+    run -. "AssetCooker / Export" .-> db
+    vfs -. "Player mount" .-> am
 ```
 
 ## What is really used
 
 | Stage | Editor | Player | Exporters | AssetCooker |
 | --- | --- | --- | --- | --- |
-| Staged loose `Exported/` | yes | yes | copied into the bundle | input |
+| Staged loose `Exported/` | yes | yes (overrides `game.pak` when present) | optional when `game.pak` is packed | input |
 | `AssetIndex` | Assets panel | no | no | `validate` |
 | `.import` sidecars | Inspector edits `maxDimension` | no | stripped | `validate` and `cook` read them |
 | `AssetManager` | yes | yes | no | no |
-| `Model::Decode` | yes | yes | no | yes |
-| `AssetDatabase` (GUIDs) | no | no | only while writing a pak | `cook`, `pack` |
-| `.cmesh`, `.ctex` | no | no | no | written by `cook`; nothing loads them |
-| `.mat` | Material Editor panel | no | copied as a file | copied as a file |
-| `.pak` | no | **never mounted** | hardware export writes `game.pak` | `pack` |
-| `VirtualFileSystem` | no | no | no | no: tests only |
+| `Model::Decode` | yes | yes (loose or via VFS) | no | yes |
+| `AssetDatabase` (GUIDs) | no | no | preserves GUIDs when packing `game.pak` | `cook`, `pack` |
+| `.cmesh`, `.ctex` | no | no | no | written by `cook`; library readers support VFS |
+| `.mat` | Material Editor panel | yes (loose or via VFS) | copied or packed into `game.pak` | copied as a file |
+| `.pak` | no | **mounted at startup** (`MountDefaultGamePak`) | hardware export writes licence-clean `game.pak` | `pack` |
+| `VirtualFileSystem` | no | yes (`VirtualFileSystem::Global()`) | no | tests |
 
-A bundle runs because the loose `Exported/` directory ships beside it, and any `game.pak` there is unread. See [Build and export](Build-and-Export.md).
+Shipped bundles can run from loose `Exported/`, from `game.pak` alone, or from both together (loose files win at priority 10 over `game.pak` at priority 0). See [Build and export](Build-and-Export.md).
 
 ## Where the code is
 
@@ -335,14 +335,13 @@ flowchart TD
     disk --> done
 ```
 
-A patch is a higher-priority mount. The class is complete and tested, but no loader calls it: `Model::Decode`, shaders, scenes, fonts and scripts all open files directly.
+A patch is a higher-priority mount. `Player` calls `VirtualFileSystem::Global().MountDefaultGamePak()` before loading `ProjectSettings`, mounting `game.pak` under `"Exported"` at priority 0 and any loose `Exported/` directory at priority 10. Direct-memory loaders (`ProjectSettings`, `SceneSerializer`, `Shader`, `ShaderCompiler`, `Font`, `UIMarkup`, `UIStyleSheet`, `UITextureCache`, `ScriptWorld`, `IBLBaker`, `VulkanRayTracingRenderer`, `MaterialAsset`, `CookedMeshIO`, `CookedTextureIO`) read straight from `VirtualFileSystem::Global()`, while disk-path APIs (`Model::Decode`, `CSharpProject`, `MiniaudioBackend`, `Application::ResolveAssetPath`) materialize pak entries into a private temporary cache cleaned up by `ClearMounts()`.
 
 ## Limits and gotchas
 
 - **Paths are lowercased in the model cache.** On a case-sensitive file system, two models whose paths differ only by case share one cache entry.
 - **`ReloadModel` keeps old textures.** The texture cache is keyed by path and never cleared, so a changed image needs a restart. Nothing in the repository calls `ReloadModel`.
-- **GUIDs do not survive the pipeline.** Cooking and exporting drop `.import` files, and `pack` then derives each GUID from the cooked path. The GUID in a `.pak` is not the one in `asset_manifest.json`.
-- **Unticking "Loose Exported/" makes a broken bundle.** `ExportHardwarePackage` writes the new `project.json` into the output's `Exported/` before choosing what to pack, so `game.pak` then contains only that file. Even a full pak would not be read.
+- **GUIDs do not survive `AssetCooker cook`.** Cooking drops `.import` files, and `pack` then derives each GUID from the cooked path. `ExportHardwarePackage` preserves sidecar GUIDs directly from the project's `Exported/` tree when writing `game.pak`.
 - **Changing Max Dimension erases the rest of a sidecar.** The Inspector saves a fresh `ImportSettings`, so `guid`, `textureFormat` and `sRGB` return to defaults.
 - **Cooking is serial** and re-cooks everything. The `JobSystem` argument is unused.
 - **Do not cook into a directory inside the asset root.** The next run would treat the output as input.
@@ -369,7 +368,7 @@ Invariants:
 2. Only the main thread touches the texture cache, async handles and `Model` constructors.
 3. `validate` fails closed and keeps its line format, because the editor and the build read it.
 4. Bump a format's version constant whenever its bytes change.
-5. Every committed model directory carries a `CREDITS.md` ([ADR-019](../adr/ADR-019-placeholders-through-blender.md)). `Player/unshipped_assets.txt` lists what must not ship; the CMake install obeys it, the hardware export does not.
+5. Every committed model directory carries a `CREDITS.md` ([ADR-019](../adr/ADR-019-placeholders-through-blender.md)). `Player/unshipped_assets.txt` lists what must not ship; the CMake install, `ExportHardwarePackage`, `PackageHardwareBuild`, and `HubModel::ExportProjectPackage` all obey it.
 
 ## Related pages
 

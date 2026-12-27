@@ -1,5 +1,6 @@
 #include "CSharpProject.h"
 #include "CSharpIdeTemplates.h"
+#include "../assets/VFS.h"
 
 #include <algorithm>
 #include <cctype>
@@ -214,6 +215,18 @@ namespace MyCoreEngine {
         if (fs::is_regular_file(localDll, ec)) {
             const fs::path canon = fs::weakly_canonical(localDll, ec);
             return (ec ? localDll : canon).string();
+        }
+        // Pak-only shipped bundles: materialize Exported/Scripts/bin so
+        // GameScripts.dll and its companion CatSplat.SDK.dll / deps sit together
+        // on disk for CoreCLR.
+        if (VirtualFileSystem::Global().Exists("Exported/Scripts/bin/GameScripts.dll")) {
+            std::string matDir;
+            if (VirtualFileSystem::Global().MaterializeDirectory("Exported/Scripts/bin", matDir)) {
+                const fs::path matDll = fs::path(matDir) / "GameScripts.dll";
+                if (fs::is_regular_file(matDll, ec)) {
+                    return matDll.string();
+                }
+            }
         }
         const CSharpProjectLayout layout = ResolveLayout(projectRoot, engineBinDir, sourceRootHint);
         return layout.assemblyPath;

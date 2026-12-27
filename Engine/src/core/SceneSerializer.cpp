@@ -5,6 +5,7 @@
 #include "AssetManager.h"
 #include "Model.h"
 #include "PathSandbox.h"
+#include "../assets/VFS.h"
 #include "../physics/PhysicsComponents.h"
 #include "../script/ScriptComponent.h"
 #include "../audio/AudioComponents.h"
@@ -528,15 +529,19 @@ namespace MyCoreEngine {
             if (!probe.Load(path)) return false; // scene_ untouched
         }
 
+        std::string sceneText;
         std::ifstream in(path);
-        if (!in) {
+        if (in) {
+            sceneText.assign((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+        } else if (!VirtualFileSystem::Global().ReadText(path, sceneText)) {
             std::cerr << "ERROR::SCENE::LOAD_FAILED cannot open '" << path << "'" << std::endl;
             return false;
         }
 
         json root;
         try {
-            in >> root;
+            root = json::parse(sceneText);
         }
         catch (const json::exception& e) {
             std::cerr << "ERROR::SCENE::LOAD_FAILED parse error in '" << path << "': "

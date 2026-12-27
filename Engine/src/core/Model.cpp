@@ -1,8 +1,11 @@
 #include "Model.h"
+#include "Application.h"
 #include "Shader.h"
 #include "../anim/ClipSampler.h"
+#include "../assets/VFS.h"
 
 #include <cfloat>
+#include <filesystem>
 
 #include <meshoptimizer.h>
 
@@ -957,6 +960,14 @@ namespace {
         stbi_set_flip_vertically_on_load_thread(1);
         int w = 0, h = 0, c = 0;
         unsigned char* data = stbi_load(t.file.c_str(), &w, &h, &c, 4);
+        if (!data) {
+            std::vector<uint8_t> vfsBytes;
+            if (VirtualFileSystem::Global().ReadBytes(t.file, vfsBytes) && !vfsBytes.empty()) {
+                data = stbi_load_from_memory(vfsBytes.data(),
+                                             static_cast<int>(vfsBytes.size()),
+                                             &w, &h, &c, 4);
+            }
+        }
         if (data) {
             t.width = w;
             t.height = h;
@@ -981,8 +992,32 @@ namespace {
         cpu.sourcePath = normPath(path);
         MLOG("decode begin: %s", path.c_str());
 
+        // Resolve disk path for Assimp (loose file first, then mounted VFS
+        // game.pak with parent directory materialized so sibling .mtl/.bin/textures
+        // sit alongside the model, then engine install fallback).
+        std::string diskPath = path;
+        {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::path(diskPath), ec)) {
+                if (VirtualFileSystem::Global().Exists(path)) {
+                    const std::string normV = VirtualFileSystem::NormalizePath(path);
+                    const auto vSlash = normV.find_last_of('/');
+                    if (vSlash != std::string::npos) {
+                        std::string matDir;
+                        VirtualFileSystem::Global().MaterializeDirectory(normV.substr(0, vSlash), matDir);
+                    }
+                    std::string resolvedPakPath;
+                    if (VirtualFileSystem::Global().ResolveToDiskPath(path, resolvedPakPath)) {
+                        diskPath = std::move(resolvedPakPath);
+                    }
+                } else {
+                    diskPath = Application::ResolveAssetPath(path);
+                }
+            }
+        }
+
         Assimp::Importer importer; // one importer per call: Assimp is thread-safe this way
-        const ::aiScene* scene = importer.ReadFile(path,
+        const ::aiScene* scene = importer.ReadFile(diskPath,
             aiProcess_Triangulate |
             // Merge identical vertices into indexed geometry. Without this the
             // OBJ importer emits per-face vertices (disconnected soup):

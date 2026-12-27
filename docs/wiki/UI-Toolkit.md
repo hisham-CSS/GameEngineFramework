@@ -375,9 +375,10 @@ page is about, with `Application::SetUIDraw`, which is the editor's ImGui hook.
 
 ## Limits and gotchas
 
-- **Files are read directly.** Markup, stylesheets, fonts and images use `std::ifstream` or
-  `stbi_load`. None of them goes through `Engine/src/assets/VFS.h`, so UI files must exist as loose
-  files beside the executable.
+- **Loose files first, `.pak` fallback.** Markup, stylesheets, fonts and images check loose files on
+  disk first (enabling live hot-reload in the editor) and fall back to `VirtualFileSystem::Global()`
+  when `Player` mounts a `game.pak` archive. Path containment (`PathIsContained`) still runs before
+  opening markup, stylesheets, or referenced images.
 - **ASCII glyphs only.** `Font` bakes codepoints 32 to 126. Other characters are accepted by text
   fields and stored correctly, but draw nothing and take no width. Decoding errors become U+FFFD,
   which is not baked either.

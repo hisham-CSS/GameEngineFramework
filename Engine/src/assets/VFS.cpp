@@ -1,11 +1,20 @@
 #include "VFS.h"
 
 #include "AssetDatabase.h"
+#include "../core/Application.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -14,6 +23,42 @@ namespace MyCoreEngine {
     namespace {
         constexpr char     kPakMagic[4] = { 'C', 'S', 'P', 'K' };
         constexpr uint32_t kPakVersion  = 1;
+
+        uint64_t currentPid() {
+#ifdef _WIN32
+            return static_cast<uint64_t>(_getpid());
+#else
+            return static_cast<uint64_t>(getpid());
+#endif
+        }
+
+        std::atomic<uint64_t> g_nextVfsInstanceId{ 1 };
+
+        std::string normalizePrefix(const std::string& prefix) {
+            std::string p = VirtualFileSystem::NormalizePath(prefix);
+            while (!p.empty() && p.back() == '/') p.pop_back();
+            return p;
+        }
+
+        bool matchesPrefix(const std::string& vpath, const std::string& normPrefix) {
+            if (normPrefix.empty()) return true;
+            if (vpath == normPrefix) return true;
+            return vpath.size() > normPrefix.size() &&
+                   vpath.compare(0, normPrefix.size(), normPrefix) == 0 &&
+                   vpath[normPrefix.size()] == '/';
+        }
+
+        bool readDiskFileBytes(const fs::path& full, std::vector<uint8_t>& out) {
+            std::ifstream in(full, std::ios::binary | std::ios::ate);
+            if (!in) return false;
+            const std::streamsize sz = in.tellg();
+            if (sz < 0) return false;
+            in.seekg(0, std::ios::beg);
+            std::vector<uint8_t> buf(static_cast<std::size_t>(sz));
+            if (sz > 0 && !in.read(reinterpret_cast<char*>(buf.data()), sz)) return false;
+            out = std::move(buf);
+            return true;
+        }
 
         uint64_t fnv1a64(const uint8_t* data, std::size_t size) {
             uint64_t h = 14695981039346656037ull;
@@ -253,48 +298,250 @@ namespace MyCoreEngine {
 
     // ---- VirtualFileSystem -------------------------------------------------
 
-    void VirtualFileSystem::sortMounts_() {
+    VirtualFileSystem::~VirtualFileSystem() { ClearMounts(); }
+
+    VirtualFileSystem& VirtualFileSystem::Global() {
+        static VirtualFileSystem instance;
+        return instance;
+    }
+
+    bool VirtualFileSystem::MountDefaultGamePak(const std::string& baseDir) {
+        std::error_code ec;
+        fs::path root;
+        if (!baseDir.empty()) {
+            root = fs::path(baseDir);
+        } else {
+            root = fs::current_path(ec);
+            if (!fs::is_regular_file(root / "game.pak", ec)) {
+                const std::string exeDir = Application::CurrentExecutableDirectory();
+                if (!exeDir.empty() && fs::is_regular_file(fs::path(exeDir) / "game.pak", ec)) {
+                    root = fs::path(exeDir);
+                }
+            }
+        }
+
+        const fs::path pakPath = root / "game.pak";
+        if (!fs::is_regular_file(pakPath, ec)) {
+            return false;
+        }
+        if (!MountPak(pakPath.string(), /*priority=*/0, "Exported")) {
+            return false;
+        }
+        // Loose Exported/ beside game.pak always overrides packed entries so
+        // mods, hotfixes, and saved project.json overrides take precedence.
+        const fs::path looseExported = root / "Exported";
+        if (fs::is_directory(looseExported, ec)) {
+            MountDirectory(looseExported.string(), /*priority=*/10, "Exported");
+        }
+        return true;
+    }
+
+    void VirtualFileSystem::sortMountsLocked_() {
         std::stable_sort(mounts_.begin(), mounts_.end(),
                          [](const Mount& a, const Mount& b) { return a.priority > b.priority; });
     }
 
-    bool VirtualFileSystem::MountDirectory(const std::string& diskDir, int priority) {
+    void VirtualFileSystem::cleanupMaterializedLocked_() {
+        if (!materializeRoot_.empty()) {
+            std::error_code ec;
+            fs::remove_all(materializeRoot_, ec);
+            materializeRoot_.clear();
+        }
+    }
+
+    bool VirtualFileSystem::stripPrefix_(const Mount& m, const std::string& normPath,
+                                         std::string& outRel) const {
+        if (m.prefix.empty()) {
+            outRel = normPath;
+            return !outRel.empty();
+        }
+        if (normPath.size() <= m.prefix.size() + 1) return false;
+        if (normPath.compare(0, m.prefix.size(), m.prefix) != 0) return false;
+        if (normPath[m.prefix.size()] != '/') return false;
+        outRel = normPath.substr(m.prefix.size() + 1);
+        return !outRel.empty();
+    }
+
+    std::string VirtualFileSystem::ensureMaterializeRootLocked_() const {
         std::error_code ec;
-        if (!fs::is_directory(diskDir, ec)) return false;
-        Mount m;
-        m.priority = priority;
-        m.isPak = false;
-        m.diskDir = diskDir;
-        mounts_.push_back(std::move(m));
-        sortMounts_();
+        if (!materializeRoot_.empty() && fs::is_directory(materializeRoot_, ec)) {
+            return materializeRoot_;
+        }
+        const fs::path tmpBase = fs::temp_directory_path(ec);
+        if (ec || tmpBase.empty()) return {};
+        const uint64_t id = g_nextVfsInstanceId.fetch_add(1, std::memory_order_relaxed);
+        const fs::path root = tmpBase / ("CatSplatVFS_" + std::to_string(currentPid()) + "_" + std::to_string(id));
+        fs::create_directories(root, ec);
+        if (ec) return {};
+        materializeRoot_ = root.string();
+        return materializeRoot_;
+    }
+
+    bool VirtualFileSystem::writeMaterializedFileLocked_(const std::string& normPath,
+                                                         const std::vector<uint8_t>& bytes,
+                                                         std::string& outDiskPath) const {
+        const std::string root = ensureMaterializeRootLocked_();
+        if (root.empty()) return false;
+
+        const fs::path dst = fs::path(root) / fs::path(normPath);
+        std::error_code ec;
+        if (fs::is_regular_file(dst, ec)) {
+            const auto existingSize = fs::file_size(dst, ec);
+            if (!ec && existingSize == bytes.size()) {
+                std::vector<uint8_t> existing;
+                if (readDiskFileBytes(dst, existing) && existing == bytes) {
+                    outDiskPath = dst.string();
+                    return true;
+                }
+            }
+        }
+
+        if (dst.has_parent_path()) {
+            fs::create_directories(dst.parent_path(), ec);
+            if (ec) return false;
+        }
+        std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        if (!bytes.empty()) {
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        }
+        out.close();
+        if (out.fail()) return false;
+        outDiskPath = dst.string();
         return true;
     }
 
-    bool VirtualFileSystem::MountPak(const std::string& pakPath, int priority) {
+    bool VirtualFileSystem::MountDirectory(const std::string& diskDir, int priority,
+                                           const std::string& mountPrefix) {
+        std::error_code ec;
+        if (!fs::is_directory(diskDir, ec)) return false;
+        const std::string normPrefix = normalizePrefix(mountPrefix);
+        if (!mountPrefix.empty() && !isSafeVirtualPath(normPrefix)) return false;
+
+        std::lock_guard<std::mutex> lk(mutex_);
+        Mount m;
+        m.priority = priority;
+        m.isPak = false;
+        m.prefix = normPrefix;
+        m.diskDir = diskDir;
+        mounts_.push_back(std::move(m));
+        sortMountsLocked_();
+        return true;
+    }
+
+    bool VirtualFileSystem::MountPak(const std::string& pakPath, int priority,
+                                     const std::string& mountPrefix) {
+        const std::string normPrefix = normalizePrefix(mountPrefix);
+        if (!mountPrefix.empty() && !isSafeVirtualPath(normPrefix)) return false;
+
         auto reader = std::make_shared<PakReader>();
         if (!reader->Open(pakPath)) return false;
+        std::lock_guard<std::mutex> lk(mutex_);
         Mount m;
         m.priority = priority;
         m.isPak = true;
+        m.prefix = normPrefix;
         m.pak = std::move(reader);
         mounts_.push_back(std::move(m));
-        sortMounts_();
+        sortMountsLocked_();
         return true;
     }
 
     void VirtualFileSystem::ClearMounts() {
+        std::lock_guard<std::mutex> lk(mutex_);
         mounts_.clear();
+        cleanupMaterializedLocked_();
+    }
+
+    bool VirtualFileSystem::HasMountedPak() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        for (const auto& m : mounts_) {
+            if (m.isPak && m.pak && m.pak->IsOpen()) return true;
+        }
+        return false;
+    }
+
+    std::size_t VirtualFileSystem::MountedPakEntryCount() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        std::size_t total = 0;
+        for (const auto& m : mounts_) {
+            if (m.isPak && m.pak && m.pak->IsOpen()) {
+                total += m.pak->Entries().size();
+            }
+        }
+        return total;
+    }
+
+    std::vector<std::string> VirtualFileSystem::listFilesLocked_(const std::string& normPrefix) const {
+        std::set<std::string> uniqueFiles;
+        std::error_code ec;
+        for (const auto& m : mounts_) {
+            if (m.isPak) {
+                if (!m.pak) continue;
+                for (const auto& e : m.pak->Entries()) {
+                    const std::string vpath = m.prefix.empty() ? e.path : (m.prefix + "/" + e.path);
+                    if (matchesPrefix(vpath, normPrefix)) {
+                        uniqueFiles.insert(vpath);
+                    }
+                }
+            } else {
+                for (auto it = fs::recursive_directory_iterator(
+                         m.diskDir, fs::directory_options::skip_permission_denied, ec);
+                     !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                    if (!it->is_regular_file(ec)) continue;
+                    const fs::path relPath = fs::relative(it->path(), m.diskDir, ec);
+                    if (ec) continue;
+                    const std::string rel = NormalizePath(relPath.generic_string());
+                    if (!isSafeVirtualPath(rel)) continue;
+                    const std::string vpath = m.prefix.empty() ? rel : (m.prefix + "/" + rel);
+                    if (matchesPrefix(vpath, normPrefix)) {
+                        uniqueFiles.insert(vpath);
+                    }
+                }
+            }
+        }
+        return std::vector<std::string>(uniqueFiles.begin(), uniqueFiles.end());
+    }
+
+    std::vector<std::string> VirtualFileSystem::ListFiles(const std::string& virtualPrefix) const {
+        const std::string normPrefix = normalizePrefix(virtualPrefix);
+        if (!virtualPrefix.empty() && !isSafeVirtualPath(normPrefix)) return {};
+        std::lock_guard<std::mutex> lk(mutex_);
+        return listFilesLocked_(normPrefix);
+    }
+
+    bool VirtualFileSystem::readBytesLocked_(const std::string& normPath,
+                                             std::vector<uint8_t>& out) const {
+        for (const auto& m : mounts_) {
+            std::string rel;
+            if (!stripPrefix_(m, normPath, rel)) continue;
+            if (m.isPak) {
+                if (m.pak && m.pak->Exists(rel)) {
+                    return m.pak->ReadBytes(rel, out, /*verifyChecksum=*/true);
+                }
+            } else {
+                const fs::path full = fs::path(m.diskDir) / rel;
+                std::error_code ec;
+                if (!fs::is_regular_file(full, ec)) continue;
+                if (readDiskFileBytes(full, out)) return true;
+            }
+        }
+        return false;
     }
 
     bool VirtualFileSystem::Exists(const std::string& virtualPath) const {
         const std::string norm = NormalizePath(virtualPath);
         if (!isSafeVirtualPath(norm)) return false;
+        std::lock_guard<std::mutex> lk(mutex_);
         for (const auto& m : mounts_) {
+            std::string rel;
+            if (!stripPrefix_(m, norm, rel)) continue;
             if (m.isPak) {
-                if (m.pak && m.pak->Exists(norm)) return true;
+                if (m.pak && m.pak->Exists(rel)) return true;
             } else {
                 std::error_code ec;
-                if (fs::is_regular_file(fs::path(m.diskDir) / norm, ec)) return true;
+                if (fs::is_regular_file(fs::path(m.diskDir) / rel, ec)) return true;
             }
         }
         return false;
@@ -303,27 +550,8 @@ namespace MyCoreEngine {
     bool VirtualFileSystem::ReadBytes(const std::string& virtualPath, std::vector<uint8_t>& out) const {
         const std::string norm = NormalizePath(virtualPath);
         if (!isSafeVirtualPath(norm)) return false;
-        for (const auto& m : mounts_) {
-            if (m.isPak) {
-                if (m.pak && m.pak->Exists(norm)) {
-                    return m.pak->ReadBytes(norm, out, /*verifyChecksum=*/true);
-                }
-            } else {
-                const fs::path full = fs::path(m.diskDir) / norm;
-                std::error_code ec;
-                if (!fs::is_regular_file(full, ec)) continue;
-                std::ifstream in(full, std::ios::binary | std::ios::ate);
-                if (!in) continue;
-                const std::streamsize sz = in.tellg();
-                if (sz < 0) continue;
-                in.seekg(0, std::ios::beg);
-                std::vector<uint8_t> buf(static_cast<std::size_t>(sz));
-                if (sz > 0 && !in.read(reinterpret_cast<char*>(buf.data()), sz)) continue;
-                out = std::move(buf);
-                return true;
-            }
-        }
-        return false;
+        std::lock_guard<std::mutex> lk(mutex_);
+        return readBytesLocked_(norm, out);
     }
 
     bool VirtualFileSystem::ReadText(const std::string& virtualPath, std::string& out) const {
@@ -333,8 +561,59 @@ namespace MyCoreEngine {
         return true;
     }
 
+    bool VirtualFileSystem::ResolveToDiskPath(const std::string& virtualPath,
+                                              std::string& outDiskPath) const {
+        const std::string norm = NormalizePath(virtualPath);
+        if (!isSafeVirtualPath(norm)) return false;
+        std::lock_guard<std::mutex> lk(mutex_);
+        for (const auto& m : mounts_) {
+            std::string rel;
+            if (!stripPrefix_(m, norm, rel)) continue;
+            if (!m.isPak) {
+                const fs::path full = fs::path(m.diskDir) / rel;
+                std::error_code ec;
+                if (fs::is_regular_file(full, ec)) {
+                    outDiskPath = full.string();
+                    return true;
+                }
+            } else if (m.pak && m.pak->Exists(rel)) {
+                std::vector<uint8_t> bytes;
+                if (!m.pak->ReadBytes(rel, bytes, /*verifyChecksum=*/true)) {
+                    return false;
+                }
+                return writeMaterializedFileLocked_(norm, bytes, outDiskPath);
+            }
+        }
+        return false;
+    }
+
+    bool VirtualFileSystem::MaterializeDirectory(const std::string& virtualDirPrefix,
+                                                 std::string& outDiskDir) const {
+        const std::string normPrefix = normalizePrefix(virtualDirPrefix);
+        if (!virtualDirPrefix.empty() && !isSafeVirtualPath(normPrefix)) return false;
+
+        std::lock_guard<std::mutex> lk(mutex_);
+        const std::vector<std::string> files = listFilesLocked_(normPrefix);
+        if (files.empty()) return false;
+
+        const std::string root = ensureMaterializeRootLocked_();
+        if (root.empty()) return false;
+
+        for (const std::string& vpath : files) {
+            std::vector<uint8_t> bytes;
+            if (!readBytesLocked_(vpath, bytes)) return false;
+            std::string written;
+            if (!writeMaterializedFileLocked_(vpath, bytes, written)) return false;
+        }
+
+        const fs::path dir = normPrefix.empty() ? fs::path(root) : (fs::path(root) / fs::path(normPrefix));
+        outDiskDir = dir.string();
+        return true;
+    }
+
     bool VirtualFileSystem::ReadBytesByGuid(const AssetGuid& guid, std::vector<uint8_t>& out) const {
         if (!guid.IsValid()) return false;
+        std::lock_guard<std::mutex> lk(mutex_);
         for (const auto& m : mounts_) {
             if (m.isPak && m.pak) {
                 if (const PakEntry* e = m.pak->FindByGuid(guid)) {

@@ -312,3 +312,230 @@ TEST(HardwareProfile, ExportStripsScriptingAndUnshippedAssetsAndCopiesFallbackRu
             << "Project shader override was clobbered by engine fallback";
     }
 }
+
+TEST(HardwareProfile, PakOnlyExportIsCompleteLicenceCleanAndMountsInRuntimeVfs) {
+    // EV2.3: With packAssetsIntoPak = true and includeLooseAssets = false,
+    // ExportHardwarePackage must pack EVERY shippable asset (fallback engine
+    // shaders/fonts including sprite2d_vk.slang, included scenes, project UI,
+    // C# assemblies, rewritten project.json), strip dev sidecars and unshipped
+    // unlicensed files, emit NO loose Exported/ directory, and boot cleanly
+    // through VirtualFileSystem::Global() without loose files on disk.
+    TempDir dir("cse_test_hw_pak_only");
+    const fs::path tmplDir = dir.path / "engine_install";
+    const fs::path projDir = dir.path / "pak_game";
+    const fs::path outDir  = dir.path / "dist_pak_only";
+
+    fs::create_directories(tmplDir / "Scripting");
+    fs::create_directories(tmplDir / "Exported" / "Shaders");
+    fs::create_directories(tmplDir / "Exported" / "Fonts");
+    { std::ofstream f(tmplDir / "Player.exe", std::ios::binary); f << "PLAYER"; }
+    { std::ofstream f(tmplDir / "Engine.dll", std::ios::binary); f << "ENGINE"; }
+    { std::ofstream f(tmplDir / "Scripting" / "CatSplat.Generators.dll", std::ios::binary); f << "GEN"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "vertex.glsl"); f << "// engine vert"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "sprite2d_vk.slang"); f << "// engine vk ui"; }
+    { std::ofstream f(tmplDir / "Exported" / "Shaders" / "frag.glsl"); f << "// engine frag"; }
+    { std::ofstream f(tmplDir / "Exported" / "Fonts" / "Roboto.ttf", std::ios::binary); f << "TTF_DATA"; }
+
+    fs::create_directories(projDir / "Exported" / "Shaders");
+    fs::create_directories(projDir / "Exported" / "UI");
+    fs::create_directories(projDir / "Exported" / "Model");
+    fs::create_directories(projDir / "Exported" / "Materials");
+    fs::create_directories(projDir / "Exported" / "Scripts" / "bin");
+    {
+        std::ofstream f(projDir / "Exported" / "main.json");
+        f << R"({"version":1,"entities":[{"name":"PakHero","transform":{"position":[1,2,3]}}]})";
+    }
+    { std::ofstream f(projDir / "Exported" / "unused_scene.json"); f << R"({"version":1,"entities":[]})"; }
+    { std::ofstream f(projDir / "Exported" / "build.json"); f << R"({"version":1})"; }
+    { std::ofstream f(projDir / "Exported" / "main.json.import"); f << "guid=1234"; }
+    { std::ofstream f(projDir / "Exported" / "Shaders" / "frag.glsl"); f << "// custom game frag"; }
+    { std::ofstream f(projDir / "Exported" / "UI" / "menu.cxml"); f << "<Element name=\"root\"><Label name=\"title\" text=\"PAK OK\"/></Element>"; }
+    { std::ofstream f(projDir / "Exported" / "UI" / "menu.cstyle"); f << "#title { color: #ff0000; }"; }
+    {
+        std::ofstream f(projDir / "Exported" / "Model" / "crate.obj");
+        f << "mtllib crate.mtl\n"
+          << "o Crate\n"
+          << "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+          << "usemtl CrateMat\n"
+          << "f 1 2 3\n";
+    }
+    {
+        std::ofstream f(projDir / "Exported" / "Model" / "crate.mtl");
+        f << "newmtl CrateMat\nKd 0.8 0.4 0.2\n";
+    }
+    {
+        MaterialAsset crateMat;
+        crateMat.name = "PakCrateMat";
+        crateMat.metallic = 0.75f;
+        ASSERT_TRUE(MaterialAsset::Save(crateMat, (projDir / "Exported" / "Materials" / "crate.mat").string()));
+    }
+    { std::ofstream f(projDir / "Exported" / "Model" / "backpack.obj"); f << "o unlicensed\n"; }
+    { std::ofstream f(projDir / "Exported" / "Model" / "diffuse.jpg", std::ios::binary); f << "JPG"; }
+    { std::ofstream f(projDir / "Exported" / "Scripts" / "bin" / "GameScripts.dll", std::ios::binary); f << "MZ_CS_GAME"; }
+    { std::ofstream f(projDir / "Exported" / "Scripts" / "bin" / "CatSplat.SDK.dll", std::ios::binary); f << "MZ_CS_SDK"; }
+
+    auto prof = HardwareBuildProfile::PresetWindowsX64Vulkan();
+    prof.templateDir       = tmplDir.string();
+    prof.packAssetsIntoPak = true;
+
+    HardwareExportRequest req;
+    req.projectDir         = projDir.string();
+    req.outputDir          = outDir.string();
+    req.includedScenes     = { "Exported/main.json" };
+    req.startupScene       = "Exported/main.json";
+    req.includeLooseAssets = false; // PAK-ONLY!
+    req.writeLaunchScript  = true;
+
+    const HardwarePackageReport rep = ExportHardwarePackage(prof, req);
+    ASSERT_TRUE(rep.ok) << (rep.errors.empty() ? "" : rep.errors[0]);
+    EXPECT_TRUE(fs::is_regular_file(outDir / "game.pak"));
+    // Pure pak-only bundle must NOT leave a stray loose Exported/ folder behind.
+    EXPECT_FALSE(fs::exists(outDir / "Exported"))
+        << "Pak-only export created a stray loose Exported/ directory";
+    // Must pack project.json + main.json + 3 shaders + font + 2 UI + crate.obj/mtl/mat + 2 C# DLLs = 13 entries.
+    EXPECT_GE(rep.pakEntries, 12u) << "Pak-only export packed too few entries (regression to project.json-only)";
+
+    // hardware_manifest.json must report pak-only container AND detect packed GameScripts.dll.
+    {
+        std::ifstream mfIn(rep.manifestPath);
+        ASSERT_TRUE(mfIn.is_open());
+        const std::string mfText((std::istreambuf_iterator<char>(mfIn)), std::istreambuf_iterator<char>());
+        EXPECT_NE(mfText.find("\"assetContainer\": \"game.pak\""), std::string::npos);
+        EXPECT_NE(mfText.find("\"hasCSharpAssembly\": true"), std::string::npos);
+    }
+
+    // Verify Application::ResolveWorkingDirectoryPath recognizes a pak-only directory.
+    const std::string resolvedWd = Application::ResolveWorkingDirectoryPath(
+        { (outDir / "Player.exe").string() },
+        (dir.path / "unrelated_cwd").string(),
+        outDir.string());
+    EXPECT_EQ(fs::weakly_canonical(fs::path(resolvedWd)), fs::weakly_canonical(outDir));
+
+    // Switch cwd to outDir (which has ONLY game.pak, NO loose Exported/) and mount in Global VFS!
+    const fs::path prevCwd = fs::current_path();
+    struct RestoreGuard {
+        fs::path prev;
+        ~RestoreGuard() {
+            VirtualFileSystem::Global().ClearMounts();
+            std::error_code ec;
+            fs::current_path(prev, ec);
+        }
+    } restore{ prevCwd };
+
+    fs::current_path(outDir);
+    ASSERT_TRUE(VirtualFileSystem::Global().MountDefaultGamePak(outDir.string()));
+    EXPECT_TRUE(VirtualFileSystem::Global().HasMountedPak());
+    EXPECT_EQ(VirtualFileSystem::Global().MountedPakEntryCount(), rep.pakEntries);
+
+    // 1. Licence & dev hygiene inside game.pak
+    EXPECT_FALSE(VirtualFileSystem::Global().Exists("Exported/Model/backpack.obj"));
+    EXPECT_FALSE(VirtualFileSystem::Global().Exists("Exported/Model/diffuse.jpg"));
+    EXPECT_FALSE(VirtualFileSystem::Global().Exists("Exported/unused_scene.json"));
+    EXPECT_FALSE(VirtualFileSystem::Global().Exists("Exported/build.json"));
+    EXPECT_FALSE(VirtualFileSystem::Global().Exists("Exported/main.json.import"));
+
+    // 2. ProjectSettings loads directly from game.pak
+    ProjectSettings ps;
+    ASSERT_TRUE(ps.Load("Exported/project.json"));
+    EXPECT_TRUE(ps.startupSceneFromBuild);
+    EXPECT_EQ(ps.startupScene, "Exported/main.json");
+    EXPECT_EQ(ps.renderBackend, "Vulkan");
+
+    // 3. SceneSerializer loads the packed scene directly from game.pak
+    Scene scene;
+    AssetManager assets;
+    SceneSerializer ser(scene, assets);
+    ASSERT_TRUE(ser.Load("Exported/main.json")) << "SceneSerializer failed to load scene from game.pak";
+    bool foundHero = false;
+    for (auto [e, nm] : scene.registry.view<Name>().each()) {
+        if (nm.value == "PakHero") foundHero = true;
+    }
+    EXPECT_TRUE(foundHero) << "Packed scene entity missing after VFS load";
+
+    // 4. Shaders (engine fallbacks + project override) & font exist and resolve through VFS
+    std::string fragText, vkUiText;
+    ASSERT_TRUE(VirtualFileSystem::Global().ReadText("Exported/Shaders/frag.glsl", fragText));
+    EXPECT_NE(fragText.find("custom game frag"), std::string::npos);
+    ASSERT_TRUE(VirtualFileSystem::Global().ReadText("Exported/Shaders/sprite2d_vk.slang", vkUiText));
+    EXPECT_NE(vkUiText.find("engine vk ui"), std::string::npos);
+    EXPECT_TRUE(VirtualFileSystem::Global().Exists("Exported/Shaders/vertex.glsl"));
+    EXPECT_TRUE(VirtualFileSystem::Global().Exists("Exported/Fonts/Roboto.ttf"));
+
+    const std::string resolvedSlang = Application::ResolveAssetPath(
+        "Exported/Shaders/sprite2d_vk.slang", outDir.string(), outDir.string());
+    EXPECT_TRUE(fs::is_regular_file(resolvedSlang))
+        << "ResolveAssetPath did not materialize shader from mounted game.pak";
+
+    // 5. UI markup & stylesheet load directly from game.pak (no loose Exported/UI/)
+    ui::UIDocument uiDoc;
+    std::vector<std::string> uiErrors;
+    ASSERT_TRUE(ui::UIMarkup::LoadFileInto(uiDoc, "Exported/UI/menu.cxml", uiErrors))
+        << (uiErrors.empty() ? "" : uiErrors[0]);
+    ui::UIStyleSheet sheet;
+    ASSERT_TRUE(sheet.LoadFromFile("Exported/UI/menu.cstyle"));
+
+    // 6. Model::Decode (Assimp + companion .mtl) and MaterialAsset::Load read directly from game.pak
+    const ModelCPUData decodedCrate = Model::Decode("Exported/Model/crate.obj");
+    ASSERT_TRUE(decodedCrate.valid) << "Model::Decode failed to load OBJ+MTL from mounted game.pak";
+    EXPECT_FALSE(decodedCrate.meshes.empty());
+    MaterialAsset loadedMat;
+    ASSERT_TRUE(MaterialAsset::Load("Exported/Materials/crate.mat", loadedMat));
+    EXPECT_EQ(loadedMat.name, "PakCrateMat");
+    EXPECT_FLOAT_EQ(loadedMat.metallic, 0.75f);
+
+    // 7. C# assembly resolves & materializes from game.pak with companion SDK DLL
+    const std::string resolvedDll = CSharpProject::ResolveDefaultAssemblyPath(
+        outDir.string(), outDir.string());
+    ASSERT_FALSE(resolvedDll.empty()) << "CSharpProject did not resolve GameScripts.dll from game.pak";
+    EXPECT_TRUE(fs::is_regular_file(resolvedDll));
+    EXPECT_TRUE(fs::is_regular_file(fs::path(resolvedDll).parent_path() / "CatSplat.SDK.dll"));
+
+    // 8. Loose file override placed on disk outranks game.pak when mounted together
+    fs::create_directories(outDir / "Exported" / "Shaders");
+    { std::ofstream f(outDir / "Exported" / "Shaders" / "frag.glsl"); f << "// loose hotfix frag"; }
+    VirtualFileSystem::Global().ClearMounts();
+    ASSERT_TRUE(VirtualFileSystem::Global().MountDefaultGamePak(outDir.string()));
+    std::string hotfixText;
+    ASSERT_TRUE(VirtualFileSystem::Global().ReadText("Exported/Shaders/frag.glsl", hotfixText));
+    EXPECT_NE(hotfixText.find("loose hotfix frag"), std::string::npos);
+}
+
+TEST(HardwareProfile, PackageHardwareBuildStripsUnshippedAssetsFromPak) {
+    TempDir dir("cse_test_hw_pkg_licence");
+    const fs::path tmplDir   = dir.path / "template_win";
+    const fs::path cookedDir = dir.path / "cooked";
+    const fs::path outDir    = dir.path / "out_game";
+
+    fs::create_directories(tmplDir);
+    fs::create_directories(cookedDir / "Model");
+    fs::create_directories(cookedDir / "Scenes");
+    { std::ofstream f(tmplDir / "Player.exe", std::ios::binary); f << "MZ_PLAYER"; }
+    { std::ofstream f(tmplDir / "Engine.dll", std::ios::binary); f << "MZ_ENGINE"; }
+    { std::ofstream f(cookedDir / "Scenes" / "level1.json"); f << R"({"version":1,"entities":[]})"; }
+    // Every single entry in Player/unshipped_assets.txt plus dev sidecars must be stripped.
+    static const char* kAllUnshipped[] = {
+        "backpack.obj", "backpack.mtl", "ao.jpg", "diffuse.jpg",
+        "normal.png", "roughness.jpg", "specular.jpg", "source_attribution.txt"
+    };
+    for (const char* name : kAllUnshipped) {
+        std::ofstream f(cookedDir / "Model" / name, std::ios::binary);
+        f << "UNLICENSED";
+    }
+    { std::ofstream f(cookedDir / "build.json"); f << R"({"version":1})"; }
+
+    auto prof = HardwareBuildProfile::PresetWindowsX64Vulkan();
+    prof.templateDir = tmplDir.string();
+    prof.packAssetsIntoPak = true;
+
+    const HardwarePackageReport rep = PackageHardwareBuild(prof, cookedDir.string(), outDir.string());
+    ASSERT_TRUE(rep.ok) << (rep.errors.empty() ? "" : rep.errors[0]);
+    EXPECT_EQ(rep.pakEntries, 1u); // ONLY Scenes/level1.json (all 8 unshipped files + build.json stripped!)
+
+    VirtualFileSystem vfs;
+    ASSERT_TRUE(vfs.MountPak(rep.pakPath));
+    EXPECT_TRUE(vfs.Exists("Scenes/level1.json"));
+    for (const char* name : kAllUnshipped) {
+        EXPECT_FALSE(vfs.Exists(std::string("Model/") + name)) << "Leaked unshipped file: " << name;
+    }
+    EXPECT_FALSE(vfs.Exists("build.json"));
+}

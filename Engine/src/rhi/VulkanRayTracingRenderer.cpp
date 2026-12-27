@@ -1,4 +1,5 @@
 #include "VulkanRayTracingRenderer.h"
+#include "../assets/VFS.h"
 #include "../core/Application.h"
 #include "ShaderCompiler.h"
 #include "../core/Components.h"
@@ -484,6 +485,14 @@ namespace MyCoreEngine {
             } else {
                 stbi_set_flip_vertically_on_load_thread(1);
                 stbiSrc = stbi_load(path.c_str(), &w, &h, &c, 4);
+                if (!stbiSrc) {
+                    std::vector<uint8_t> vfsBytes;
+                    if (VirtualFileSystem::Global().ReadBytes(path, vfsBytes) && !vfsBytes.empty()) {
+                        stbiSrc = stbi_load_from_memory(vfsBytes.data(),
+                                                        static_cast<int>(vfsBytes.size()),
+                                                        &w, &h, &c, 4);
+                    }
+                }
                 src = stbiSrc;
             }
             if (!src || w <= 0 || h <= 0) {
@@ -577,6 +586,14 @@ namespace MyCoreEngine {
                 stbi_set_flip_vertically_on_load_thread(1);
                 int c = 0;
                 out.stbiPtr = stbi_load(p.c_str(), &out.w, &out.h, &c, 4);
+                if (!out.stbiPtr) {
+                    std::vector<uint8_t> vfsBytes;
+                    if (VirtualFileSystem::Global().ReadBytes(p, vfsBytes) && !vfsBytes.empty()) {
+                        out.stbiPtr = stbi_load_from_memory(vfsBytes.data(),
+                                                            static_cast<int>(vfsBytes.size()),
+                                                            &out.w, &out.h, &c, 4);
+                    }
+                }
                 if (!out.stbiPtr || out.w <= 0 || out.h <= 0) {
                     if (out.stbiPtr) stbi_image_free(out.stbiPtr);
                     out.stbiPtr = nullptr;
@@ -688,6 +705,14 @@ namespace MyCoreEngine {
                 stbi_set_flip_vertically_on_load_thread(0); // equirectangular HDR v=0 is zenith (+Y)
                 int w = 0, h = 0, c = 0;
                 float* src = stbi_loadf(targetPath.c_str(), &w, &h, &c, 4);
+                if (!src) {
+                    std::vector<uint8_t> vfsBytes;
+                    if (VirtualFileSystem::Global().ReadBytes(targetPath, vfsBytes) && !vfsBytes.empty()) {
+                        src = stbi_loadf_from_memory(vfsBytes.data(),
+                                                     static_cast<int>(vfsBytes.size()),
+                                                     &w, &h, &c, 4);
+                    }
+                }
                 if (src && w > 0 && h > 0) {
                     const uint32_t outW = std::min<uint32_t>(static_cast<uint32_t>(w), kMaxEnvW);
                     const uint32_t outH = std::min<uint32_t>(static_cast<uint32_t>(h), kMaxEnvH);
