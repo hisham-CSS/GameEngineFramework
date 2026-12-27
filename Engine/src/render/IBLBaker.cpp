@@ -1,5 +1,6 @@
 #include "IBLBaker.h"
 
+#include "../assets/VFS.h"
 #include "../core/PathSandbox.h"
 #include "../core/Shader.h"
 
@@ -250,6 +251,14 @@ namespace MyCoreEngine {
         stbi_set_flip_vertically_on_load(1);
         int w = 0, h = 0, comp = 0;
         float* data = stbi_loadf(hdrPath.c_str(), &w, &h, &comp, 3);
+        if (!data) {
+            std::vector<uint8_t> vfsBytes;
+            if (VirtualFileSystem::Global().ReadBytes(hdrPath, vfsBytes) && !vfsBytes.empty()) {
+                data = stbi_loadf_from_memory(vfsBytes.data(),
+                                              static_cast<int>(vfsBytes.size()),
+                                              &w, &h, &comp, 3);
+            }
+        }
         stbi_set_flip_vertically_on_load(0);
         if (!data) {
             error_ = "could not read HDR '" + hdrPath + "'";

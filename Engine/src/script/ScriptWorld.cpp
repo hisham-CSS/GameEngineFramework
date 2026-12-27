@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "ScriptWorld.h"
 
+#include "../assets/VFS.h"
 #include "../core/Components.h"
 #include "../core/InputMap.h"
 #include "../core/Log.h"
@@ -455,13 +456,18 @@ namespace MyCoreEngine {
         // failure returns false like any unreadable path; Build reports it to
         // the console as "could not read script '<path>'".
         if (!PathIsContained(settings_.scriptDirectory, path, full)) return false;
-        if (!fs::exists(full, ec)) return false;
-        std::ifstream in(full, std::ios::binary);
-        if (!in) return false;
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        out = ss.str();
-        return true;
+        if (fs::exists(full, ec)) {
+            std::ifstream in(full, std::ios::binary);
+            if (!in) return false;
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            out = ss.str();
+            return true;
+        }
+        const std::string vpath = settings_.scriptDirectory.empty()
+            ? path
+            : (settings_.scriptDirectory + "/" + path);
+        return VirtualFileSystem::Global().ReadText(vpath, out);
     }
 
     void ScriptWorld::Build(entt::registry& reg) {

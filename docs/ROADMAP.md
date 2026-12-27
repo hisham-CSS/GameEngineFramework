@@ -1325,13 +1325,7 @@ The first step on any traced item is the failing test.
 - `[x]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow** — 8ac4c18 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater** — e4b58d3 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.1 Hardware-accelerated in-game UI and game modes draw under Vulkan (`Renderer2D::InitRHI` + `sprite2d_vk.slang` + `IRHIBackend::Execute2DOverlayPass` in `Player --vulkan` and `Editor --vulkan` Game view; proven by `tests/test_vulkan_ui.cpp` and `tests/test_rhi.cpp`)** — roadmap/EV2
-
-**Open: what stops a build from working**
-
-- `[ ]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean.** *(M)*
-  With the pak on and loose files off, `HardwareProfile.cpp` packs only
-  `project.json`. No host mounts a pak. (Unlicenced asset stripping in loose
-  exports landed in `a344960`.)
+- `[x]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean** (`ExportHardwarePackage` and `PackageHardwareBuild` stage one deterministic licence-clean asset set including built-in runtime shaders/fonts/icon and rewritten `project.json`, strip `Player/unshipped_assets.txt` and dev sidecars, leave no stray loose `Exported/` in pak-only mode; `Player` mounts `game.pak` via `VirtualFileSystem::Global().MountDefaultGamePak()` and Engine loaders read transparently from mounted `.pak` archives with loose-file override priority; proven by `tests/test_hardware_profile.cpp` and `tests/test_cooked_assets.cpp`) — roadmap/EV2-pak
 
 **Open: what loses work or state**
 

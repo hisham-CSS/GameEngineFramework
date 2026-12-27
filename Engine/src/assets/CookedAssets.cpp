@@ -2,6 +2,7 @@
 
 #include "AssetDatabase.h"
 #include "ImportSettings.h"
+#include "VFS.h"
 #include "../core/JobSystem.h"
 
 #include <nlohmann/json.hpp>
@@ -102,7 +103,9 @@ namespace MyCoreEngine {
 
         bool readAllBytes(const std::string& path, std::vector<uint8_t>& out) {
             std::ifstream in(path, std::ios::binary | std::ios::ate);
-            if (!in) return false;
+            if (!in) {
+                return VirtualFileSystem::Global().ReadBytes(path, out);
+            }
             const std::streamsize sz = in.tellg();
             if (sz < 0) return false;
             in.seekg(0, std::ios::beg);
@@ -250,12 +253,16 @@ namespace MyCoreEngine {
 
     bool MaterialAsset::Load(const std::string& path, MaterialAsset& out, std::string* err) {
         try {
+            std::string text;
             std::ifstream in(path);
-            if (!in) {
+            if (in) {
+                text.assign((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            } else if (!VirtualFileSystem::Global().ReadText(path, text)) {
                 if (err) *err = "cannot open file";
                 return false;
             }
-            json j = json::parse(in);
+            json j = json::parse(text);
             if (!j.is_object()) {
                 if (err) *err = "root is not a JSON object";
                 return false;

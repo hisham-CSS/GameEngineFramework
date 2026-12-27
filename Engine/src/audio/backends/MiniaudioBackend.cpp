@@ -1,4 +1,5 @@
 #include "MiniaudioBackend.h"
+#include "../../core/Application.h"
 
 #include <miniaudio.h> // declarations only; MINIAUDIO_IMPLEMENTATION is in miniaudio_impl.cpp
 
@@ -42,9 +43,10 @@ namespace MyCoreEngine {
     SoundId MiniaudioBackend::play(const std::string& path, const SoundParams& p) {
         if (!impl_->ready) return 0;
         auto* snd = new ma_sound();
+        const std::string resolvedPath = Application::ResolveAssetPath(path);
         // DECODE up front (fine for SFX; music would stream) to avoid per-frame
         // disk hitches during playback.
-        if (ma_sound_init_from_file(&impl_->engine, path.c_str(),
+        if (ma_sound_init_from_file(&impl_->engine, resolvedPath.c_str(),
                                     MA_SOUND_FLAG_DECODE, nullptr, nullptr, snd) != MA_SUCCESS) {
             delete snd;
             std::cerr << "[Audio] failed to load '" << path << "'\n";

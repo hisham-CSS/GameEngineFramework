@@ -9,7 +9,8 @@ Reference for finding, loading, validating, identifying, cooking and archiving a
 | [AssetManager](#assetmanager), [Model decoding](#model-decoding) | yes, both |
 | [AssetIndex](#assetindex), [ImportSettings](#importsettings), [MaterialAsset](#materialasset) | editor only |
 | [Validation](#validation) | through the `AssetCooker` process |
-| [AssetGuid](#assetguid), [AssetDatabase](#assetdatabase), [cooked files](#cookedmeshio-and-cookedtextureio), [paks](#pakwriter-and-pakreader), [VirtualFileSystem](#virtualfilesystem) | no: `AssetCooker`, export packing and tests |
+| [AssetGuid](#assetguid), [AssetDatabase](#assetdatabase), [cooked files](#cookedmeshio-and-cookedtextureio) | `AssetCooker`, export packing and tests (`CookedMeshIO` / `CookedTextureIO` / `MaterialAsset` also read from `VirtualFileSystem::Global()`) |
+| [paks](#pakwriter-and-pakreader), [VirtualFileSystem](#virtualfilesystem) | yes: `Player` mounts `game.pak` at startup and Engine loaders fall back to `VirtualFileSystem::Global()` |
 
 ## AssetManager
 
@@ -382,30 +383,39 @@ The writer keeps every payload in memory until it is destroyed.
 
 ## VirtualFileSystem
 
-Reads one path from a stack of directories and archives. No engine loader uses it. Mount first, then read; mounting is not thread-safe.
+Thread-safe virtual file system reading a path from a priority-ordered stack of loose directories and `.pak` archives. Shipped `Player` executables call `VirtualFileSystem::Global().MountDefaultGamePak()` at boot so pak-only bundles run without a loose `Exported/` folder while loose files still override packed entries at higher priority.
+
+Engine loaders (`ProjectSettings`, `SceneSerializer`, `Shader`, `ShaderCompiler`, `Font`, `UIMarkup`, `UIStyleSheet`, `UITextureCache`, `ScriptWorld`, `CSharpProject`, `Model::Decode`, `IBLBaker`, `VulkanRayTracingRenderer`, `MiniaudioBackend`, `MaterialAsset`, `CookedMeshIO`, `CookedTextureIO`, and `Application::ResolveAssetPath`) consult `VirtualFileSystem::Global()` as a fallback whenever a loose file is absent.
 
 **Header:** `Engine/src/assets/VFS.h`
 
 | Method | Description |
 | --- | --- |
-| `bool MountDirectory(const std::string& diskDir, int priority = 0)` | False if missing |
-| `bool MountPak(const std::string& pakPath, int priority = 0)` | False if it does not open |
-| `void ClearMounts()` | Unmounts everything |
+| `static VirtualFileSystem& Global()` | Process-wide runtime VFS instance |
+| `bool MountDefaultGamePak(const std::string& baseDir = "")` | Mounts `<baseDir>/game.pak` (or cwd/executable dir when empty) under prefix `"Exported"` at priority 0, and mounts `<baseDir>/Exported` at priority 10 when present so loose files override the pak. True iff a `.pak` was mounted |
+| `bool MountDirectory(const std::string& diskDir, int priority = 0, const std::string& mountPrefix = "")` | Mounts a loose directory, optionally scoped under `mountPrefix` (e.g. `"Exported"`). False if missing or prefix unsafe |
+| `bool MountPak(const std::string& pakPath, int priority = 0, const std::string& mountPrefix = "")` | Mounts a `.pak` archive, optionally scoped under `mountPrefix`. False if unreadable or prefix unsafe |
+| `void ClearMounts()` | Unmounts everything and removes any materialized temporary cache directory |
+| `bool HasMountedPak() const` | True when at least one `.pak` archive is mounted |
+| `std::size_t MountedPakEntryCount() const` | Total entry count across all mounted `.pak` archives |
+| `std::vector<std::string> ListFiles(const std::string& virtualPrefix = "") const` | Sorted, deduplicated virtual paths matching `virtualPrefix` across all mounts |
 | `bool Exists(const std::string& virtualPath) const` | In any mount |
 | `bool ReadBytes(const std::string& virtualPath, std::vector<uint8_t>& out) const` | From the highest-priority mount that has it. Equal priorities: first mounted wins. A corrupt pak entry returns false without trying the next mount |
 | `bool ReadText(const std::string& virtualPath, std::string& out) const` | Same, as a string |
+| `bool ResolveToDiskPath(const std::string& virtualPath, std::string& outDiskPath) const` | Returns the loose disk path when backed by a directory mount, or materializes a pak entry into a private per-VFS temp cache directory for disk-path APIs (Assimp, miniaudio) |
+| `bool MaterializeDirectory(const std::string& virtualDirPrefix, std::string& outDiskDir) const` | Extracts all files under `virtualDirPrefix` into the private per-VFS temp cache directory so companion files (`.mtl`/`.bin`/textures or `GameScripts.dll` + `CatSplat.SDK.dll`) sit beside each other on disk. Cleaned up by `ClearMounts()` and `~VirtualFileSystem()` |
 | `bool ReadBytesByGuid(const AssetGuid& guid, std::vector<uint8_t>& out) const` | Paks only; directories have no GUIDs here |
 | `static std::string NormalizePath(const std::string& path)` | Same as `AssetDatabase::NormalizeRelativePath` |
 
 ```cpp
 using namespace MyCoreEngine;
 PakWriter writer;
-writer.AddDirectory("Cooked", "Exported");
+writer.AddDirectory("Cooked");
 writer.WriteToFile("game.pak");
 
 VirtualFileSystem vfs;
-vfs.MountPak("game.pak", 0);
-vfs.MountDirectory("patch", 10);          // loose files override the pak
+vfs.MountPak("game.pak", 0, "Exported");
+vfs.MountDirectory("patch", 10, "Exported"); // loose files override the pak
 
 std::string scene;
 if (!vfs.ReadText("Exported/scene.json", scene)) { /* not found or corrupt */ }

@@ -6,6 +6,7 @@
 #include "Scene.h"
 #include "Shader.h"
 #include "WindowIcon.h"
+#include "../assets/VFS.h"
 
 #include <chrono>
 #include <filesystem>
@@ -117,18 +118,21 @@ namespace MyCoreEngine
 			}
 		}
 
-		// 2. Keep current working directory when Exported/ is already here.
+		auto hasRuntimeContent = [&](const fs::path& dir) -> bool {
+			return fs::is_directory(dir / "Exported", ec) ||
+			       fs::is_regular_file(dir / "game.pak", ec);
+		};
+
+		// 2. Keep current working directory when Exported/ or game.pak is already here.
 		if (!currentDir.empty()) {
-			const fs::path curExported = fs::path(currentDir) / "Exported";
-			if (fs::is_directory(curExported, ec)) {
+			if (hasRuntimeContent(fs::path(currentDir))) {
 				return {};
 			}
 		}
 
-		// 3. Fallback to the executable's directory when it ships Exported/.
+		// 3. Fallback to the executable's directory when it ships Exported/ or game.pak.
 		if (!exeDir.empty()) {
-			const fs::path exeExported = fs::path(exeDir) / "Exported";
-			if (fs::is_directory(exeExported, ec)) {
+			if (hasRuntimeContent(fs::path(exeDir))) {
 				const fs::path canon = fs::weakly_canonical(fs::path(exeDir), ec);
 				return (ec ? fs::path(exeDir) : canon).string();
 			}
@@ -193,6 +197,13 @@ namespace MyCoreEngine
 		if (!engBase.empty()) {
 			const fs::path engCand = engBase / rel;
 			if (fs::exists(engCand, ec)) return engCand.string();
+		}
+
+		// 3. Fallback to mounted runtime VFS (.pak archives) — materializes to
+		//    a private temp file for APIs that require a disk path.
+		std::string vfsDiskPath;
+		if (VirtualFileSystem::Global().ResolveToDiskPath(relativePath, vfsDiskPath)) {
+			return vfsDiskPath;
 		}
 		return relativePath;
 	}

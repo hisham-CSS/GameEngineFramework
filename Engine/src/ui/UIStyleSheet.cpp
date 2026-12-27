@@ -1,6 +1,7 @@
 #include "UIStyleSheet.h"
 #include "UIAssetPath.h"
 #include "UIElement.h"
+#include "../assets/VFS.h"
 #include "../core/PathSandbox.h"
 
 #include <algorithm>
@@ -961,12 +962,14 @@ bool UIStyleSheet::LoadFromFile(const std::string& path) {
         errors_ = { "rejected stylesheet path outside the project: '" + path + "'" };
         return false;
     }
+    std::string text;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    if (in) {
+        text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    } else if (!VirtualFileSystem::Global().ReadText(path, text)) {
         errors_ = { "cannot open '" + path + "'" };
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return ParseString(text, path);
 }
 

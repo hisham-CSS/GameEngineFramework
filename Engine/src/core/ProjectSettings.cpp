@@ -1,4 +1,5 @@
 #include "ProjectSettings.h"
+#include "../assets/VFS.h"
 
 #include <nlohmann/json.hpp>
 
@@ -9,8 +10,14 @@
 namespace MyCoreEngine {
 
     bool ProjectSettings::Load(const std::string& path) {
+        std::string text;
         std::ifstream in(path);
-        if (!in.is_open()) return true; // no file yet: defaults stand
+        if (in.is_open()) {
+            text.assign((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        } else if (!VirtualFileSystem::Global().ReadText(path, text)) {
+            return true; // no file on disk or in mounted pak: defaults stand
+        }
 
         // Convert into LOCALS and commit only once every field has converted.
         // Assigning straight into *this left a HALF-POPULATED object behind on
@@ -28,7 +35,7 @@ namespace MyCoreEngine {
         std::string newRenderBackend = renderBackend;
         bool        newEnableRT      = enableRayTracing;
         try {
-            nlohmann::json root = nlohmann::json::parse(in);
+            nlohmann::json root = nlohmann::json::parse(text);
             newStartupScene = root.value("startupScene", startupScene);
             newMasterVolume = std::clamp(root.value("masterVolume", masterVolume), 0.0f, 1.0f);
             // ABSENT MEANS FALSE, which is what makes this backward compatible

@@ -3,6 +3,7 @@
 #include "UITextureCache.h"
 
 #include "UIAssetPath.h"
+#include "../assets/VFS.h"
 #include "../rhi/IRHIBackend.h"
 
 #include "stb_image.h"
@@ -57,6 +58,14 @@ const UITextureCache::Entry& UITextureCache::Get(int assetPathId) {
     // every image upside down.
     stbi_set_flip_vertically_on_load(0);
     unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &comp, 4);
+    if (!pixels) {
+        std::vector<uint8_t> vfsBytes;
+        if (VirtualFileSystem::Global().ReadBytes(path, vfsBytes) && !vfsBytes.empty()) {
+            pixels = stbi_load_from_memory(vfsBytes.data(),
+                                           static_cast<int>(vfsBytes.size()),
+                                           &w, &h, &comp, 4);
+        }
+    }
     if (!pixels || w <= 0 || h <= 0) {
         const char* why = stbi_failure_reason();
         errors_.push_back("background-image: cannot load '" + path + "'" +

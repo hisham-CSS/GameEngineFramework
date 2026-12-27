@@ -249,7 +249,9 @@ public:
         const bool fromCommandLine = !cliScene.empty();
         std::error_code feEc;
         const bool titleFrontEndExists =
-            !titleFrontEnd.empty() && std::filesystem::is_regular_file(titleFrontEnd, feEc);
+            !titleFrontEnd.empty() &&
+            (std::filesystem::is_regular_file(titleFrontEnd, feEc) ||
+             VirtualFileSystem::Global().Exists(titleFrontEnd));
         const std::string scenePath = ProjectSettings::ResolveBootScenePath(
             cliScene, titleFrontEnd, settings, titleFrontEndExists);
 
@@ -266,7 +268,8 @@ public:
                 std::cout << "PLAYER: title front end '" << titleFrontEnd
                           << "' not present in this project; booting '" << scenePath << "'." << std::endl;
             } else if (settings.startupScene != titleFrontEnd &&
-                       std::ifstream(ProjectSettings::DefaultPath()).good()) {
+                       (std::ifstream(ProjectSettings::DefaultPath()).good() ||
+                        VirtualFileSystem::Global().Exists(ProjectSettings::DefaultPath()))) {
                 std::cout << "PLAYER: " << ProjectSettings::DefaultPath()
                           << " asks for '" << settings.startupScene
                           << "', but this build links a title and the title's front end "
@@ -762,10 +765,22 @@ public:
             RunLoop(scene, *shader); // ESC or window close exits
             modes_.Leave();
         }
+        scripts_.Clear();
+        audio_.Clear();
+        VirtualFileSystem::Global().ClearMounts();
     }
 };
 
 MyCoreEngine::Application* MyCoreEngine::CreateApplication() {
+    // Mount game.pak (when present beside the working directory / executable)
+    // BEFORE reading ProjectSettings so pak-only bundles honour renderBackend
+    // and startupScene without needing a loose Exported/ folder on disk.
+    if (VirtualFileSystem::Global().MountDefaultGamePak()) {
+        std::cout << "PLAYER: mounted game.pak ("
+                  << VirtualFileSystem::Global().MountedPakEntryCount()
+                  << " entries)." << std::endl;
+    }
+
     bool wantNativeVulkan = false;
     bool cliOverride = false;
     for (const auto& arg : Application::StartupCommandLine()) {

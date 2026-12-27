@@ -218,7 +218,7 @@ A profile is mostly a label today. These fields change the output:
 
 These are only recorded in the manifest: `textureFormat`, `maxTextureDimension`, `defaultQuality`, `fallbackGraphicsAPI` and `packageFormat`. The output is always a plain folder. No zip, tarball or AppImage is made. `stripAssimp` removes nothing.
 
-**Nothing reads `game.pak` at run time.** The player and the engine load loose files. `VirtualFileSystem::MountPak` is called only by tests. Keep **Loose Exported/** ticked, because a package with only `game.pak` cannot start.
+**`Player` mounts `game.pak` at startup.** `CreateApplication()` calls `VirtualFileSystem::Global().MountDefaultGamePak()` before loading `ProjectSettings`, mounting `game.pak` under `"Exported"` at priority 0 and any loose `Exported/` directory at priority 10. Unticking **Loose Exported/** while **Pack game.pak** is enabled produces a complete, licence-clean pak-only bundle with no stray `Exported/` folder; keeping **Loose Exported/** ticked ships both and lets loose files override packed entries.
 
 ## Which targets run
 
@@ -255,7 +255,7 @@ Builds/
   .csebuild               Build only
   Play.bat                exporters only
   hardware_manifest.json  exporters only
-  game.pak                Export Build, optional, unused at run time
+  game.pak                Export Build, optional; mounted by Player at boot
 ```
 
 The CMake route fills `Exported/` twice: first from the source tree, then from the runtime folder where the editor saves. The second layer wins, so your saved scenes ship. Run the build from the configuration you authored in.

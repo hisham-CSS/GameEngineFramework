@@ -111,6 +111,47 @@ TEST(VfsPak, PackReadChecksumAndMountPriorityOverlay) {
     EXPECT_FALSE(vfs.Exists("../escape.txt"));
 }
 
+TEST(VfsPak, MountPrefixListFilesMaterializeAndCleanup) {
+    TempDir dir("cse_test_vfs_prefix");
+    const std::string pakPath = (dir.path / "game.pak").string();
+
+    PakWriter writer;
+    const std::string txt = "mounted-under-exported";
+    writer.AddMemory("UI/hud.cxml", std::vector<uint8_t>(txt.begin(), txt.end()));
+    writer.AddMemory("Scripts/bin/GameScripts.dll", { 'M', 'Z', 0x01, 0x02 });
+    writer.AddMemory("Scripts/bin/CatSplat.SDK.dll", { 'M', 'Z', 0x03, 0x04 });
+    ASSERT_TRUE(writer.WriteToFile(pakPath));
+
+    VirtualFileSystem vfs;
+    ASSERT_TRUE(vfs.MountPak(pakPath, /*priority=*/0, "Exported"));
+    EXPECT_TRUE(vfs.HasMountedPak());
+    EXPECT_EQ(vfs.MountedPakEntryCount(), 3u);
+    EXPECT_TRUE(vfs.Exists("Exported/UI/hud.cxml"));
+    EXPECT_FALSE(vfs.Exists("UI/hud.cxml")); // prefix must match
+    EXPECT_FALSE(vfs.Exists("Exported/../escape.txt"));
+
+    std::string readOut;
+    ASSERT_TRUE(vfs.ReadText("Exported/UI/hud.cxml", readOut));
+    EXPECT_EQ(readOut, txt);
+
+    const auto listed = vfs.ListFiles("Exported/Scripts/bin");
+    ASSERT_EQ(listed.size(), 2u);
+
+    std::string matFile;
+    ASSERT_TRUE(vfs.ResolveToDiskPath("Exported/UI/hud.cxml", matFile));
+    EXPECT_TRUE(fs::is_regular_file(matFile));
+
+    std::string matDir;
+    ASSERT_TRUE(vfs.MaterializeDirectory("Exported/Scripts/bin", matDir));
+    EXPECT_TRUE(fs::is_regular_file(fs::path(matDir) / "GameScripts.dll"));
+    EXPECT_TRUE(fs::is_regular_file(fs::path(matDir) / "CatSplat.SDK.dll"));
+
+    const fs::path cacheFilePath(matFile);
+    vfs.ClearMounts();
+    EXPECT_FALSE(vfs.HasMountedPak());
+    EXPECT_FALSE(fs::exists(cacheFilePath)) << "ClearMounts() leaked materialized cache file";
+}
+
 TEST(CookedAssets, CookedMeshRoundTripsGeometryLodsSkinSkeletonAndClips) {
     ModelCPUData src;
     src.valid = true;

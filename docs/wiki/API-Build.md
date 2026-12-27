@@ -327,7 +327,7 @@ No host saves or loads profile files. The editor always starts from the four pre
 | `startupScene` | empty | Empty means the first included scene, then the project's own |
 | `includedScenes` | empty | Allow list. Empty keeps every scene |
 | `scriptWasmPath` | empty | Added to `game.pak` as `Scripts/game.wasm` |
-| `includeLooseAssets` | true | Copy `Exported/`. The player needs this |
+| `includeLooseAssets` | true | Also copy loose `Exported/`. Optional when `packAssetsIntoPak` is true; `Player` mounts `game.pak` directly |
 | `writeLaunchScript` | true | Write `Play.bat` or `play.sh` |
 
 | `HardwarePackageReport` field | Meaning |

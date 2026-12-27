@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -74,14 +75,44 @@ namespace MyCoreEngine {
 
     class ENGINE_API VirtualFileSystem {
     public:
+        VirtualFileSystem() = default;
+        ~VirtualFileSystem();
+        VirtualFileSystem(const VirtualFileSystem&) = delete;
+        VirtualFileSystem& operator=(const VirtualFileSystem&) = delete;
+
+        // Process-wide runtime VFS mounted by shipped hosts (Player) when
+        // game.pak is present, and consulted as a fallback by Engine loaders.
+        static VirtualFileSystem& Global();
+
+        // Mounts `<baseDir>/game.pak` at mountPrefix "Exported" (priority 0)
+        // and, when `<baseDir>/Exported` exists on disk, mounts it at priority
+        // 10 so loose files always override pak entries. Returns true iff a
+        // .pak archive was mounted.
+        bool MountDefaultGamePak(const std::string& baseDir = "");
+
         // Higher priority wins when the same virtual path exists in multiple mounts.
-        bool MountDirectory(const std::string& diskDir, int priority = 0);
-        bool MountPak(const std::string& pakPath, int priority = 0);
+        // Optional `mountPrefix` (e.g. "Exported") lets a mount whose internal
+        // paths are rooted at Exported/ answer queries prefixed with "Exported/".
+        bool MountDirectory(const std::string& diskDir, int priority = 0,
+                            const std::string& mountPrefix = "");
+        bool MountPak(const std::string& pakPath, int priority = 0,
+                      const std::string& mountPrefix = "");
         void ClearMounts();
+
+        bool HasMountedPak() const;
+        std::size_t MountedPakEntryCount() const;
+        std::vector<std::string> ListFiles(const std::string& virtualPrefix = "") const;
 
         bool Exists(const std::string& virtualPath) const;
         bool ReadBytes(const std::string& virtualPath, std::vector<uint8_t>& out) const;
         bool ReadText(const std::string& virtualPath, std::string& out) const;
+
+        // Materializes a single virtual file (or all files under a virtual
+        // directory prefix) into a private per-VFS temp cache directory on disk
+        // for native APIs that require filesystem paths (CoreCLR, Assimp,
+        // miniaudio). Cleaned up automatically by ClearMounts() / destructor.
+        bool ResolveToDiskPath(const std::string& virtualPath, std::string& outDiskPath) const;
+        bool MaterializeDirectory(const std::string& virtualDirPrefix, std::string& outDiskDir) const;
 
         // Resolves a GUID across all mounted .pak archives.
         bool ReadBytesByGuid(const AssetGuid& guid, std::vector<uint8_t>& out) const;
@@ -92,11 +123,22 @@ namespace MyCoreEngine {
         struct Mount {
             int                        priority = 0;
             bool                       isPak = false;
+            std::string                prefix; // normalized optional mount prefix (e.g. "Exported")
             std::string                diskDir;
             std::shared_ptr<PakReader> pak;
         };
+        mutable std::mutex mutex_;
         std::vector<Mount> mounts_;
-        void sortMounts_();
+        mutable std::string materializeRoot_;
+        void sortMountsLocked_();
+        void cleanupMaterializedLocked_();
+        bool stripPrefix_(const Mount& m, const std::string& normPath, std::string& outRel) const;
+        std::string ensureMaterializeRootLocked_() const;
+        bool readBytesLocked_(const std::string& normPath, std::vector<uint8_t>& out) const;
+        std::vector<std::string> listFilesLocked_(const std::string& normPrefix) const;
+        bool writeMaterializedFileLocked_(const std::string& normPath,
+                                          const std::vector<uint8_t>& bytes,
+                                          std::string& outDiskPath) const;
     };
 
 } // namespace MyCoreEngine

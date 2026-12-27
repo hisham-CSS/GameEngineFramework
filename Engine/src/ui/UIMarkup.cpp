@@ -4,6 +4,7 @@
 
 #include "UIElement.h"
 #include "UIStyleSheet.h"
+#include "../assets/VFS.h"
 #include "../core/PathSandbox.h"
 
 #include <pugixml.hpp>
@@ -1155,12 +1156,14 @@ bool UIMarkup::LoadFileInto(UIDocument& doc, const std::string& path,
         return false;
     }
 
+    std::string text;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    if (in) {
+        text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    } else if (!VirtualFileSystem::Global().ReadText(path, text)) {
         errors.push_back("cannot open '" + path + "'");
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return LoadInto(doc, text, errors, path, outRepeats, outTabs);
 }
 

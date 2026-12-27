@@ -1,4 +1,5 @@
 #include "ShaderCompiler.h"
+#include "../assets/VFS.h"
 
 #include <fstream>
 #include <sstream>
@@ -22,18 +23,21 @@ namespace MyCoreEngine {
                                                     const std::string& entryPoint,
                                                     ShaderStage stage,
                                                     ShaderBytecodeFormat target) {
+        std::string sourceCode;
         std::ifstream in(filePath, std::ios::binary);
-        if (!in) {
+        if (in) {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            sourceCode = ss.str();
+        } else if (!VirtualFileSystem::Global().ReadText(filePath, sourceCode)) {
             ShaderCompileResult r;
             r.format = target;
             r.diagnostics = "Failed to open shader file: " + filePath;
             return r;
         }
-        std::ostringstream ss;
-        ss << in.rdbuf();
         ShaderCompileRequest req;
         req.sourceName = filePath;
-        req.sourceCode = ss.str();
+        req.sourceCode = std::move(sourceCode);
         req.entryPoint = entryPoint;
         req.stage = stage;
         req.target = target;
