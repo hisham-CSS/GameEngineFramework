@@ -159,7 +159,7 @@ target_compile_definitions(Editor PRIVATE GLFW_INCLUDE_NONE)
 # EditorApplication::buildEnvironmentProblem_ notices and the Build Settings
 # panel says "reconfigure with CMake" instead of failing further in.
 target_compile_definitions(Editor PRIVATE
-    CSE_ENGINE_VERSION="${CSE_ENGINE_VERSION}"
+    CSE_ENGINE_VERSION="${CSE_EFFECTIVE_ENGINE_VERSION}"
 )
 
 if (NOT CSE_REDISTRIBUTABLE)

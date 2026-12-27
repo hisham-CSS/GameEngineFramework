@@ -37,7 +37,7 @@ if (WIN32)
 endif()
 
 target_compile_definitions(Launcher PRIVATE
-    CSE_ENGINE_VERSION="${CSE_ENGINE_VERSION}"
+    CSE_ENGINE_VERSION="${CSE_EFFECTIVE_ENGINE_VERSION}"
 )
 if (NOT CSE_REDISTRIBUTABLE)
     target_compile_definitions(Launcher PRIVATE

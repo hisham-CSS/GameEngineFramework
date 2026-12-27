@@ -568,6 +568,8 @@ if (WIN32)
 endif()
 add_test(NAME test_hub_updater COMMAND $<TARGET_FILE:test_hub_updater>)
 set_tests_properties(test_hub_updater PROPERTIES TIMEOUT 30)
+add_test(NAME test_resolve_engine_version
+    COMMAND ${CMAKE_COMMAND} -DCSE_TEST_RESOLVE_VERSION=ON -P "${CMAKE_SOURCE_DIR}/cmake/ResolveEngineVersion.cmake")
 engine_test(test_standalone_distribution)
 target_sources(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src/OsShell.cpp)
 target_include_directories(test_standalone_distribution PRIVATE ${CMAKE_SOURCE_DIR}/Editor/src)
