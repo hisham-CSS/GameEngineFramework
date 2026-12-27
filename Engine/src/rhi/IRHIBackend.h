@@ -70,6 +70,12 @@ namespace MyCoreEngine {
         virtual bool DispatchCompute(const RHIComputeDispatchDesc& /*desc*/) {
             return false;
         }
+        // Composites batched 2D UI / game-mode quads directly onto `desc.targetTexture`
+        // using hardware alpha blending and top-left scissor rects (preserving existing
+        // pixels unless `desc.clearTarget` is true).
+        virtual bool Execute2DOverlayPass(const RHI2DOverlayPassDesc& /*desc*/) {
+            return false;
+        }
         virtual bool ReadbackTextureRGBA8(RHITextureHandle /*tex*/,
                                           uint32_t /*width*/,
                                           uint32_t /*height*/,

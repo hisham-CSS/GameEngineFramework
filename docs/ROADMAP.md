@@ -1324,16 +1324,10 @@ The first step on any traced item is the failing test.
 - `[x]` **EV2.18 Source-free Engine & standalone project runtime (also closes EV2.2, EV2.4, EV2.9)** — a344960 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.19 Redistributable Hub, Engine, and Platformer sample packaging + GitHub Release workflow** — 8ac4c18 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater** — e4b58d3 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
+- `[x]` **EV2.1 Hardware-accelerated in-game UI and game modes draw under Vulkan (`Renderer2D::InitRHI` + `sprite2d_vk.slang` + `IRHIBackend::Execute2DOverlayPass` in `Player --vulkan` and `Editor --vulkan` Game view; proven by `tests/test_vulkan_ui.cpp` and `tests/test_rhi.cpp`)** — roadmap/EV2
 
 **Open: what stops a build from working**
 
-- `[ ]` **EV2.1 The in-game UI and game modes draw under Vulkan.** *(M)* Observed:
-  `Player --vulkan` shows the title's menu scene with no menu and logs nothing,
-  because the `SetUIDraw` callback in `Player/src/PlayerMain.cpp` belongs to the
-  OpenGL renderer. The checked-in `project.json` asks for Vulkan and a build sets
-  `startupSceneFromBuild`, so an exported fighter meets this by default. Until it
-  is done the Player should at least say so. Done when a `gl`-class test
-  reads UI pixels back from the Vulkan path.
 - `[ ]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean.** *(M)*
   With the pak on and loose files off, `HardwareProfile.cpp` packs only
   `project.json`. No host mounts a pak. (Unlicenced asset stripping in loose

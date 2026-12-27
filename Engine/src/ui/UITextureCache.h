@@ -24,6 +24,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace MyCoreEngine { class IRHIBackend; }
+
 namespace MyCoreEngine::ui {
 
     class ENGINE_API UITextureCache {
@@ -31,9 +33,15 @@ namespace MyCoreEngine::ui {
         UITextureCache() = default;
         UITextureCache(const UITextureCache&) = delete;
         UITextureCache& operator=(const UITextureCache&) = delete;
-        // Frees every texture. MUST run while the GL context is still current;
-        // the host owns this object and therefore owns that ordering.
+        // Frees every texture. MUST run while the GL context (or bound RHI
+        // backend) is still alive; the host owns this object and therefore
+        // owns that ordering.
         ~UITextureCache();
+
+        // Routes subsequent lazy texture uploads through `rhi` instead of
+        // OpenGL (pass nullptr to return to OpenGL). Clears existing entries
+        // when switching backends. `rhi` must outlive Clear() / ~UITextureCache().
+        void SetRHIBackend(IRHIBackend* rhi);
 
         struct Entry {
             unsigned  texture = 0;    // 0 = unavailable (missing, or failed to decode)
@@ -56,6 +64,7 @@ namespace MyCoreEngine::ui {
         std::size_t size() const { return entries_.size(); }
 
     private:
+        IRHIBackend*                   rhi_ = nullptr;
         std::unordered_map<int, Entry> entries_;
         std::vector<std::string>       errors_;
     };

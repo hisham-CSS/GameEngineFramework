@@ -12,6 +12,7 @@
 // path would remove the limit; msdfgen is available in vcpkg if it ever earns
 // its complexity.)
 #include "../core/Core.h"
+#include "../rhi/RHITypes.h"
 
 #include <glm/glm.hpp>
 
@@ -21,6 +22,8 @@
 #include <vector>
 
 namespace MyCoreEngine {
+
+    class IRHIBackend;
 
     // The size both hosts bake the UI font at, and therefore the unit that
     // `font-scale` in a .cstyle multiplies: 0.375 is 18px, 1.0 is 48px.
@@ -66,6 +69,10 @@ namespace MyCoreEngine {
         // The path is NOT sandboxed here: like every other asset loader, callers
         // that take a path from scene content must run PathIsContained first.
         bool LoadFromFile(const std::string& ttfPath, float pixelHeight);
+        // Same TrueType glyph bake as LoadFromFile, uploaded as an RGBA8
+        // (1,1,1,coverage) texture on `rhi` so text renders without an OpenGL
+        // context. `rhi` must outlive Release() / ~Font().
+        bool LoadFromFileRHI(IRHIBackend* rhi, const std::string& ttfPath, float pixelHeight);
         void Release();
         bool IsValid() const { return atlasTex_ != 0; }
 
@@ -179,7 +186,12 @@ namespace MyCoreEngine {
         static void AppendUTF8(std::string& out, std::uint32_t codepoint);
 
     private:
+        bool bakeFromFile_(const std::string& ttfPath, float pixelHeight,
+                           std::vector<unsigned char>& outBitmap);
+
         std::unordered_map<std::uint32_t, Glyph> glyphs_;
+        IRHIBackend*     rhi_ = nullptr;
+        RHITextureHandle rhiAtlasTex_{};
         unsigned atlasTex_ = 0;
         int   atlasW_ = 0, atlasH_ = 0;
         float ascent_ = 0.0f, descent_ = 0.0f, lineHeight_ = 0.0f;

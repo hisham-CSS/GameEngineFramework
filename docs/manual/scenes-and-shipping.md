@@ -239,7 +239,7 @@ The file lives next to the assets specifically so it ships inside the packaged b
 
 Both write into the same output directory as the Editor, so a scene saved in the editor is immediately runnable in the player.
 
-`--vulkan` and `--opengl` choose the renderer ahead of `project.json`, and `--project <dir>` chooses the project folder. The steps below are the OpenGL path. The Vulkan path loads the same scene and runs the same physics, scripts and audio, but draws no in-game UI and no game modes, so steps 1 and 8 have no visible effect there.
+`--vulkan` and `--opengl` choose the renderer ahead of `project.json`, and `--project <dir>` chooses the project folder. Both paths run the same scene, physics, scripts, audio, in-game UI documents, and game modes (OpenGL draws UI via `UIPass`; native Vulkan composites the same UI and modes onto `VulkanRayTracingRenderer::OutputTexture()` via `Renderer2D::InitRHI` and `Exported/Shaders/sprite2d_vk.slang`).
 
 Boot sequence:
 

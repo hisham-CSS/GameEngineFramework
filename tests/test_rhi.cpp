@@ -99,3 +99,43 @@ TEST(RHI, NullBackendResourceLifecycleAndRtCapabilityGuard) {
     rhi->Shutdown();
     EXPECT_FALSE(rhi->IsInitialized());
 }
+
+TEST(RHI, Sprite2DVkSlangCompilesAllFourStagesAndNullBackendRejects2DOverlay) {
+    // 1. Null/nullptr guards must fail cleanly without touching OpenGL.
+    Renderer2D r2d;
+    EXPECT_FALSE(r2d.InitRHI(nullptr));
+    EXPECT_FALSE(r2d.IsReady());
+    EXPECT_FALSE(r2d.IsRHIMode());
+
+    Font font;
+    EXPECT_FALSE(font.LoadFromFileRHI(nullptr, "Exported/Fonts/Roboto.ttf", kUIFontAtlasPixels));
+    EXPECT_FALSE(font.IsValid());
+
+    RegisterBuiltinRHIBackends();
+    auto nullRhi = CreateRHIBackend("Null");
+    ASSERT_NE(nullRhi, nullptr);
+    ASSERT_TRUE(nullRhi->Initialize());
+    RHI2DOverlayPassDesc dummyPass{};
+    EXPECT_FALSE(nullRhi->Execute2DOverlayPass(dummyPass));
+    nullRhi->Shutdown();
+
+    // 2. Unified 2D Vulkan Slang module must compile all 4 entry points to SPIR-V
+    //    (runs on headless Windows & Linux CI without a GPU).
+    if (ShaderCompiler::IsAvailable()) {
+        const std::string slangPath =
+            std::string(CSE_REPO_ROOT) + "/Editor/src/Exported/Shaders/sprite2d_vk.slang";
+        struct StageCheck { const char* entry; ShaderStage stage; };
+        const StageCheck checks[] = {
+            { "plainVert", ShaderStage::Vertex },
+            { "plainFrag", ShaderStage::Fragment },
+            { "boxVert",   ShaderStage::Vertex },
+            { "boxFrag",   ShaderStage::Fragment },
+        };
+        for (const auto& c : checks) {
+            const ShaderCompileResult res = ShaderCompiler::CompileFile(
+                slangPath, c.entry, c.stage, ShaderBytecodeFormat::SPIRV);
+            EXPECT_TRUE(res.ok) << c.entry << ": " << res.diagnostics;
+            EXPECT_FALSE(res.bytecode.empty()) << c.entry;
+        }
+    }
+}

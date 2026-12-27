@@ -402,3 +402,25 @@ TEST(HubModelTest, ProbeReadsEngineManifestAndScriptingSubdirAndExportStripsDevF
     (void)sum;
 #endif
 }
+
+TEST(HubModelTest, LocalSourceBuildManifestUpdatesVersionWhilePreservingPresetIds) {
+    ScopedTempDir tmp;
+    const fs::path repo = tmp.path / "repo";
+    const fs::path relBin = repo / "out" / "build" / "x64-relwithdebinfo" / "build" / "bin" / "RelWithDebInfo";
+    const fs::path dbgBin = repo / "out" / "build" / "x64-debug" / "build" / "bin" / "Debug";
+    for (const fs::path& dir : { relBin, dbgBin }) {
+        writeDummyFile(dir / kEditorBin, "EDITOR");
+        writeDummyFile(dir / "engine_manifest.json",
+                       R"({"schemaVersion":1,"version":"2.0.3-dev.2","channel":"local"})");
+    }
+
+    hub::HubModel model;
+    ASSERT_EQ(model.DiscoverLocalInstalls({}, repo), 2);
+    ASSERT_EQ(model.installs().size(), 2u);
+    for (const auto& inst : model.installs()) {
+        EXPECT_EQ(inst.version, "2.0.3-dev.2");
+        EXPECT_EQ(inst.channel, "local");
+        EXPECT_NE(inst.id.find("x64-"), std::string::npos) << inst.id;
+    }
+    EXPECT_NE(model.installs()[0].id, model.installs()[1].id);
+}

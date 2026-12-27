@@ -225,7 +225,7 @@ The **Game** window renders the scene through the *camera entities*, using its o
 
 If the panel is closed or collapsed, the whole second render is skipped.
 
-> **Gotcha:** the ray-traced Game view shows the 3D scene only. The game's UI and game modes are drawn by the OpenGL path, so turn **Vulkan RT** off to see a HUD or the fighting game's menu.
+> **Note:** In native Vulkan (`Editor --vulkan`), the ray-traced Game view composites in-game UI documents and active game modes directly onto the Vulkan texture. In an **OpenGL** Editor window with the Game panel's **Vulkan RT** box ticked, HUDs pause while Vulkan RT replaces the OpenGL pass (run `Editor --vulkan` or untick **Vulkan RT** to preview HUDs).
 
 ### Who owns the keyboard
 

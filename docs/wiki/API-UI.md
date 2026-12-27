@@ -24,15 +24,19 @@ Everything here is main-thread only. Entries marked **GL** need a current OpenGL
 
 ## Renderer2D
 
-Batched 2D quads, sprites, boxes and text. It knows nothing about UI. Namespace `MyCoreEngine`. **GL**
+Batched 2D quads, sprites, boxes and text. It knows nothing about UI. Namespace `MyCoreEngine`.
+Supports both OpenGL (`Init`) and Vulkan/RHI (`InitRHI`).
 
 **Header:** `Engine/src/render2d/Renderer2D.h`
 
 | Member | What it does |
 |---|---|
-| `bool Init()` | Compiles shaders from `Exported/Shaders/` (relative to the working directory) and creates buffers. False if the sprite shader fails. A missing box shader is not a failure |
-| `void Shutdown()` | Deletes the GL objects |
-| `bool IsReady() const` | True after a successful `Init` |
+| `bool Init()` | Compiles GL shaders from `Exported/Shaders/` (relative to the working directory) and creates GL buffers. False if the sprite shader fails. A missing box shader is not a failure |
+| `bool InitRHI(IRHIBackend* rhi, const std::string& slangPath = "Exported/Shaders/sprite2d_vk.slang")` | Compiles `sprite2d_vk.slang` to SPIR-V and allocates a 1x1 white RHI texture without an OpenGL context. Caller retains ownership of `rhi`, which must outlive `Shutdown()` |
+| `void SetRHITarget(RHITextureHandle target, bool clearOnFirstFlush = false, const glm::vec4& clearColor = ...)` | Selects the Vulkan/RHI render-target texture for subsequent `Begin*..End` frames; optional one-shot clear on the first flush preserves multi-pass modes (`BeginScreen -> BeginWorld -> BeginScreen`) |
+| `void Shutdown()` | Deletes the GL or RHI objects |
+| `bool IsReady() const` | True after a successful `Init` or `InitRHI` |
+| `bool IsRHIMode() const` | True when initialized via `InitRHI` |
 | `void BeginScreen(int widthPx, int heightPx)` | Starts a frame in pixels: origin top-left, +y down. Saves GL state |
 | `void BeginWorld(const Camera2D& cam, int viewportW, int viewportH)` | Starts a frame in world units: camera at the centre, +y up |
 | `void End()` | Sorts by layer then submission order, batches, draws, restores the saved state |
@@ -76,13 +80,15 @@ renderer().SetUIDraw([&](Renderer2D& r2d, int w, int h, float dt) {
 ## Font
 
 A glyph atlas baked from a TTF file with stb_truetype. Namespace `MyCoreEngine`. Loading and release
-need **GL**; measuring does not.
+need either a current **GL** context (`LoadFromFile`) or an initialized **RHI** backend (`LoadFromFileRHI`);
+measuring does not.
 
 **Header:** `Engine/src/render2d/Font.h`
 
 | Member | What it does |
 |---|---|
-| `bool LoadFromFile(const std::string& ttfPath, float pixelHeight)` | Bakes codepoints 32 to 126 only. Tries atlas sizes 512 to 4096. False on failure |
+| `bool LoadFromFile(const std::string& ttfPath, float pixelHeight)` | Bakes codepoints 32 to 126 into a swizzled R8 GL texture. Tries atlas sizes 512 to 4096. False on failure |
+| `bool LoadFromFileRHI(IRHIBackend* rhi, const std::string& ttfPath, float pixelHeight)` | Same TrueType bake, uploaded as an RGBA8 `(1,1,1,coverage)` texture on `rhi` without OpenGL. `rhi` must outlive `Release()` |
 | `void Release()` | Deletes the atlas texture |
 | `bool IsValid() const` | True once baked |
 | `const Glyph* FindGlyph(std::uint32_t codepoint) const` | Null for a codepoint that was not baked. Such characters are skipped when drawing and measuring |
@@ -895,15 +901,16 @@ The load-time description of a `repeat=`, and its runtime window.
 
 ## Textures and asset paths
 
-Turns `background-image` paths into textures. One cache per GL context, owned by the host.
+Turns `background-image` paths into textures. One cache per GL context or RHI backend, owned by the host.
 
 **Header:** `Engine/src/ui/UITextureCache.h`
 
 | Member | What it does |
 |---|---|
-| `const Entry& Get(int assetPathId)` | Loads synchronously on first use and caches failures. **GL** |
+| `void SetRHIBackend(IRHIBackend* rhi)` | Routes lazy uploads through `rhi` instead of OpenGL (`nullptr` returns to GL). Clears existing entries when switching backends |
+| `const Entry& Get(int assetPathId)` | Loads synchronously on first use and caches failures (GL or RHI) |
 | `Entry::texture`, `Entry::size` | 0 when unavailable; pixel size |
-| `void Clear()` | Deletes the textures. Edited images are not reloaded until this is called. **GL** |
+| `void Clear()` | Deletes the textures. Edited images are not reloaded until this is called |
 | `std::vector<std::string> TakeErrors()` | Returns and clears load errors |
 | `std::size_t size() const` | Cached entries |
 

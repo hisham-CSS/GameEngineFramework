@@ -477,7 +477,7 @@ The seam through which a title adds playable modes to the editor and the player.
 | `void Exit()` | Release everything. Must be safe after a failed `Enter` |
 | `void FixedTick(float dt)` | One fixed step |
 | `void Update(float dt)` | Once per frame while game time runs |
-| `void Draw(Renderer2D& r2d, int widthPx, int heightPx, float dt)` | 2D drawing over the scene. Not reached in the native Vulkan player |
+| `void Draw(Renderer2D& r2d, int widthPx, int heightPx, float dt)` | 2D drawing over the scene (runs in both the OpenGL `UIPass` and the native Vulkan 2D overlay pass) |
 | `bool OwnsScreen() const` | True by default. Hosts hide their own UI |
 | `void requestExit()` | Protected. Asks the host to leave the mode |
 | `bool wantsExit() const` | True after `requestExit` |

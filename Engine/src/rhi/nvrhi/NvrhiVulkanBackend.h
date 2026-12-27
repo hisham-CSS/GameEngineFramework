@@ -56,6 +56,7 @@ namespace MyCoreEngine {
                              const std::vector<RHIRayTracingInstance>& instances) override;
         bool DispatchRayQueryCompute(const RHIRayQueryDispatchDesc& desc) override;
         bool DispatchCompute(const RHIComputeDispatchDesc& desc) override;
+        bool Execute2DOverlayPass(const RHI2DOverlayPassDesc& desc) override;
         bool ReadbackTextureRGBA8(RHITextureHandle tex,
                                   uint32_t width,
                                   uint32_t height,

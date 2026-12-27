@@ -210,6 +210,56 @@ namespace MyCoreEngine {
         uint32_t         groupsZ = 1;
     };
 
+    // Hardware-accelerated 2D overlay pass descriptors (used by Renderer2D on
+    // Vulkan/RHI backends to composite in-game UI documents and IGameMode
+    // overlays directly onto a render-target texture without OpenGL).
+    struct RHI2DPlainVertex {
+        float pos[2]   = { 0.f, 0.f };
+        float uv[2]    = { 0.f, 0.f };
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+    };
+
+    struct RHI2DBoxVertex {
+        float pos[2]    = { 0.f, 0.f };
+        float uv[2]     = { 0.f, 0.f };
+        float color[4]  = { 1.f, 1.f, 1.f, 1.f };
+        float local[2]  = { 0.f, 0.f };
+        float half[2]   = { 0.f, 0.f };
+        float border[4] = { 0.f, 0.f, 0.f, 0.f };
+        float shape[2]  = { 0.f, 0.f };
+    };
+
+    struct RHI2DDrawRun {
+        bool             isBox = false;
+        RHITextureHandle texture{};
+        uint32_t         vertexOffset = 0; // first vertex in plainVertices or boxVertices
+        uint32_t         quadCount = 0;    // draws quadCount * 6 indices
+        bool             hasScissor = false;
+        int32_t          scissorMinX = 0;
+        int32_t          scissorMinY = 0;
+        int32_t          scissorMaxX = 0;
+        int32_t          scissorMaxY = 0;
+    };
+
+    struct RHI2DOverlayPassDesc {
+        RHITextureHandle        targetTexture{}; // RGBA8_UNORM with renderTarget = true
+        uint32_t                viewportW = 0;
+        uint32_t                viewportH = 0;
+        float                   viewProj[16] = {};
+        bool                    clearTarget = false;
+        float                   clearColor[4] = { 0.f, 0.f, 0.f, 1.f };
+        RHIShaderHandle         plainVS{};
+        RHIShaderHandle         plainFS{};
+        RHIShaderHandle         boxVS{};
+        RHIShaderHandle         boxFS{};
+        const RHI2DPlainVertex* plainVertices = nullptr;
+        uint32_t                plainVertexCount = 0;
+        const RHI2DBoxVertex*   boxVertices = nullptr;
+        uint32_t                boxVertexCount = 0;
+        const RHI2DDrawRun*     runs = nullptr;
+        uint32_t                runCount = 0;
+    };
+
     struct ENGINE_API RHICapabilities {
         GraphicsAPI api = GraphicsAPI::Null;
         std::string deviceName = "Null Device";

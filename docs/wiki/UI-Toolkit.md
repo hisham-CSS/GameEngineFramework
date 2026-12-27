@@ -11,9 +11,11 @@ This page explains how the machine works inside. For how to write a menu, read
 [the UI manual](../manual/ui.md). For signatures and the full attribute and property lists, read
 [API-UI](API-UI.md).
 
-> **The UI draws only through the OpenGL renderer.** In native Vulkan mode the player and the
-> editor's Game view neither draw nor update it. See [Where the UI does and does not
-> draw](#where-the-ui-does-and-does-not-draw) before debugging an invisible menu.
+> **OpenGL and Native Vulkan are both supported.** `Renderer2D::Init` draws via OpenGL's `UIPass`,
+> and `Renderer2D::InitRHI` (`Exported/Shaders/sprite2d_vk.slang`) composites the same UI documents
+> and game modes directly onto the Vulkan output texture in `Player --vulkan` and `Editor --vulkan`.
+> See [Where the UI does and does not draw](#where-the-ui-does-and-does-not-draw) for the one mixed
+> OpenGL-Editor + Vulkan-RT-Game-View case.
 
 ## The whole path
 
@@ -341,38 +343,35 @@ load. See [Rendering-OpenGL](Rendering-OpenGL.md).
 
 ## Where the UI does and does not draw
 
-`UIPass` needs an OpenGL context and `Renderer::RenderFrame`. Two paths never call it.
+`Renderer2D` draws through OpenGL (`UIPass`) in OpenGL hosts and through `Renderer2D::InitRHI`
+(`IRHIBackend::Execute2DOverlayPass` + `Exported/Shaders/sprite2d_vk.slang`) in native Vulkan hosts.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
     A{"Which host?"} -->|Player| B{"Native Vulkan?"}
     A -->|"Editor Game view"| C{"Native Vulkan?"}
-    B -->|no| Y1["UI updates and draws"]
-    B -->|yes| N1["No UI"]
-    C -->|yes| N2["No UI"]
+    B -->|no| Y1["UI & modes draw via<br/>OpenGL UIPass"]
+    B -->|yes| Y3["UI & modes draw via<br/>Vulkan Renderer2D::InitRHI"]
+    C -->|yes| Y4["UI & modes draw via<br/>Vulkan Renderer2D::InitRHI"]
     C -->|no| E{"Vulkan RT ticked, and no<br/>mode owns the screen?"}
-    E -->|no| Y2["UI updates and draws"]
-    E -->|yes| N3["No UI"]
+    E -->|no| Y2["UI & modes draw via<br/>OpenGL UIPass"]
+    E -->|yes| N3["3D Vulkan RT only<br/>(untick RT or use Editor --vulkan)"]
 ```
 
-- **Player, native Vulkan.** `Player/src/PlayerMain.cpp` skips the font and texture cache, still
-  installs the draw callback, and then calls `RunLoopVulkan`. That loop calls `RenderSceneToGpu` and
-  `PresentTextureToSwapchain` and never `RenderFrame`, so the callback never runs. Because the
-  callback is also where `UIWorld::Update` and the game mode's `Draw` live, a menu does not react to
-  input either, and a game mode paints nothing.
-- **Editor, native Vulkan.** `Editor/src/EditorGameView.cpp` calls `gameRenderer_.RenderFrame` only
-  when `!nativeVulkanMode_`.
-- **Editor, OpenGL, with the Game view's "Vulkan RT" box ticked.** The ray-traced image replaces the
-  `RenderFrame` call, so the UI stops. A game mode that owns the screen switches back to OpenGL.
+- **Player, native Vulkan (`Player --vulkan`).** `Player/src/PlayerMain.cpp` loads `Font::LoadFromFileRHI`,
+  binds `UITextureCache::SetRHIBackend`, initializes `Renderer2D::InitRHI`, and runs the shared UI &
+  game-mode callback directly over `VulkanRayTracingRenderer::OutputTexture()` before presenting.
+- **Editor, native Vulkan (`Editor --vulkan`).** `Editor/src/EditorGameView.cpp` composites `UIWorld`
+  and active `IGameMode` overlays onto `gameVkRtRenderer_.OutputTexture()` using `Renderer2D::InitRHI`.
+- **Editor, OpenGL, with the Game view's "Vulkan RT" box ticked.** The OpenGL host keeps GL font and
+  texture handles, so ticking Vulkan RT in the Game panel displays the 3D ray-traced image without
+  HUDs (modes that own the screen automatically switch back to OpenGL). Run `Editor --vulkan` or
+  untick Vulkan RT to preview HUDs alongside the Game view.
 
 Native Vulkan is chosen by `--vulkan` or by `"renderBackend": "Vulkan"` in the project settings, when
-the backend and the Slang compiler are available. The engine's own
-`Editor/src/Exported/project.json` asks for Vulkan. A player built with a title front end ignores that
-setting unless `startupSceneFromBuild` is also true. Pass `--opengl` to see the UI.
-
-Nothing logs that the UI was skipped. Do not confuse `Renderer::SetUIDraw`, which this page is about,
-with `Application::SetUIDraw`, which is the editor's ImGui hook.
+the backend and the Slang compiler are available. Do not confuse `Renderer::SetUIDraw`, which this
+page is about, with `Application::SetUIDraw`, which is the editor's ImGui hook.
 
 ## Limits and gotchas
 

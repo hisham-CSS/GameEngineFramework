@@ -96,6 +96,9 @@ TEST(HubUpdater, SemVerParsingAndPrecedence) {
     EXPECT_EQ(v210Beta2.prerelease, "beta.2");
 
     EXPECT_TRUE(hub::IsNewerVersion("2.0.0", "2.1.0"));
+    EXPECT_TRUE(hub::IsNewerVersion("2.0.2", "2.0.3-dev.1"));
+    EXPECT_FALSE(hub::IsNewerVersion("2.0.3-dev.1", "2.0.2"));
+    EXPECT_TRUE(hub::IsNewerVersion("2.0.3-dev.1", "2.0.3"));
     EXPECT_TRUE(hub::IsNewerVersion("2.1.0-beta.2", "2.1.0-beta.10"));
     EXPECT_TRUE(hub::IsNewerVersion("2.1.0-beta.10", "2.1.0"));
     EXPECT_FALSE(hub::IsNewerVersion("2.1.0", "2.1.0"));

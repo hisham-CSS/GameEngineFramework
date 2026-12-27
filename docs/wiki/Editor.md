@@ -281,7 +281,7 @@ The runtime side is in [C# scripting](CSharp-Scripting.md).
 
 ## Limits and gotchas
 
-- **No in-game UI on the Vulkan path.** `UIWorld` and game modes draw from `gameRenderer_.RenderFrame`, which is OpenGL. When the ray tracer supplies the Game image, HUDs and menus are neither updated nor drawn. A mode that owns the screen turns the ray traced image off, but in a native Vulkan window no OpenGL frame replaces it.
+- **Mixed OpenGL Editor + Vulkan RT Game View.** In native Vulkan (`Editor --vulkan`), the Game view composites `UIWorld` HUDs and active game modes directly onto the Vulkan RT texture via `Renderer2D::InitRHI`. When running the **OpenGL** Editor with the Game view's **Vulkan RT** checkbox ticked, HUDs pause while the RT image replaces `gameRenderer_.RenderFrame` (modes that own the screen switch back to OpenGL); run `Editor --vulkan` or untick Vulkan RT to see HUDs.
 - **Panels detach into their own OS windows only in OpenGL mode.** `InitVulkan` does not enable multi-viewports.
 - **A native Vulkan window cannot rebuild its device in place.** `initRhiProbe_` creates a device but not a swapchain. **Initialize RHI**, or ticking **Vulkan RT** after a device loss, therefore leaves the window without one. Restart instead.
 - **Closing the editor waits for a running `dotnet build`.** The destructor joins the thread without stopping the child.

@@ -203,8 +203,36 @@ set(CSE_TITLE "UntitledFighter" CACHE STRING
     "In-repo title to compose into Editor/Player (UntitledFighter or NONE)")
 option(CSE_REDISTRIBUTABLE
     "Omit build-machine paths (CSE_BUILD_*) for portable binary distributions" OFF)
-set(CSE_ENGINE_VERSION "2.0.0" CACHE STRING
-    "Semantic version stamped into Engine, Editor, and Hub binaries")
+set(CSE_ENGINE_VERSION "" CACHE STRING
+    "Override semantic version stamped into Engine, Editor, and Hub binaries (empty = auto-detect from git tag)")
+
+# Migrate pre-existing dev build caches created when CSE_ENGINE_VERSION defaulted
+# to the hardcoded "2.0.0" string so re-running win-build.cmd picks up git tags.
+if (NOT DEFINED CSE_ENGINE_VERSION_AUTO_MIGRATED)
+    if (CSE_ENGINE_VERSION STREQUAL "2.0.0" AND NOT CSE_REDISTRIBUTABLE)
+        set(CSE_ENGINE_VERSION "" CACHE STRING
+            "Override semantic version stamped into Engine, Editor, and Hub binaries (empty = auto-detect from git tag)"
+            FORCE)
+    endif()
+    set(CSE_ENGINE_VERSION_AUTO_MIGRATED ON CACHE INTERNAL "")
+endif()
+
+include("${CMAKE_SOURCE_DIR}/cmake/ResolveEngineVersion.cmake")
+set(_cse_git_describe "")
+if (CSE_ENGINE_VERSION STREQUAL "")
+    find_package(Git QUIET)
+    if (GIT_FOUND)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --long --match "v*"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE _cse_git_describe
+            ERROR_QUIET
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    endif()
+endif()
+cse_resolve_engine_version("${CSE_ENGINE_VERSION}" "${_cse_git_describe}" CSE_EFFECTIVE_ENGINE_VERSION)
+message(STATUS "Cat Splat Engine version: ${CSE_EFFECTIVE_ENGINE_VERSION}")
 
 # On Linux, embed $ORIGIN so portable binary installs find libEngine.so and
 # companion shared libraries directly beside the executables without requiring

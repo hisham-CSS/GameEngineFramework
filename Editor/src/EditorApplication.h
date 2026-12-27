@@ -38,8 +38,14 @@ public:
         if (csBuildThread_.joinable()) csBuildThread_.join();
         releaseRtInterop_(sceneRtInterop_);
         releaseRtInterop_(gameRtInterop_);
-        // CRITICAL: shut down Vulkan ImGui BEFORE tearing down Vulkan swapchain/device!
+        // CRITICAL: shut down Vulkan ImGui and RHI UI resources BEFORE tearing
+        // down the Vulkan swapchain/device!
         ui_.Shutdown();
+        gameVkUiRenderer_.Shutdown();
+        if (nativeVulkanMode_) {
+            uiTextures_.Clear();
+            uiFont_.Release();
+        }
         vkRtRenderer_.Shutdown();
         gameVkRtRenderer_.Shutdown();
         if (rhiProbe_) {
@@ -571,6 +577,8 @@ private:
     std::unique_ptr<MyCoreEngine::IRHIBackend> rhiProbe_;
     MyCoreEngine::VulkanRayTracingRenderer     vkRtRenderer_;
     MyCoreEngine::VulkanRayTracingRenderer     gameVkRtRenderer_;
+    MyCoreEngine::Renderer2D                   gameVkUiRenderer_;
+    MyCoreEngine::UIDrawFn                     gameUiDraw_;
     bool                                       vulkanRtViewport_ = false;
     bool                                       gameVulkanRtViewport_ = false;
     bool                                       rtEnableTemporal_ = true;

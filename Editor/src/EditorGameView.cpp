@@ -217,7 +217,8 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
                   "Shares the Vulkan RHI device with independent temporal denoiser history."
                 : "Requires Slang shader compiler and Vulkan 1.3 RayQuery-capable GPU.");
         }
-        if (gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() && !modes_.activeOwnsScreen()) {
+        if (gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() &&
+            (nativeVulkanMode_ || !modes_.activeOwnsScreen())) {
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.f),
                                "%.2f ms%s",
@@ -432,6 +433,15 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
                                                std::uint32_t(io.InputQueueCharacters[i]));
             }
         }
+        // When Native Vulkan Game View renders at rtResScale_ != 1.0, scale the
+        // UI pointer from logical surface pixels into Vulkan texture pixels so
+        // hover/click hit-testing matches the rendered HUD exactly.
+        if (nativeVulkanMode_ && gameVulkanRtViewport_ &&
+            gameRtInterop_.lastW > 0 && gameRtInterop_.lastH > 0 &&
+            surface.x > 1.f && surface.y > 1.f) {
+            p.position.x *= static_cast<float>(gameRtInterop_.lastW) / surface.x;
+            p.position.y *= static_cast<float>(gameRtInterop_.lastH) / surface.y;
+        }
         uiWorld_.SetPointer(p);
         uiWorld_.SetKeyboard(kb);
     }
@@ -457,7 +467,7 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
 
     uint64_t gameVulkanTex = 0;
     if (gameVulkanRtViewport_ && gameVkRtRenderer_.IsInitialized() &&
-        !modes_.activeOwnsScreen() &&
+        (nativeVulkanMode_ || !modes_.activeOwnsScreen()) &&
         rhiProbe_ && !rhiProbe_->IsDeviceLost() &&
         imageSize.x >= 16.f && imageSize.y >= 16.f) {
         RTCameraParams rtCam;
@@ -481,6 +491,21 @@ void EditorApplication::DrawGameViewport(MyCoreEngine::Scene& scene,
         if (deviceLost) {
             handleVulkanDeviceLost_();
             gameVulkanTex = 0;
+        } else if (nativeVulkanMode_ && gameVulkanTex != 0 &&
+                   gameVkUiRenderer_.IsReady() && gameUiDraw_ &&
+                   gameVkRtRenderer_.OutputTexture().IsValid() &&
+                   gameRtInterop_.lastW > 0 && gameRtInterop_.lastH > 0) {
+            // Composite in-game UI documents and active game modes directly
+            // onto the Vulkan Game View texture (EV2.1).
+            gameVkUiRenderer_.SetRHITarget(gameVkRtRenderer_.OutputTexture(),
+                                           /*clearOnFirstFlush=*/false);
+            gameVkUiRenderer_.BeginScreen(static_cast<int>(gameRtInterop_.lastW),
+                                          static_cast<int>(gameRtInterop_.lastH));
+            gameUiDraw_(gameVkUiRenderer_,
+                        static_cast<int>(gameRtInterop_.lastW),
+                        static_cast<int>(gameRtInterop_.lastH),
+                        dt);
+            gameVkUiRenderer_.End();
         }
     }
 

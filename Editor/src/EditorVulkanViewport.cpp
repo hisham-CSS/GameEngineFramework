@@ -22,6 +22,11 @@ void EditorApplication::initRhiProbe_(const std::string& preferredBackend)
     gameRtInterop_.lastW  = gameRtInterop_.lastH  = 0;
     vkRtRenderer_.Shutdown();
     gameVkRtRenderer_.Shutdown();
+    gameVkUiRenderer_.Shutdown();
+    if (nativeVulkanMode_) {
+        uiTextures_.Clear();
+        uiFont_.Release();
+    }
     vulkanRtViewport_ = false;
     gameVulkanRtViewport_ = false;
     if (rhiProbe_) {
@@ -290,6 +295,11 @@ void EditorApplication::handleVulkanDeviceLost_()
     releaseRtInterop_(gameRtInterop_);
     vkRtRenderer_.Shutdown();
     gameVkRtRenderer_.Shutdown();
+    gameVkUiRenderer_.Shutdown();
+    if (nativeVulkanMode_) {
+        uiTextures_.Clear();
+        uiFont_.Release();
+    }
     vulkanRtViewport_ = false;
     gameVulkanRtViewport_ = false;
     sceneRtInterop_.lastW = sceneRtInterop_.lastH = 0;

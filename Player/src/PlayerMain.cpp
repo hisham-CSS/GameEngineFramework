@@ -165,6 +165,7 @@ public:
 
         std::unique_ptr<IRHIBackend> vkRhi;
         VulkanRayTracingRenderer vkRt;
+        Renderer2D vkUi2d;
         uint32_t swapW = 0, swapH = 0;
 
         if (nativeVulkanMode_) {
@@ -181,6 +182,11 @@ public:
                 fatal("Vulkan 1.3 swapchain / RT renderer initialization failed.");
                 if (vkRhi) { vkRhi->DestroySwapchain(); vkRhi->Shutdown(); }
                 return;
+            }
+            if (!vkUi2d.InitRHI(vkRhi.get())) {
+                std::cerr << "PLAYER: Vulkan 2D UI overlay renderer failed to initialize "
+                             "(sprite2d_vk.slang missing?) - in-game UI and game modes will not draw"
+                          << std::endl;
             }
             std::cout << "PLAYER: Native Vulkan 1.3 Swapchain active on "
                       << vkRhi->Capabilities().deviceName << std::endl;
@@ -352,14 +358,20 @@ public:
         // Nothing here names a file — swapping the HUD is a scene edit.
         // The atlas size is the unit `font-scale` multiplies, so it is a shared
         // constant rather than a literal here -- see Font.h.
-        if (!nativeVulkanMode_) {
+        if (nativeVulkanMode_) {
+            if (!uiFont_.LoadFromFileRHI(vkRhi.get(), "Exported/Fonts/Roboto.ttf",
+                                         MyCoreEngine::kUIFontAtlasPixels)) {
+                std::cerr << "PLAYER: Vulkan UI font missing - drawing without text" << std::endl;
+            }
+            uiTextures_.SetRHIBackend(vkRhi.get());
+        } else {
             if (!uiFont_.LoadFromFile("Exported/Fonts/Roboto.ttf",
                                       MyCoreEngine::kUIFontAtlasPixels)) {
                 std::cerr << "PLAYER: UI font missing - drawing without text" << std::endl;
             }
-            uiWorld_.SetFont(&uiFont_);
-            uiWorld_.SetTextureCache(&uiTextures_);
         }
+        uiWorld_.SetFont(&uiFont_);
+        uiWorld_.SetTextureCache(&uiTextures_);
         // The real system clipboard, so Ctrl+C/V in a field talks to the rest
         // of the machine rather than a private buffer.
         if (GLFWwindow* w = GetNativeWindow()) {
@@ -551,10 +563,11 @@ public:
             glfwSetCharCallback(win, &onChar);
         }
 
-        // `scene` is a local that outlives RunLoop below, so capturing it by
-        // reference is safe for the callback's whole life.
-        renderer().SetUIDraw([this, &scene](MyCoreEngine::Renderer2D& r2d,
-                                            int w, int h, float dt) {
+        // Shared in-game UI and game-mode overlay callback used identically by
+        // both the OpenGL UIPass (renderer().SetUIDraw) and the native Vulkan
+        // overlay pass (RunLoopVulkan). `scene` outlives both loops below.
+        const auto drawInGameUi = [this, &scene](MyCoreEngine::Renderer2D& r2d,
+                                                 int w, int h, float dt) {
             // ---- the active game mode, first ----------------------------
             //
             // THE EXIT DRAIN LIVES HERE, and the obvious home for it -- an
@@ -618,8 +631,15 @@ public:
             if (win) {
                 double mx = 0.0, my = 0.0;
                 glfwGetCursorPos(win, &mx, &my);
-                p.position = { float(mx), float(my) };
-                p.inside = (mx >= 0.0 && my >= 0.0 && mx < double(w) && my < double(h));
+                // Scale window cursor coordinates into render-target pixels so
+                // hit-testing stays exact under High-DPI and Vulkan 8px-aligned targets.
+                int winW = 0, winH = 0;
+                glfwGetWindowSize(win, &winW, &winH);
+                const float sx = (winW > 0) ? (float(w) / float(winW)) : 1.0f;
+                const float sy = (winH > 0) ? (float(h) / float(winH)) : 1.0f;
+                p.position = { float(mx) * sx, float(my) * sy };
+                p.inside = (p.position.x >= 0.0f && p.position.y >= 0.0f &&
+                            p.position.x < float(w) && p.position.y < float(h));
                 p.buttonDown =
                     glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
                 // Sampled here rather than in the scroll callback: GLFW does not
@@ -657,7 +677,8 @@ public:
             // A non-OwnsScreen mode: an overlay on the running scene, drawn
             // last so it sits on top of the scene's own HUD.
             if (IGameMode* mode = modes_.active()) mode->Draw(r2d, w, h, dt);
-        });
+        };
+        renderer().SetUIDraw(drawInGameUi);
 
         // Render through the scene's camera entity, exactly like the editor's
         // Game view: same CameraDirector selection, same blending.
@@ -689,7 +710,7 @@ public:
         }
 
         if (nativeVulkanMode_) {
-            RunLoopVulkan(scene, [&](float /*dt*/) {
+            RunLoopVulkan(scene, [&](float dt) {
                 int fbw = 0, fbh = 0;
                 window().getFramebufferSize(fbw, fbh);
                 if (fbw <= 0 || fbh <= 0) return;
@@ -718,25 +739,29 @@ public:
                 rtCam.enableSpatialDenoise  = true;
                 rtCam.exposure              = 1.0f;
                 if (vkRt.RenderSceneToGpu(scene, rtCam, rtW, rtH, static_cast<float>(glfwGetTime()))) {
+                    if (vkUi2d.IsReady()) {
+                        vkUi2d.SetRHITarget(vkRt.OutputTexture(), /*clearOnFirstFlush=*/false);
+                        vkUi2d.BeginScreen(static_cast<int>(rtW), static_cast<int>(rtH));
+                        drawInGameUi(vkUi2d, static_cast<int>(rtW), static_cast<int>(rtH), dt);
+                        vkUi2d.End();
+                    }
                     vkRhi->PresentTextureToSwapchain(vkRt.OutputTexture());
                 }
                 vkRhi->EndFrame();
             });
+            // Leave any live mode BEFORE releasing Vulkan UI/RT resources so
+            // Exit() still sees a valid scene, font, and device.
+            modes_.Leave();
+            vkUi2d.Shutdown();
+            uiTextures_.Clear();
+            uiFont_.Release();
             vkRt.Shutdown();
             vkRhi->DestroySwapchain();
             vkRhi->Shutdown();
         } else {
             RunLoop(scene, *shader); // ESC or window close exits
+            modes_.Leave();
         }
-
-        // Leave whatever mode was live, HERE rather than leaving it to
-        // ~GameModeRegistry. The registry is a member and would do it, but by
-        // then `scene`, `sceneLoader` and `shader` -- all locals of this
-        // function, and all reachable from a GameModeContext -- have already
-        // been destroyed. A mode's Exit is allowed to touch what it was handed;
-        // doing it before this function's frame unwinds is the only place that
-        // is true.
-        modes_.Leave();
     }
 };
 
