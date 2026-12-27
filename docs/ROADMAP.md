@@ -1326,11 +1326,10 @@ The first step on any traced item is the failing test.
 - `[x]` **EV2.20 In-Hub Engine Install Manager, sample project importer, and Hub/Engine self-updater** — e4b58d3 ([ADR-027](adr/ADR-027-standalone-hub-engine-distribution.md))
 - `[x]` **EV2.1 Hardware-accelerated in-game UI and game modes draw under Vulkan (`Renderer2D::InitRHI` + `sprite2d_vk.slang` + `IRHIBackend::Execute2DOverlayPass` in `Player --vulkan` and `Editor --vulkan` Game view; proven by `tests/test_vulkan_ui.cpp` and `tests/test_rhi.cpp`)** — roadmap/EV2
 - `[x]` **EV2.3 The exporter's pak is complete, mounted, and licence-clean** (`ExportHardwarePackage` and `PackageHardwareBuild` stage one deterministic licence-clean asset set including built-in runtime shaders/fonts/icon and rewritten `project.json`, strip `Player/unshipped_assets.txt` and dev sidecars, leave no stray loose `Exported/` in pak-only mode; `Player` mounts `game.pak` via `VirtualFileSystem::Global().MountDefaultGamePak()` and Engine loaders read transparently from mounted `.pak` archives with loose-file override priority; proven by `tests/test_hardware_profile.cpp` and `tests/test_cooked_assets.cpp`) — roadmap/EV2-pak
+- `[x]` **EV2.5 A prefab keeps its Animator graph and script values, and an instantiated model has bounds, so OpenGL can draw it** (`PrefabNode` and `PrefabSystem` capture, save, load, instantiate, diff/merge across nested prefabs, revert, and apply full `AnimatorComponent` state/transition/blend-tree graphs + parameters and all six `ScriptComponent` property maps, load from `VirtualFileSystem::Global()`, and generate `AABB` bounds on instantiated and reverted models; proven by `tests/test_prefab.cpp` and `tests/test_render_passes.cpp`) — roadmap/EV2-prefab
 
 **Open: what loses work or state**
 
-- `[ ]` **EV2.5 A prefab keeps its Animator graph and script values**, and an instantiated
-  model has bounds, so OpenGL can draw it. *(M)*
 - `[ ]` **EV2.6 Entities spawned at run time get a script and a body, and a destroyed one
   gives its body back.** *(M)* Both are created only in `Build`.
 - `[ ]` **EV2.7 A collider `offset` survives the first step** in the Jolt and PhysX

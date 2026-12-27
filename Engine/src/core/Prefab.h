@@ -7,6 +7,8 @@
 
 #include "Core.h"
 #include "Reflection.h"
+#include "../anim/AnimationStateMachine.h"
+#include "../script/ScriptComponent.h"
 
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
@@ -37,6 +39,12 @@ namespace MyCoreEngine {
         // `components` holds sparse overrides applied on top of its root.
         std::string           nestedPrefabPath;
         ReflectedComponentMap components;
+        // Non-reflected authored payloads preserved alongside reflected fields (EV2.5):
+        // ScriptComponent [SerializeField] maps and AnimatorComponent state/transition graph.
+        bool                  hasScriptProps = false;
+        ScriptComponent       scriptProps;
+        bool                  hasAnimatorGraph = false;
+        AnimatorComponent     animatorGraph;
     };
 
     struct ENGINE_API PrefabAsset {

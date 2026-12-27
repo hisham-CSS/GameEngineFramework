@@ -477,12 +477,12 @@ Entity trees in their own files. `Instantiate` with models needs the renderer's 
 | `PrefabSystem` member | What it does |
 |---|---|
 | `static void RegisterPrefabComponent()` | Registers `PrefabInstance` for reflection. Call it at startup if scenes contain instances. `CaptureFromEntity`, `Load` and `Instantiate` call it for you |
-| `static PrefabAsset CaptureFromEntity(const entt::registry& reg, entt::entity root)` | Copies reflected data and model paths of a tree |
+| `static PrefabAsset CaptureFromEntity(const entt::registry& reg, entt::entity root)` | Copies reflected data, model paths, `ScriptComponent` property maps, and `AnimatorComponent` graphs of a tree |
 | `static bool Save(const PrefabAsset& prefab, const std::string& path)` | Writes JSON. Creates missing folders |
-| `static bool Load(const std::string& path, PrefabAsset& out, std::string* err = nullptr)` | Reads JSON. The path is not sandboxed |
-| `static entt::entity Instantiate(Scene& scene, AssetManager* assets, const std::string& prefabPath, const glm::vec3* worldPos = nullptr, const ReflectedComponentMap* rootOverrides = nullptr, int maxDepth = 8)` | Spawns the tree and returns its root, or `entt::null`. Adds no `AABB` |
+| `static bool Load(const std::string& path, PrefabAsset& out, std::string* err = nullptr)` | Reads JSON from disk or mounted `VirtualFileSystem::Global()`. The path is not sandboxed |
+| `static entt::entity Instantiate(Scene& scene, AssetManager* assets, const std::string& prefabPath, const glm::vec3* worldPos = nullptr, const ReflectedComponentMap* rootOverrides = nullptr, int maxDepth = 8)` | Spawns the tree, restores script values and animator graphs, generates `AABB` bounds for loaded models, and returns its root (or `entt::null`) |
 | `static ReflectedComponentMap ComputeNodeOverrides(const entt::registry& reg, entt::entity instanceEntity, const PrefabAsset& prefab)` | Fields that differ from the file |
-| `static bool RevertNode(entt::registry& reg, AssetManager* assets, entt::entity instanceEntity, const PrefabAsset& prefab, bool preserveRootPosition = true)` | Puts one entity back to the file's values |
+| `static bool RevertNode(entt::registry& reg, AssetManager* assets, entt::entity instanceEntity, const PrefabAsset& prefab, bool preserveRootPosition = true)` | Puts one entity back to the file's reflected values, script values, animator graph, and model `AABB` |
 | `static bool ApplyToPrefab(const entt::registry& reg, entt::entity instanceRoot, const std::string& prefabPath)` | Captures the instance over the file |
 
 | `PrefabInstance` field | Default | Meaning |
@@ -506,16 +506,12 @@ Entity trees in their own files. `Instantiate` with models needs the renderer's 
 | `modelPath` | | Model file |
 | `nestedPrefabPath` | | Set if the node is another prefab |
 | `components` | | Reflected values, or overrides for a nested prefab |
+| `hasScriptProps` | false | True when `scriptProps` carries authored `[SerializeField]` maps (or nested overrides) |
+| `scriptProps` | empty | Preserved `floatProps`, `boolProps`, `intProps`, `vec3Props`, `colorProps`, `stringProps` |
+| `hasAnimatorGraph` | false | True when `animatorGraph` carries authored states, transitions, or parameters (or nested overrides) |
+| `animatorGraph` | empty | Preserved `states`, `transitions`, `floatParams`, and `boolParams` |
 
-After spawning a model for the OpenGL renderer, add its bounds:
-
-```cpp
-auto& reg = scene.registry;
-for (auto e : reg.view<ModelComponent>(entt::exclude<AABB>)) {
-    const auto& m = reg.get<ModelComponent>(e).model;
-    if (m && !m->Meshes().empty()) reg.emplace<AABB>(e, generateAABB(*m));
-}
-```
+Loaded models receive `AABB` bounds automatically during `Instantiate` and `RevertNode`, so both the OpenGL and Vulkan renderers draw them immediately.
 
 ## Subsystem runtime
 
