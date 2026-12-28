@@ -162,7 +162,7 @@ It also holds the states, transitions, parameters and the run-time playback posi
 | `nodeId` | `std::string` | `"root"` |
 | `isRoot` | `bool` | `true` |
 
-Written by `PrefabSystem::Instantiate`. See [ECS and scenes](../wiki/ECS-and-Scene.md) for what prefabs do and do not keep.
+Written by `PrefabSystem::Instantiate` and `PrefabSystem::SaveAsPrefab`. See [ECS and scenes](../wiki/ECS-and-Scene.md) for what prefabs do and do not keep.
 
 **`ScriptComponent`**
 

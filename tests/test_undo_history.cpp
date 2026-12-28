@@ -732,3 +732,47 @@ TEST(UndoHistory, TouchingTheNameFieldWithoutTypingIsDropped) {
     h.endEdit(reg);
     EXPECT_TRUE(h.entries().empty());
 }
+
+TEST(UndoHistory, RecordCreateSubtreeAndRecordSubtreeUndoRedoEntireHierarchy) {
+    MyCoreEngine::PrefabSystem::RegisterPrefabComponent();
+    entt::registry reg;
+    UndoHistory h;
+
+    auto root = makeEntity(reg, "Tank");
+    auto turret = makeEntity(reg, "Turret");
+    reg.emplace<Parent>(turret, Parent{ root });
+
+    h.recordCreateSubtree(reg, root, "Instantiate Prefab");
+    ASSERT_EQ(h.entries().size(), 1u);
+
+    // One undo destroys both root and child
+    h.undo(reg, nullptr);
+    EXPECT_FALSE(reg.valid(root));
+    EXPECT_FALSE(reg.valid(turret));
+
+    // One redo resurrects both with intact Parent link
+    h.redo(reg, nullptr);
+    ASSERT_TRUE(reg.valid(root));
+    ASSERT_TRUE(reg.valid(turret));
+    ASSERT_TRUE(reg.all_of<Parent>(turret));
+    EXPECT_EQ(reg.get<Parent>(turret).value, root);
+
+    // recordSubtree wraps linking PrefabInstance across root + child in one undo step
+    h.recordSubtree(reg, root, "Save Prefab", [&] {
+        reg.emplace_or_replace<MyCoreEngine::PrefabInstance>(
+            root, MyCoreEngine::PrefabInstance{ "Exported/Prefabs/Tank.prefab", "root", true });
+        reg.emplace_or_replace<MyCoreEngine::PrefabInstance>(
+            turret, MyCoreEngine::PrefabInstance{ "Exported/Prefabs/Tank.prefab", "root/Turret#0", false });
+    });
+    ASSERT_EQ(h.entries().size(), 2u);
+    EXPECT_TRUE(reg.all_of<MyCoreEngine::PrefabInstance>(root));
+    EXPECT_TRUE(reg.all_of<MyCoreEngine::PrefabInstance>(turret));
+
+    h.undo(reg, nullptr);
+    EXPECT_FALSE(reg.all_of<MyCoreEngine::PrefabInstance>(root));
+    EXPECT_FALSE(reg.all_of<MyCoreEngine::PrefabInstance>(turret));
+
+    h.redo(reg, nullptr);
+    EXPECT_TRUE(reg.all_of<MyCoreEngine::PrefabInstance>(root));
+    EXPECT_TRUE(reg.all_of<MyCoreEngine::PrefabInstance>(turret));
+}

@@ -251,7 +251,7 @@ If you add a subsystem today, follow the install-helper pattern. `Engine/src/phy
 
 ## Prefabs
 
-A prefab is an entity tree saved to its own JSON file. `PrefabSystem` can capture, save, load, instantiate, compare, revert and apply. The runtime entry point is the script call `InstantiatePrefab`. The editor has no menu or panel for creating or placing prefabs.
+A prefab is an entity tree saved to its own JSON file. `PrefabSystem` can capture, save, load, instantiate, compare, revert and apply. In the Editor, create a `.prefab` by dragging any entity from **Scene Hierarchy** into **Assets** (onto the folder tree, a subfolder, or the contents pane), clicking **Save Prefab** / **Save as Prefab**, choosing **Edit > Create Prefab from Selected**, or pressing `Ctrl+Shift+P`; instantiate a `.prefab` by dragging it from **Assets** into the **Scene View** or double-clicking it, and use the Inspector's **Prefab** bar (`Apply`, `Revert`, `Save New Prefab`) on linked instances. At runtime, scripts call `World.InstantiatePrefab`.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
@@ -277,13 +277,13 @@ entt::entity copy = PrefabSystem::Instantiate(
 
 Each node has an id built from its place in the tree. A node that is itself an instance of another prefab is stored as a reference plus the fields that differ on its root. A prefab that contains itself, or nesting deeper than 8 levels, makes `Instantiate` fail and return `entt::null`.
 
-What prefabs do not do:
+What prefabs keep and what they do not do yet:
 
-- **Instances get no `AABB`.** A spawned model does not appear in the OpenGL renderer until something adds one. The Vulkan path shows it.
-- **Capture only sees reflected data**, plus the model path. Script property values, animator states and parameters, UI scale and material overrides are lost.
+- **Instances keep `AABB` bounds, Animator graphs, and script values.** `Instantiate` and `RevertNode` generate `AABB` bounds for every loaded `ModelComponent` (so OpenGL draws them without extra setup), preserve all six `ScriptComponent` property maps and full `AnimatorComponent` state/blend-tree/transition graphs + parameters (including sparse diffs on nested prefabs), and fall back to `VirtualFileSystem::Global()` when loading from `game.pak`.
+- **Other non-reflected component payloads** — UI scale settings and per-entity material overrides — are still not captured by `PrefabSystem`.
 - **Nothing starts on spawned entities.** `PhysicsWorld` and `ScriptWorld` discover entities in `Build`. An entity spawned later has no body and no running script until the next build.
 - **Paths are not sandboxed** on this route, unlike scene files.
-- **`PrefabInstance` is registered on the first `PrefabSystem` call.** Call `PrefabSystem::RegisterPrefabComponent()` at startup if your scenes contain instances. Otherwise loading a scene drops the link.
+- **`PrefabInstance` is registered automatically by the Editor** (`EditorApplication::Initialize()`) and on the first `PrefabSystem` call; headless tools loading scenes with instances should still call `PrefabSystem::RegisterPrefabComponent()` first.
 - Removing a component from a nested instance is not recorded as an override.
 
 ## Limits and gotchas

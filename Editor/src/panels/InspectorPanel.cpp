@@ -33,8 +33,10 @@ static bool DragFloat3(const char* label, float v[3], float speed = 0.1f) {
 bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
                           UndoHistory& undo, MyCoreEngine::AssetManager* assets,
                           MyCoreEngine::ScriptWorld* scripts,
-                          MyCoreEngine::AudioWorld* audio, bool* pOpen) {
+                          MyCoreEngine::AudioWorld* audio, bool* pOpen,
+                          InspectorPrefabAction* outPrefabAction, bool playing) {
     bool shadowsDirty = false;
+    if (outPrefabAction) *outPrefabAction = InspectorPrefabAction{};
 
     // Stop an orphaned preview voice the instant its Audio Source section will
     // no longer be drawn — selection moved, the entity was deleted (stale
@@ -128,6 +130,45 @@ bool InspectorPanel::Draw(entt::registry& reg, entt::entity selected,
             trackItem("Rename");
         }
         ImGui::TextDisabled("Entity ID: %u", (uint32_t)selected);
+
+        // ---- Prefab bar (Unity-style) -------------------------------------
+        {
+            const auto* pi = reg.try_get<MyCoreEngine::PrefabInstance>(selected);
+            ImGui::BeginDisabled(playing);
+            if (pi && !pi->prefabPath.empty()) {
+                const std::string pName = std::filesystem::path(pi->prefabPath).filename().string();
+                ImGui::TextColored(ImVec4(0.51f, 0.84f, 1.0f, 1.0f), "Prefab: %s", pName.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s)", pi->prefabPath.c_str(), pi->nodeId.c_str());
+                if (ImGui::SmallButton("Apply")) {
+                    if (outPrefabAction) {
+                        outPrefabAction->kind = InspectorPrefabAction::Kind::Apply;
+                        outPrefabAction->prefabPath = pi->prefabPath;
+                    }
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this instance's changes back to %s", pName.c_str());
+                ImGui::SameLine(0.f, 6.f);
+                if (ImGui::SmallButton("Revert")) {
+                    if (outPrefabAction) {
+                        outPrefabAction->kind = InspectorPrefabAction::Kind::Revert;
+                        outPrefabAction->prefabPath = pi->prefabPath;
+                    }
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restore this entity to %s defaults", pName.c_str());
+                ImGui::SameLine(0.f, 6.f);
+                if (ImGui::SmallButton("Save New Prefab")) {
+                    if (outPrefabAction) outPrefabAction->kind = InspectorPrefabAction::Kind::SaveNew;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save as a new .prefab asset (Ctrl+Shift+P)");
+            } else {
+                if (ImGui::SmallButton("Save as Prefab")) {
+                    if (outPrefabAction) outPrefabAction->kind = InspectorPrefabAction::Kind::SaveNew;
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("Save this entity and its children as a .prefab asset (Ctrl+Shift+P)\nTip: You can also drag it from Scene Hierarchy into Assets.");
+                }
+            }
+            ImGui::EndDisabled();
+        }
         ImGui::Spacing();
 
         // ---- Transform (not removable: everything positional needs it) ----

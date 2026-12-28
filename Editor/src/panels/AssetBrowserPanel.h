@@ -19,6 +19,9 @@ struct AssetBrowserActions {
     std::string assignModel;         // non-empty: assign this model to the selected entity
     std::string attachScript;        // non-empty: attach this .cs/.csscript/.wasm script to selected entity
     std::string createCSharpScript;  // non-empty: class name to generate in Exported/Scripts/
+    std::string spawnPrefab;         // non-empty: instantiate this .prefab in front of the camera
+    entt::entity createPrefabEntity = entt::null; // non-null: save this entity subtree as a .prefab
+    std::string createPrefabDir;     // target directory under Exported/ for createPrefabEntity
     bool assetClicked = false;       // an asset row was selected (on mouse-up, non-drag) this frame
     bool validateRequested = false;  // toolbar "Validate" pressed
     bool rebuildCSharp = false;      // toolbar "Build C#" pressed
@@ -39,6 +42,10 @@ public:
 
     static constexpr const char* kAssetPayload  = "CSE_ASSET_MODEL";  // char[260] path
     static constexpr const char* kScriptPayload = "CSE_ASSET_SCRIPT"; // char[260] path or C# filename
+    static constexpr const char* kPrefabPayload = "CSE_ASSET_PREFAB"; // char[260] path (.prefab)
+
+    // Current Assets directory (falls back to "Exported/Prefabs" when browsing Scripting/).
+    std::string ActiveAssetsDirectory() const;
 
     // Single-clicked asset (relPath; empty = none) — the editor shows its
     // Inspector asset view for it. Cleared when an ENTITY gets selected.
@@ -75,7 +82,8 @@ private:
     const ScriptDirNode* findScriptDir_(const ScriptDirNode& node, const std::string& relPath) const;
 
     void drawBreadcrumbs_();
-    void drawAssetFolderTree_(const void* node, bool isRoot);
+    void drawAssetFolderTree_(const void* node, bool isRoot, bool playing,
+                              AssetBrowserActions& actions);
     void drawScriptFolderTree_(const ScriptDirNode& node, bool isRoot);
     void drawEntryContextMenu_(const FileEntry& entry, entt::registry& reg,
                                entt::entity selected, bool playing,

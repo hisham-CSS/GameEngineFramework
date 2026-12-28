@@ -8,12 +8,16 @@ class UndoHistory;
 
 class SceneHierarchyPanel {
 public:
+    static constexpr const char* kEntityPayload = "CSE_ENTITY";
+
     // returns true if selection changed; selected will be updated.
     // pOpen (optional) drives the window's close button — the editor gates the
     // whole Draw on the same bool, so clicking the tab X hides the panel.
     // outCasterSetChanged (optional) is set when this frame destroyed entities.
+    // outSavePrefab (optional) is set when the user requests saving an entity as a .prefab.
     bool Draw(entt::registry& reg, entt::entity& selected, UndoHistory& undo,
-              bool* pOpen = nullptr, bool* outCasterSetChanged = nullptr);
+              bool* pOpen = nullptr, bool* outCasterSetChanged = nullptr,
+              entt::entity* outSavePrefab = nullptr, bool playing = false);
 
 private:
     struct FlatRow {

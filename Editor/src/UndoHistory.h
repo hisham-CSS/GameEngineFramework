@@ -126,9 +126,14 @@ public:
     // Snapshot, run `mutate`, snapshot again, push (dropped if no change).
     void record(entt::registry& reg, entt::entity e, std::string label,
                 const std::function<void()>& mutate);
+    // Same as record(), but snapshots `root` and every Parent-linked descendant.
+    void recordSubtree(entt::registry& reg, entt::entity root, std::string label,
+                       const std::function<void()>& mutate);
 
     // --- entity lifecycle -----------------------------------------------------
     void recordCreate(entt::registry& reg, entt::entity e, std::string label);
+    // Records creation of `root` and every Parent-linked descendant in one undo step.
+    void recordCreateSubtree(entt::registry& reg, entt::entity root, std::string label);
     // Snapshots the entity AND its whole descendant subtree (Parent links),
     // then destroys them all; one undo entry restores the hierarchy intact.
     void recordDelete(entt::registry& reg, entt::entity e, std::string label);

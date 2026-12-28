@@ -979,3 +979,88 @@ TEST_F(OrthoCamera, AUnitQuadCoversThePredictedPixels) {
     const std::vector<bool> far = litMask(ctx);
     EXPECT_EQ(near, far) << "an orthographic image must not shrink with distance";
 }
+
+TEST_F(OrthoCamera, PrefabInstantiatedModelHasBoundsAndDrawsInOpenGL) {
+    // EV2.5: PrefabSystem::Instantiate must generate AABB bounds for every
+    // loaded ModelComponent so the OpenGL ForwardOpaquePass actually draws it
+    // without callers manually emplacing AABB afterwards.
+    const std::string prefabPath =
+        (std::filesystem::temp_directory_path() / "cse_test_gl_quad_ev25.prefab").string();
+
+    AssetManager assets;
+    const std::string quadPath = orthoModelFixturesDir() + "/uv_quad.gltf";
+    auto quad = assets.GetModel(quadPath);
+    ASSERT_TRUE(quad && quad->Meshes().size() == 1u);
+    const AABB expectedBounds = generateAABB(*quad);
+
+    {
+        Scene author;
+        Entity e = author.createEntity();
+        e.addComponent<Name>().value = "QuadPrefab";
+        Transform t{};
+        t.rotation = { 90.f, 0.f, 0.f };
+        t.dirty = true;
+        e.addComponent<Transform>(t);
+        e.addComponent<ModelComponent>(ModelComponent{ quad });
+        ASSERT_TRUE(PrefabSystem::Save(
+            PrefabSystem::CaptureFromEntity(author.registry, e), prefabPath));
+    }
+
+    Scene runtime;
+    const glm::vec3 spawnPos{ 1.0f, 0.5f, 0.0f };
+    const entt::entity inst = PrefabSystem::Instantiate(runtime, &assets, prefabPath, &spawnPos);
+    ASSERT_TRUE(inst != entt::null);
+    ASSERT_TRUE(runtime.registry.all_of<ModelComponent>(inst));
+    ASSERT_TRUE(runtime.registry.get<ModelComponent>(inst).model != nullptr);
+    ASSERT_TRUE(runtime.registry.all_of<AABB>(inst))
+        << "PrefabSystem::Instantiate did not generate AABB bounds for instantiated model";
+    const AABB& gotBounds = runtime.registry.get<AABB>(inst);
+    EXPECT_NEAR(gotBounds.center.x, expectedBounds.center.x, 1e-4f);
+    EXPECT_NEAR(gotBounds.center.y, expectedBounds.center.y, 1e-4f);
+    EXPECT_NEAR(gotBounds.center.z, expectedBounds.center.z, 1e-4f);
+    EXPECT_NEAR(gotBounds.extents.x, expectedBounds.extents.x, 1e-4f);
+    EXPECT_NEAR(gotBounds.extents.y, expectedBounds.extents.y, 1e-4f);
+    EXPECT_NEAR(gotBounds.extents.z, expectedBounds.extents.z, 1e-4f);
+
+    Shader forward("Exported/Shaders/vertex.glsl", "Exported/Shaders/frag.glsl");
+    ASSERT_TRUE(forward.isValid());
+    PassContext ctx{};
+    GLFixture::makeHDR(ctx);
+    ctx.csm.enabled = false;
+    ctx.csm.cascades = 0;
+    ctx.sunDir = glm::normalize(glm::vec3(0.f, -0.3f, -1.f));
+
+    Camera cam;
+    cam.Position = { 0.f, 0.f, 5.f };
+    cam.Front = { 0.f, 0.f, -1.f };
+    cam.Projection = CameraProjection::Orthographic;
+    cam.OrthoHalfHeight = 4.0f;
+    cam.NearClip = 0.1f;
+    cam.FarClip = 100.f;
+    FrameParams fp{};
+    fp.view = cam.GetViewMatrix();
+    fp.proj = cam.GetProjectionMatrix(1.0f);
+    fp.viewportW = 64;
+    fp.viewportH = 64;
+
+    ForwardOpaquePass fwd(forward);
+    fwd.setup(ctx);
+    ASSERT_TRUE(fwd.execute(ctx, runtime, cam, fp));
+    EXPECT_EQ(runtime.GetRenderStats().culled, 0u);
+
+    const std::vector<bool> mask = litMask(ctx);
+    const int litCount = static_cast<int>(std::count(mask.begin(), mask.end(), true));
+    EXPECT_EQ(litCount, 64)
+        << "Instantiated prefab model failed to draw its 8x8 quad in OpenGL ForwardOpaquePass";
+
+    // RevertNode must also keep AABB intact on the reverted model entity.
+    runtime.registry.remove<AABB>(inst);
+    PrefabAsset loaded;
+    ASSERT_TRUE(PrefabSystem::Load(prefabPath, loaded));
+    ASSERT_TRUE(PrefabSystem::RevertNode(runtime.registry, &assets, inst, loaded, /*preserveRootPosition=*/true));
+    EXPECT_TRUE(runtime.registry.all_of<AABB>(inst))
+        << "PrefabSystem::RevertNode did not regenerate AABB bounds for model";
+
+    std::error_code ec;
+    std::filesystem::remove(prefabPath, ec);
+}

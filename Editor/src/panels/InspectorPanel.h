@@ -7,6 +7,11 @@
 namespace MyCoreEngine { class AssetManager; class ScriptWorld; class AudioWorld; }
 class UndoHistory;
 
+struct InspectorPrefabAction {
+    enum class Kind { None, SaveNew, Apply, Revert } kind = Kind::None;
+    std::string prefabPath;
+};
+
 class InspectorPanel {
 public:
     // assets may be null (model assignment UI is hidden then).
@@ -32,7 +37,9 @@ public:
               MyCoreEngine::AssetManager* assets = nullptr,
               MyCoreEngine::ScriptWorld* scripts = nullptr,
               MyCoreEngine::AudioWorld* audio = nullptr,
-              bool* pOpen = nullptr);
+              bool* pOpen = nullptr,
+              InspectorPrefabAction* outPrefabAction = nullptr,
+              bool playing = false);
 
     // Asset view (P4-3 phase 4): drawn INSTEAD of the entity view when an
     // asset is highlighted in the Assets panel (Unity-style: the last

@@ -1,4 +1,5 @@
 #include "AssetBrowserPanel.h"
+#include "SceneHierarchyPanel.h"
 #include "../OsShell.h"
 #include "imgui.h"
 #include "Engine.h"
@@ -125,6 +126,13 @@ void AssetBrowserPanel::SetSourceRoot(const std::filesystem::path& root) {
     }
 }
 
+std::string AssetBrowserPanel::ActiveAssetsDirectory() const {
+    if (activeRoot_ == RootMode::Assets && !selectedDir_.empty()) {
+        return selectedDir_;
+    }
+    return "Exported/Prefabs";
+}
+
 void AssetBrowserPanel::rebuildScriptTree_() {
     namespace fs = std::filesystem;
     scriptTreeDirty_ = false;
@@ -215,7 +223,8 @@ void AssetBrowserPanel::drawBreadcrumbs_() {
     }
 }
 
-void AssetBrowserPanel::drawAssetFolderTree_(const void* nodePtr, bool isRoot) {
+void AssetBrowserPanel::drawAssetFolderTree_(const void* nodePtr, bool isRoot,
+                                             bool playing, AssetBrowserActions& actions) {
     const auto& node = *static_cast<const AssetIndex::Node*>(nodePtr);
 
     bool hasSubdirs = false;
@@ -244,6 +253,13 @@ void AssetBrowserPanel::drawAssetFolderTree_(const void* nodePtr, bool isRoot) {
         activeRoot_ = RootMode::Assets;
         selectedDir_ = node.relPath;
     }
+    if (!playing && ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(SceneHierarchyPanel::kEntityPayload)) {
+            actions.createPrefabEntity = *static_cast<const entt::entity*>(pl->Data);
+            actions.createPrefabDir = node.relPath;
+        }
+        ImGui::EndDragDropTarget();
+    }
     if (ImGui::BeginPopupContextItem()) {
         if (ImGui::MenuItem("Open in File Explorer")) {
             editor::RevealInFileExplorer(node.relPath);
@@ -253,7 +269,7 @@ void AssetBrowserPanel::drawAssetFolderTree_(const void* nodePtr, bool isRoot) {
     }
     if (open) {
         for (const auto& c : node.children) {
-            if (c.kind == AssetIndex::Kind::Directory) drawAssetFolderTree_(&c, false);
+            if (c.kind == AssetIndex::Kind::Directory) drawAssetFolderTree_(&c, false, playing, actions);
         }
         ImGui::TreePop();
     }
@@ -300,6 +316,10 @@ void AssetBrowserPanel::handleEntryDoubleClick_(const FileEntry& entry, bool pla
         return;
     }
     if (activeRoot_ == RootMode::Assets) {
+        if (entry.extLower == ".prefab") {
+            if (!playing) actions.spawnPrefab = entry.relPath;
+            return;
+        }
         if (entry.assetKind == static_cast<int>(AssetIndex::Kind::Model)) {
             actions.spawnModel = entry.relPath;
             return;
@@ -363,7 +383,12 @@ void AssetBrowserPanel::drawEntryContextMenu_(const FileEntry& entry,
     }
 
     if (activeRoot_ == RootMode::Assets) {
-        if (entry.assetKind == static_cast<int>(AssetIndex::Kind::Model)) {
+        if (entry.extLower == ".prefab") {
+            ImGui::Separator();
+            if (ImGui::MenuItem("Instantiate in Scene", nullptr, false, !playing)) {
+                actions.spawnPrefab = entry.relPath;
+            }
+        } else if (entry.assetKind == static_cast<int>(AssetIndex::Kind::Model)) {
             ImGui::Separator();
             if (ImGui::MenuItem("Spawn in Scene")) actions.spawnModel = entry.relPath;
             const bool canAssign = reg.valid(selected);
@@ -445,6 +470,13 @@ void AssetBrowserPanel::drawContentsList_(const std::vector<FileEntry>& entries,
                 ImGui::SetDragDropPayload(kAssetPayload, payload, sizeof(payload));
                 ImGui::Text("Spawn %s", e.name.c_str());
                 ImGui::EndDragDropSource();
+            } else if (activeRoot_ == RootMode::Assets && !e.isDir && e.extLower == ".prefab" &&
+                       ImGui::BeginDragDropSource()) {
+                char payload[260] = {};
+                std::snprintf(payload, sizeof(payload), "%s", e.relPath.c_str());
+                ImGui::SetDragDropPayload(kPrefabPayload, payload, sizeof(payload));
+                ImGui::Text("Instantiate Prefab: %s", e.name.c_str());
+                ImGui::EndDragDropSource();
             } else if (!e.isDir && isAttachableScriptExt(e.extLower) && ImGui::BeginDragDropSource()) {
                 const std::string sp = scriptComponentPathFor(e.relPath, e.name, e.extLower);
                 char payload[260] = {};
@@ -452,6 +484,13 @@ void AssetBrowserPanel::drawContentsList_(const std::vector<FileEntry>& entries,
                 ImGui::SetDragDropPayload(kScriptPayload, payload, sizeof(payload));
                 ImGui::Text("Attach Script: %s", e.name.c_str());
                 ImGui::EndDragDropSource();
+            }
+            if (activeRoot_ == RootMode::Assets && e.isDir && !playing && ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(SceneHierarchyPanel::kEntityPayload)) {
+                    actions.createPrefabEntity = *static_cast<const entt::entity*>(pl->Data);
+                    actions.createPrefabDir = e.relPath;
+                }
+                ImGui::EndDragDropTarget();
             }
 
             drawEntryContextMenu_(e, reg, selected, playing, actions);
@@ -526,6 +565,13 @@ void AssetBrowserPanel::drawContentsIcons_(const std::vector<FileEntry>& entries
             ImGui::SetDragDropPayload(kAssetPayload, payload, sizeof(payload));
             ImGui::Text("Spawn %s", e.name.c_str());
             ImGui::EndDragDropSource();
+        } else if (activeRoot_ == RootMode::Assets && !e.isDir && e.extLower == ".prefab" &&
+                   ImGui::BeginDragDropSource()) {
+            char payload[260] = {};
+            std::snprintf(payload, sizeof(payload), "%s", e.relPath.c_str());
+            ImGui::SetDragDropPayload(kPrefabPayload, payload, sizeof(payload));
+            ImGui::Text("Instantiate Prefab: %s", e.name.c_str());
+            ImGui::EndDragDropSource();
         } else if (!e.isDir && isAttachableScriptExt(e.extLower) && ImGui::BeginDragDropSource()) {
             const std::string sp = scriptComponentPathFor(e.relPath, e.name, e.extLower);
             char payload[260] = {};
@@ -533,6 +579,13 @@ void AssetBrowserPanel::drawContentsIcons_(const std::vector<FileEntry>& entries
             ImGui::SetDragDropPayload(kScriptPayload, payload, sizeof(payload));
             ImGui::Text("Attach Script: %s", e.name.c_str());
             ImGui::EndDragDropSource();
+        }
+        if (activeRoot_ == RootMode::Assets && e.isDir && !playing && ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(SceneHierarchyPanel::kEntityPayload)) {
+                actions.createPrefabEntity = *static_cast<const entt::entity*>(pl->Data);
+                actions.createPrefabDir = e.relPath;
+            }
+            ImGui::EndDragDropTarget();
         }
         drawEntryContextMenu_(e, reg, selected, playing, actions);
 
@@ -634,6 +687,12 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
         ImGui::SameLine(0.f, 4.f);
         if (ImGui::SmallButton("+ New")) ImGui::OpenPopup("##new_asset_menu");
         if (ImGui::BeginPopup("##new_asset_menu")) {
+            if (ImGui::MenuItem("Prefab from Selected Entity", "Ctrl+Shift+P", false,
+                                !playing && reg.valid(selected))) {
+                actions.createPrefabEntity = selected;
+                actions.createPrefabDir = ActiveAssetsDirectory();
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem("C# Behaviour (.cs)...")) openNewCsPopup_ = true;
             if (ImGui::MenuItem("New Folder..."))         openNewFolderPopup_ = true;
             ImGui::EndPopup();
@@ -731,7 +790,7 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
         treeWidth_ = std::clamp(treeWidth_, 90.f, hiTree);
 
         ImGui::BeginChild("##foldertree", ImVec2(treeWidth_, height));
-        drawAssetFolderTree_(&index.root(), true);
+        drawAssetFolderTree_(&index.root(), true, playing, actions);
         if (!scriptRoot_.subdirs.empty() || !scriptRoot_.files.empty()) {
             ImGui::Spacing();
             drawScriptFolderTree_(scriptRoot_, true);
@@ -811,6 +870,17 @@ AssetBrowserActions AssetBrowserPanel::Draw(entt::registry& reg, entt::entity se
             pressedItemPath_.clear();
         }
         ImGui::EndChild();
+        // Unity-style Project View drop target: dropping any entity from Scene
+        // Hierarchy onto the Assets contents pane saves a .prefab in this folder.
+        if (activeRoot_ == RootMode::Assets && !playing && ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(SceneHierarchyPanel::kEntityPayload)) {
+                if (actions.createPrefabEntity == entt::null) {
+                    actions.createPrefabEntity = *static_cast<const entt::entity*>(pl->Data);
+                    actions.createPrefabDir = selectedDir_;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
     }
     ImGui::End();
     return actions;

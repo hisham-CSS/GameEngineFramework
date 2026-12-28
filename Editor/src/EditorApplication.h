@@ -178,6 +178,12 @@ private:
                            const glm::vec3& pos);
     void assignModelToEntity_(MyCoreEngine::Scene& scene, const std::string& path,
                               entt::entity target);
+    void createPrefabFromEntity_(MyCoreEngine::Scene& scene, entt::entity root,
+                                 const std::string& targetDir = "Exported/Prefabs");
+    void instantiatePrefabEntity_(MyCoreEngine::Scene& scene, const std::string& prefabPath,
+                                  const glm::vec3& pos);
+    void applyPrefabInstance_(MyCoreEngine::Scene& scene, entt::entity entity);
+    void revertPrefabInstance_(MyCoreEngine::Scene& scene, entt::entity entity);
     void pollPendingModelOps_(MyCoreEngine::Scene& scene);
     // spawn `AssetCooker validate` as a child process on a worker thread
     // (crash isolation: hostile assets take down the cooker, not us)

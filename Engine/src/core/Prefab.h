@@ -7,6 +7,8 @@
 
 #include "Core.h"
 #include "Reflection.h"
+#include "../anim/AnimationStateMachine.h"
+#include "../script/ScriptComponent.h"
 
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
@@ -37,6 +39,12 @@ namespace MyCoreEngine {
         // `components` holds sparse overrides applied on top of its root.
         std::string           nestedPrefabPath;
         ReflectedComponentMap components;
+        // Non-reflected authored payloads preserved alongside reflected fields (EV2.5):
+        // ScriptComponent [SerializeField] maps and AnimatorComponent state/transition graph.
+        bool                  hasScriptProps = false;
+        ScriptComponent       scriptProps;
+        bool                  hasAnimatorGraph = false;
+        AnimatorComponent     animatorGraph;
     };
 
     struct ENGINE_API PrefabAsset {
@@ -87,6 +95,17 @@ namespace MyCoreEngine {
         // Re-captures the live instance subtree and writes it back to `prefabPath`.
         static bool ApplyToPrefab(const entt::registry& reg, entt::entity instanceRoot,
                                   const std::string& prefabPath);
+
+        // Suggests a unique, sanitized `<targetDir>/<EntityName>.prefab` path
+        // (appending `_1`, `_2`, ... if a file already exists at that path).
+        static std::string SuggestPrefabPath(const entt::registry& reg, entt::entity root,
+                                             const std::string& targetDir = "Exported/Prefabs");
+
+        // Captures `root` (and its Parent-linked subtree) and writes it to `path`.
+        // When `linkInstance` is true, stamps PrefabInstance links onto `root` and
+        // its non-nested descendants so Revert/Apply/Overrides work immediately.
+        static bool SaveAsPrefab(entt::registry& reg, entt::entity root,
+                                 const std::string& path, bool linkInstance = true);
     };
 
 } // namespace MyCoreEngine
