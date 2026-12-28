@@ -95,6 +95,17 @@ namespace MyCoreEngine {
         // Re-captures the live instance subtree and writes it back to `prefabPath`.
         static bool ApplyToPrefab(const entt::registry& reg, entt::entity instanceRoot,
                                   const std::string& prefabPath);
+
+        // Suggests a unique, sanitized `<targetDir>/<EntityName>.prefab` path
+        // (appending `_1`, `_2`, ... if a file already exists at that path).
+        static std::string SuggestPrefabPath(const entt::registry& reg, entt::entity root,
+                                             const std::string& targetDir = "Exported/Prefabs");
+
+        // Captures `root` (and its Parent-linked subtree) and writes it to `path`.
+        // When `linkInstance` is true, stamps PrefabInstance links onto `root` and
+        // its non-nested descendants so Revert/Apply/Overrides work immediately.
+        static bool SaveAsPrefab(entt::registry& reg, entt::entity root,
+                                 const std::string& path, bool linkInstance = true);
     };
 
 } // namespace MyCoreEngine

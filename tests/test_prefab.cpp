@@ -426,3 +426,69 @@ TEST(Prefab, LoadsFromMountedGamePakViaVfs) {
     VirtualFileSystem::Global().ClearMounts();
     std::filesystem::remove_all(tmpDir, ec);
 }
+
+TEST(Prefab, SuggestPrefabPathAndSaveAsPrefabLinksHierarchy) {
+    const std::filesystem::path tmpDir =
+        std::filesystem::temp_directory_path() / "cse_test_save_as_prefab";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    Scene scene;
+    auto root = scene.createEntity();
+    root.addComponent<Name>().value = "Boss Turret (v2)!";
+    root.addComponent<Transform>().position = glm::vec3(2.f, 0.f, -3.f);
+    auto& sc = root.addComponent<ScriptComponent>();
+    sc.path = "TurretAI.cs";
+    sc.floatProps["fireRate"] = 4.5f;
+
+    auto barrel = scene.createEntity();
+    barrel.addComponent<Name>().value = "Barrel";
+    barrel.addComponent<Transform>().position = glm::vec3(0.f, 1.f, 0.f);
+    barrel.addComponent<Parent>(Parent{ root });
+
+    // Unnamed entity falls back to Prefab.prefab
+    auto unnamed = scene.createEntity();
+    unnamed.addComponent<Transform>();
+    const std::string unnamedPath =
+        PrefabSystem::SuggestPrefabPath(scene.registry, unnamed, tmpDir.string());
+    EXPECT_EQ(std::filesystem::path(unnamedPath).filename().string(), "Prefab.prefab");
+
+    // Named entity sanitizes special characters and deduplicates existing files
+    const std::string suggested1 =
+        PrefabSystem::SuggestPrefabPath(scene.registry, root, tmpDir.string());
+    EXPECT_EQ(std::filesystem::path(suggested1).filename().string(), "Boss_Turret_v2.prefab");
+
+    ASSERT_TRUE(PrefabSystem::SaveAsPrefab(scene.registry, root, suggested1, /*linkInstance=*/true));
+    EXPECT_TRUE(std::filesystem::is_regular_file(suggested1));
+
+    const std::string suggested2 =
+        PrefabSystem::SuggestPrefabPath(scene.registry, root, tmpDir.string());
+    EXPECT_EQ(std::filesystem::path(suggested2).filename().string(), "Boss_Turret_v2_1.prefab");
+
+    // Root and child are both linked to the saved prefab with matching nodeIds
+    ASSERT_TRUE(scene.registry.all_of<PrefabInstance>(root));
+    const auto& rootPi = scene.registry.get<PrefabInstance>(root);
+    EXPECT_TRUE(rootPi.isRoot);
+    EXPECT_EQ(rootPi.nodeId, "root");
+    EXPECT_EQ(rootPi.prefabPath, std::filesystem::path(suggested1).generic_string());
+
+    ASSERT_TRUE(scene.registry.all_of<PrefabInstance>(barrel));
+    const auto& childPi = scene.registry.get<PrefabInstance>(barrel);
+    EXPECT_FALSE(childPi.isRoot);
+    EXPECT_EQ(childPi.prefabPath, rootPi.prefabPath);
+
+    // Loaded prefab contains matching nodeIds and RevertNode works immediately on both!
+    PrefabAsset loaded;
+    ASSERT_TRUE(PrefabSystem::Load(suggested1, loaded));
+    ASSERT_NE(loaded.FindNode(childPi.nodeId), nullptr);
+
+    scene.registry.get<ScriptComponent>(root).floatProps["fireRate"] = 99.f;
+    scene.registry.get<Transform>(barrel).position = glm::vec3(9.f, 9.f, 9.f);
+    ASSERT_TRUE(PrefabSystem::RevertNode(scene.registry, nullptr, root, loaded, /*preserveRootPosition=*/true));
+    ASSERT_TRUE(PrefabSystem::RevertNode(scene.registry, nullptr, barrel, loaded, /*preserveRootPosition=*/false));
+    EXPECT_FLOAT_EQ(scene.registry.get<ScriptComponent>(root).floatProps.at("fireRate"), 4.5f);
+    EXPECT_EQ(scene.registry.get<Transform>(barrel).position, glm::vec3(0.f, 1.f, 0.f));
+
+    std::filesystem::remove_all(tmpDir, ec);
+}

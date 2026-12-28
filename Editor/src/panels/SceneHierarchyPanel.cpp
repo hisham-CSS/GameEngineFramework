@@ -22,12 +22,12 @@ static const char* GetEntityLabel(entt::registry& reg, entt::entity e) {
 
 namespace {
     struct PendingAction {
-        enum class Kind { None, Delete, CreateChild, Reparent, Unparent } kind = Kind::None;
+        enum class Kind { None, Delete, CreateChild, Reparent, Unparent, SavePrefab } kind = Kind::None;
         entt::entity target = entt::null;
         entt::entity newParent = entt::null;
     };
 
-    constexpr const char* kDragPayload = "CSE_ENTITY";
+    constexpr const char* kDragPayload = SceneHierarchyPanel::kEntityPayload;
 
     bool containsCaseInsensitive(const char* haystack, const char* needle) {
         if (!needle || !*needle) return true;
@@ -47,8 +47,10 @@ namespace {
 } // namespace
 
 bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, UndoHistory& undo,
-                               bool* pOpen, bool* outCasterSetChanged) {
+                               bool* pOpen, bool* outCasterSetChanged,
+                               entt::entity* outSavePrefab, bool playing) {
     bool changed = false;
+    if (outSavePrefab) *outSavePrefab = entt::null;
     if (ImGui::Begin("Scene Hierarchy", pOpen)) {
         if (ImGui::Button("+ Create Entity")) {
             entt::entity e = reg.create();
@@ -57,6 +59,16 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
             undo.recordCreate(reg, e, "Create entity");
             selected = e;
             changed = true;
+        }
+        ImGui::SameLine();
+        const bool canSavePrefab = (!playing && selected != entt::null && reg.valid(selected));
+        ImGui::BeginDisabled(!canSavePrefab);
+        if (ImGui::Button("Save Prefab")) {
+            if (outSavePrefab) *outSavePrefab = selected;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Save selected entity as a .prefab asset (Ctrl+Shift+P)\nTip: You can also drag any entity into the Assets panel.");
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.0f);
@@ -114,9 +126,14 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
                 ImGui::PushID(static_cast<int>(entt::to_integral(e)));
                 if (row.depth > 0) ImGui::Indent(row.depth * 14.0f);
 
-                const bool dim = IsUnnamed(reg, e) && e != selected;
-                if (dim) ImGui::PushStyleColor(ImGuiCol_Text,
-                                               ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+                const bool isPrefabInst = reg.any_of<MyCoreEngine::PrefabInstance>(e);
+                const bool dim = !isPrefabInst && IsUnnamed(reg, e) && e != selected;
+                if (isPrefabInst) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(130, 215, 255, 255));
+                } else if (dim) {
+                    ImGui::PushStyleColor(ImGuiCol_Text,
+                                          ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+                }
 
                 if (row.hasChildren) {
                     const char* arrow = row.expanded ? "v" : ">";
@@ -135,11 +152,11 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
                     selected = e;
                     changed = true;
                 }
-                if (dim) ImGui::PopStyleColor();
+                if (isPrefabInst || dim) ImGui::PopStyleColor();
 
                 if (ImGui::BeginDragDropSource()) {
                     ImGui::SetDragDropPayload(kDragPayload, &e, sizeof(e));
-                    ImGui::Text("%s", GetEntityLabel(reg, e));
+                    ImGui::Text("%s  (drop on Assets to save Prefab)", GetEntityLabel(reg, e));
                     ImGui::EndDragDropSource();
                 }
                 if (ImGui::BeginDragDropTarget()) {
@@ -165,6 +182,10 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
                 if (ImGui::BeginPopupContextItem()) {
                     if (ImGui::MenuItem("Create Child")) {
                         action.kind = PendingAction::Kind::CreateChild;
+                        action.target = e;
+                    }
+                    if (ImGui::MenuItem("Save as Prefab", "Ctrl+Shift+P", false, !playing)) {
+                        action.kind = PendingAction::Kind::SavePrefab;
                         action.target = e;
                     }
                     if (reg.any_of<Parent>(e) && ImGui::MenuItem("Unparent")) {
@@ -245,6 +266,10 @@ bool SceneHierarchyPanel::Draw(entt::registry& reg, entt::entity& selected, Undo
                 });
                 changed = true;
             }
+            break;
+        }
+        case PendingAction::Kind::SavePrefab: {
+            if (outSavePrefab) *outSavePrefab = action.target;
             break;
         }
         default: break;

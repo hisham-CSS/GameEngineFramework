@@ -386,6 +386,37 @@ void UndoHistory::record(entt::registry& reg, entt::entity e, std::string label,
     push_(std::move(en));
 }
 
+void UndoHistory::recordSubtree(entt::registry& reg, entt::entity root, std::string label,
+                                const std::function<void()>& mutate) {
+    if (!reg.valid(root)) return;
+    if (!recordingEnabled_) {
+        if (mutate) mutate();
+        return;
+    }
+    const auto subtree = collectSubtree(reg, root);
+    std::vector<SubOp> ops;
+    ops.reserve(subtree.size());
+    for (auto s : subtree) {
+        SubOp op;
+        op.entity = s;
+        op.before = capture(reg, s);
+        ops.push_back(std::move(op));
+    }
+    if (mutate) mutate();
+    bool anyChanged = false;
+    for (auto& op : ops) {
+        op.after = reg.valid(op.entity)
+            ? std::optional<EntitySnapshot>(capture(reg, op.entity))
+            : std::nullopt;
+        if (!same_(op.before, op.after)) anyChanged = true;
+    }
+    if (!anyChanged) return;
+    Entry en;
+    en.label = std::move(label);
+    en.ops = std::move(ops);
+    push_(std::move(en));
+}
+
 void UndoHistory::recordCreate(entt::registry& reg, entt::entity e, std::string label) {
     if (!recordingEnabled_) return; // entity already created by the caller
     Entry en;
@@ -395,6 +426,22 @@ void UndoHistory::recordCreate(entt::registry& reg, entt::entity e, std::string 
     op.before = std::nullopt;
     op.after = capture(reg, e);
     en.ops.push_back(std::move(op));
+    push_(std::move(en));
+}
+
+void UndoHistory::recordCreateSubtree(entt::registry& reg, entt::entity root, std::string label) {
+    if (!recordingEnabled_ || !reg.valid(root)) return;
+    const auto subtree = collectSubtree(reg, root);
+    Entry en;
+    en.label = std::move(label);
+    en.ops.reserve(subtree.size());
+    for (auto s : subtree) {
+        SubOp op;
+        op.entity = s;
+        op.before = std::nullopt;
+        op.after = capture(reg, s);
+        en.ops.push_back(std::move(op));
+    }
     push_(std::move(en));
 }
 

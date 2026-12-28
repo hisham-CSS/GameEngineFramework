@@ -31,6 +31,9 @@ void EditorApplication::Initialize()
 {
     // Load resources once during initialization:
     MyCoreEngine::SetImageFlipVerticallyOnLoad(true); // or false
+    // Register PrefabInstance up front so scenes carrying prefab instances
+    // never drop their prefab links on load before the first PrefabSystem call.
+    MyCoreEngine::PrefabSystem::RegisterPrefabComponent();
 
 #ifdef CSE_EDITOR_TITLE_PANELS
     // Panels supplied by the title this editor was built with. The macro is not
@@ -702,6 +705,13 @@ void EditorApplication::Run() {
                 if (!aba.attachScript.empty() && !playing_) {
                     attachScriptToEntity_(scene, selected_, aba.attachScript);
                 }
+                if (!aba.spawnPrefab.empty() && !playing_) {
+                    instantiatePrefabEntity_(scene, aba.spawnPrefab,
+                                             camera().Position + camera().Front * 10.f);
+                }
+                if (aba.createPrefabEntity != entt::null && !playing_) {
+                    createPrefabFromEntity_(scene, aba.createPrefabEntity, aba.createPrefabDir);
+                }
                 // hand the INSPECTOR to the asset view; the entity selection
                 // itself survives — "Assign to Selected Entity" depends on it
                 if (aba.assetClicked) inspectorShowsAsset_ = true;
@@ -784,12 +794,16 @@ void EditorApplication::Run() {
 		//scene hierarchy
         if (panels_.hierarchy) {
             bool casterSetChanged = false;
+            entt::entity savePrefabEntity = entt::null;
             hierarchy_.Draw(scene.registry, selected_, undo_, &panels_.hierarchy,
-                            &casterSetChanged);
+                            &casterSetChanged, &savePrefabEntity, playing_);
             // A deleted entity leaves its shadow baked into the cascades: the
             // caster set changed but no transform dirtied, which is the only
             // thing the incremental CSM update watches.
             if (casterSetChanged) forceAllCSMUpdate_();
+            if (savePrefabEntity != entt::null && !playing_) {
+                createPrefabFromEntity_(scene, savePrefabEntity, "Exported/Prefabs");
+            }
         }
 
 		//inspector: an entity newly selected this frame (hierarchy click,
@@ -812,11 +826,28 @@ void EditorApplication::Run() {
         if (assetNode) {
             inspector_.DrawAsset(assetNode, &panels_.inspector);
         }
-        else if (inspector_.Draw(scene.registry, selected_, undo_, assets_.get(), &scripts_,
-                                 &audio_, &panels_.inspector)) {
-            // caster set changed without a transform dirtying (model swap /
-            // remove / shadow toggle): stale shadows stay baked otherwise
-            forceAllCSMUpdate_();
+        else {
+            InspectorPrefabAction prefabAct;
+            if (inspector_.Draw(scene.registry, selected_, undo_, assets_.get(), &scripts_,
+                                &audio_, &panels_.inspector, &prefabAct, playing_)) {
+                // caster set changed without a transform dirtying (model swap /
+                // remove / shadow toggle): stale shadows stay baked otherwise
+                forceAllCSMUpdate_();
+            }
+            if (!playing_ && selected_ != entt::null && scene.registry.valid(selected_)) {
+                switch (prefabAct.kind) {
+                case InspectorPrefabAction::Kind::SaveNew:
+                    createPrefabFromEntity_(scene, selected_, "Exported/Prefabs");
+                    break;
+                case InspectorPrefabAction::Kind::Apply:
+                    applyPrefabInstance_(scene, selected_);
+                    break;
+                case InspectorPrefabAction::Kind::Revert:
+                    revertPrefabInstance_(scene, selected_);
+                    break;
+                default: break;
+                }
+            }
         }
         }
 
@@ -928,7 +959,13 @@ void EditorApplication::Run() {
                 }
             }
             if (ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-                if (playing_) stopPlay_(scene); else startPlay_(scene);
+                if (io.KeyShift) {
+                    if (!playing_ && selected_ != entt::null && scene.registry.valid(selected_)) {
+                        createPrefabFromEntity_(scene, selected_, "Exported/Prefabs");
+                    }
+                } else {
+                    if (playing_) stopPlay_(scene); else startPlay_(scene);
+                }
             }
         }
 
@@ -1764,9 +1801,10 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     viewportHovered_ = ImGui::IsItemHovered();
     const bool viewportClicked = viewportHovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
-    // asset drops spawn a model where the drag lands (ray resolved below,
-    // once this frame's view/proj are computed)
+    // asset drops spawn a model or prefab where the drag lands (ray resolved
+    // below, once this frame's view/proj are computed)
     bool assetDropped = false;
+    bool prefabDropped = false;
     char droppedPath[260] = {};
     float dropU = 0.f, dropV = 0.f;
     if (ImGui::BeginDragDropTarget()) {
@@ -1776,6 +1814,14 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             dropU = (mouse.x - imagePos.x) / imageSize.x;
             dropV = (mouse.y - imagePos.y) / imageSize.y;
             assetDropped = true;
+        } else if (!playing_) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kPrefabPayload)) {
+                snprintf(droppedPath, sizeof(droppedPath), "%s", (const char*)pl->Data);
+                const ImVec2 mouse = ImGui::GetMousePos();
+                dropU = (mouse.x - imagePos.x) / imageSize.x;
+                dropV = (mouse.y - imagePos.y) / imageSize.y;
+                prefabDropped = true;
+            }
         }
         ImGui::EndDragDropTarget();
     }
@@ -1815,7 +1861,7 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
     const glm::mat4 proj = glm::perspective(glm::radians(cam.Zoom), aspect,
                                             cam.NearClip, cam.FarClip);
 
-    if (assetDropped && assets_) {
+    if ((assetDropped && assets_) || prefabDropped) {
         // ray through the drop point; land on the ground plane (y=0) when
         // the ray points at it, else 10 units out
         const glm::mat4 invVP = glm::inverse(proj * view);
@@ -1830,7 +1876,11 @@ void EditorApplication::DrawViewport(MyCoreEngine::Scene& scene)
             const float t = -origin.y / dir.y;
             if (t > 0.f && t < 500.f) pos = origin + dir * t;
         }
-        spawnModelEntity_(scene, droppedPath, pos);
+        if (prefabDropped) {
+            instantiatePrefabEntity_(scene, droppedPath, pos);
+        } else {
+            spawnModelEntity_(scene, droppedPath, pos);
+        }
     }
 
     // transform gizmo on the selected entity
@@ -2306,6 +2356,12 @@ void EditorApplication::DrawMainMenuBar(MyCoreEngine::Scene& scene)
                 if (ImGui::MenuItem("Clear History", nullptr, false,
                                     canEdit && (undo_.canUndo() || undo_.canRedo())))
                     undo_.clear();
+                ImGui::Separator();
+                const bool canSavePrefab = canEdit && selected_ != entt::null &&
+                                           scene.registry.valid(selected_);
+                if (ImGui::MenuItem("Create Prefab from Selected", "Ctrl+Shift+P", false, canSavePrefab)) {
+                    createPrefabFromEntity_(scene, selected_, "Exported/Prefabs");
+                }
                 ImGui::EndMenu();
             }
 
@@ -2621,6 +2677,106 @@ void EditorApplication::assignModelToEntity_(MyCoreEngine::Scene& scene,
     op.assignTo = target;
     op.requestedDuringPlay = playing_;
     pendingModelOps_.push_back(std::move(op));
+}
+
+void EditorApplication::createPrefabFromEntity_(MyCoreEngine::Scene& scene,
+                                                entt::entity root,
+                                                const std::string& targetDir)
+{
+    if (playing_ || !scene.registry.valid(root)) return;
+    const std::string dir = targetDir.empty() ? std::string("Exported/Prefabs") : targetDir;
+    const std::string path = MyCoreEngine::PrefabSystem::SuggestPrefabPath(scene.registry, root, dir);
+    const std::string fname = std::filesystem::path(path).filename().string();
+
+    bool saved = false;
+    undo_.recordSubtree(scene.registry, root, "Save Prefab '" + fname + "'", [&] {
+        saved = MyCoreEngine::PrefabSystem::SaveAsPrefab(
+            scene.registry, root, path, /*linkInstance=*/true);
+    });
+    if (saved) {
+        assetIndex_.forceRescan();
+        CSE_LOG_INFO("Prefab", "Saved prefab: " + path);
+        setSceneStatus_("Saved prefab: " + path);
+    } else {
+        CSE_LOG_ERROR("Prefab", "Failed to save prefab: " + path);
+        setSceneStatus_("Failed to save prefab: " + path);
+    }
+}
+
+void EditorApplication::instantiatePrefabEntity_(MyCoreEngine::Scene& scene,
+                                                 const std::string& prefabPath,
+                                                 const glm::vec3& pos)
+{
+    if (playing_ || prefabPath.empty()) return;
+    const entt::entity root = MyCoreEngine::PrefabSystem::Instantiate(
+        scene, assets_.get(), prefabPath, &pos);
+    if (root == entt::null || !scene.registry.valid(root)) {
+        CSE_LOG_ERROR("Prefab", "Failed to instantiate prefab: " + prefabPath);
+        setSceneStatus_("Failed to instantiate prefab: " + prefabPath);
+        return;
+    }
+    const std::string fname = std::filesystem::path(prefabPath).filename().string();
+    undo_.recordCreateSubtree(scene.registry, root, "Instantiate '" + fname + "'");
+    selected_ = root;
+    inspectorShowsAsset_ = false;
+    forceAllCSMUpdate_();
+    CSE_LOG_INFO("Prefab", "Instantiated prefab: " + prefabPath);
+    setSceneStatus_("Instantiated " + fname);
+}
+
+void EditorApplication::applyPrefabInstance_(MyCoreEngine::Scene& scene, entt::entity entity)
+{
+    if (playing_ || !scene.registry.valid(entity)) return;
+    const auto* pi = scene.registry.try_get<MyCoreEngine::PrefabInstance>(entity);
+    if (!pi || pi->prefabPath.empty()) return;
+
+    // Walk up Parent links to find the root of this prefab instance if a child is selected.
+    entt::entity prefabRoot = entity;
+    while (prefabRoot != entt::null && scene.registry.valid(prefabRoot)) {
+        const auto* curPi = scene.registry.try_get<MyCoreEngine::PrefabInstance>(prefabRoot);
+        if (curPi && curPi->isRoot && curPi->prefabPath == pi->prefabPath) break;
+        const auto* par = scene.registry.try_get<Parent>(prefabRoot);
+        if (!par || !scene.registry.valid(par->value)) break;
+        const auto* parPi = scene.registry.try_get<MyCoreEngine::PrefabInstance>(par->value);
+        if (!parPi || parPi->prefabPath != pi->prefabPath) break;
+        prefabRoot = par->value;
+    }
+
+    if (MyCoreEngine::PrefabSystem::ApplyToPrefab(scene.registry, prefabRoot, pi->prefabPath)) {
+        assetIndex_.forceRescan();
+        CSE_LOG_INFO("Prefab", "Applied prefab changes to: " + pi->prefabPath);
+        setSceneStatus_("Applied changes to " + pi->prefabPath);
+    } else {
+        CSE_LOG_ERROR("Prefab", "Failed applying prefab changes to: " + pi->prefabPath);
+        setSceneStatus_("Failed to apply prefab: " + pi->prefabPath);
+    }
+}
+
+void EditorApplication::revertPrefabInstance_(MyCoreEngine::Scene& scene, entt::entity entity)
+{
+    if (playing_ || !scene.registry.valid(entity)) return;
+    const auto* pi = scene.registry.try_get<MyCoreEngine::PrefabInstance>(entity);
+    if (!pi || pi->prefabPath.empty()) return;
+
+    MyCoreEngine::PrefabAsset asset;
+    std::string err;
+    if (!MyCoreEngine::PrefabSystem::Load(pi->prefabPath, asset, &err)) {
+        CSE_LOG_ERROR("Prefab", "Failed loading prefab for revert '" + pi->prefabPath + "': " + err);
+        setSceneStatus_("Revert failed: " + err);
+        return;
+    }
+    const std::string fname = std::filesystem::path(pi->prefabPath).filename().string();
+    bool ok = false;
+    undo_.record(scene.registry, entity, "Revert '" + fname + "'", [&] {
+        ok = MyCoreEngine::PrefabSystem::RevertNode(
+            scene.registry, assets_.get(), entity, asset, /*preserveRootPosition=*/true);
+    });
+    if (ok) {
+        scene.UpdateTransforms();
+        forceAllCSMUpdate_();
+        CSE_LOG_INFO("Prefab", "Reverted entity to: " + pi->prefabPath);
+        setSceneStatus_("Reverted to " + fname);
+    }
 }
 
 void EditorApplication::pollPendingModelOps_(MyCoreEngine::Scene& scene)

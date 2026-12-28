@@ -484,6 +484,8 @@ Entity trees in their own files. `Instantiate` with models needs the renderer's 
 | `static ReflectedComponentMap ComputeNodeOverrides(const entt::registry& reg, entt::entity instanceEntity, const PrefabAsset& prefab)` | Fields that differ from the file |
 | `static bool RevertNode(entt::registry& reg, AssetManager* assets, entt::entity instanceEntity, const PrefabAsset& prefab, bool preserveRootPosition = true)` | Puts one entity back to the file's reflected values, script values, animator graph, and model `AABB` |
 | `static bool ApplyToPrefab(const entt::registry& reg, entt::entity instanceRoot, const std::string& prefabPath)` | Captures the instance over the file |
+| `static std::string SuggestPrefabPath(const entt::registry& reg, entt::entity root, const std::string& targetDir = "Exported/Prefabs")` | Returns a sanitized, collision-free `<targetDir>/<EntityName>.prefab` path |
+| `static bool SaveAsPrefab(entt::registry& reg, entt::entity root, const std::string& path, bool linkInstance = true)` | Captures `root` (and its subtree), saves to `path`, and optionally links `PrefabInstance` on `root` and its non-nested descendants |
 
 | `PrefabInstance` field | Default | Meaning |
 |---|---|---|

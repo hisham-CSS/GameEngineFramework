@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -905,6 +906,85 @@ namespace MyCoreEngine {
         if (!reg.valid(instanceRoot) || prefabPath.empty()) return false;
         PrefabAsset updated = CaptureFromEntity(reg, instanceRoot);
         return Save(updated, prefabPath);
+    }
+
+    std::string PrefabSystem::SuggestPrefabPath(const entt::registry& reg, entt::entity root,
+                                                const std::string& targetDir) {
+        std::string rawName = "Prefab";
+        if (reg.valid(root)) {
+            if (const auto* n = reg.try_get<Name>(root); n && !n->value.empty()) {
+                rawName = n->value;
+            }
+        }
+
+        std::string stem;
+        stem.reserve(rawName.size());
+        bool prevUnderscore = false;
+        for (unsigned char ch : rawName) {
+            if (std::isalnum(ch) || ch == '-') {
+                stem.push_back(static_cast<char>(ch));
+                prevUnderscore = false;
+            } else if (!prevUnderscore && !stem.empty()) {
+                stem.push_back('_');
+                prevUnderscore = true;
+            }
+        }
+        while (!stem.empty() && stem.back() == '_') stem.pop_back();
+        if (stem.empty()) stem = "Prefab";
+
+        std::string dir = targetDir.empty() ? std::string("Exported/Prefabs") : targetDir;
+        std::replace(dir.begin(), dir.end(), '\\', '/');
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+
+        auto makeCandidate = [&](int suffix) -> std::string {
+            std::string file = (suffix == 0) ? (stem + ".prefab")
+                                             : (stem + "_" + std::to_string(suffix) + ".prefab");
+            return dir.empty() ? file : (dir + "/" + file);
+        };
+
+        std::error_code ec;
+        for (int i = 0; i < 10000; ++i) {
+            const std::string cand = makeCandidate(i);
+            if (!std::filesystem::exists(std::filesystem::path(cand), ec)) {
+                return cand;
+            }
+        }
+        return makeCandidate(0);
+    }
+
+    bool PrefabSystem::SaveAsPrefab(entt::registry& reg, entt::entity root,
+                                    const std::string& path, bool linkInstance) {
+        RegisterPrefabComponent();
+        if (!reg.valid(root) || path.empty()) return false;
+
+        PrefabAsset asset = CaptureFromEntity(reg, root);
+        if (asset.nodes.empty() || !Save(asset, path)) return false;
+
+        if (linkInstance) {
+            const std::string normPath = std::filesystem::path(path).generic_string();
+            std::function<void(entt::entity, int, const std::string&)> stampLinks =
+                [&](entt::entity e, int depth, const std::string& nodeId) {
+                    if (depth > 0) {
+                        if (const auto* pi = reg.try_get<PrefabInstance>(e);
+                            pi && pi->isRoot && !pi->prefabPath.empty()) {
+                            return; // nested prefab keeps ownership of its own subtree
+                        }
+                    }
+                    reg.emplace_or_replace<PrefabInstance>(
+                        e, PrefabInstance{ normPath, nodeId, depth == 0 });
+
+                    const auto kids = childrenOf(reg, e);
+                    for (std::size_t ci = 0; ci < kids.size(); ++ci) {
+                        std::string childId = nodeId + "/" + std::to_string(ci);
+                        if (const auto* cn = reg.try_get<Name>(kids[ci]); cn && !cn->value.empty()) {
+                            childId = nodeId + "/" + cn->value + "#" + std::to_string(ci);
+                        }
+                        stampLinks(kids[ci], depth + 1, childId);
+                    }
+                };
+            stampLinks(root, 0, "root");
+        }
+        return true;
     }
 
 } // namespace MyCoreEngine
